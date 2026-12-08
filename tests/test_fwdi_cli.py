@@ -1,0 +1,139 @@
+"""Tests for standalone public `fwdi` CLI & SDK (ENG-8848, ENG-8849)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from fwdi import ForwardClient, __version__, run_cli
+from fwdi.cli import _resolve_client, build_parser
+
+
+def _mock_client(
+    recorded: list[tuple[str, str, str, dict[str, object] | None]],
+) -> ForwardClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        recorded.append((request.method, str(request.url.host), str(request.url.path), body))
+        if request.method == "GET" and request.url.path == "/v1/traces":
+            return httpx.Response(
+                200,
+                json={
+                    "traces": [
+                        {"id": "trc_1", "prompt": "Check Art. 422", "reward": 0.2, "source": "agentic_os"},
+                        {"id": "trc_2", "prompt": "Reconcile INV-402", "reward": 0.4, "source": "agentic_os"},
+                    ]
+                },
+            )
+        if request.method == "GET" and request.url.path == "/v1/sandboxes/sbx_9f2a":
+            return httpx.Response(
+                200,
+                json={"id": "sbx_9f2a", "status": "running", "sshEndpoint": "ssh://sbx_9f2a@ssh.fwdi.ai:2222"},
+            )
+        return httpx.Response(200, json={"ok": True, "method": request.method, "path": request.url.path})
+
+    return ForwardClient(
+        base_url="https://api.fwdi.ai/v1",
+        api_key="fwk_" + "unit_test_key",
+        org_id="org_demo",
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def test_fwdi_version_and_env_var_compatibility(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    parser = build_parser()
+    with pytest.raises(SystemExit) as exc_info:
+        parser.parse_args(["--version"])
+    assert exc_info.value.code == 0
+
+    monkeypatch.delenv("FORWARD_API_KEY", raising=False)
+    monkeypatch.setenv("FORLEX_API_KEY", "fwk_" + "from_forlex_env")
+    monkeypatch.setenv("FORWARD_API_BASE", "https://api.fwdi.ai/v1")
+    monkeypatch.setenv("FORWARD_ORG_ID", "org_env_42")
+    args = parser.parse_args(["models", "list"])
+    client = _resolve_client(args, config_path=tmp_path / "missing.json")
+    try:
+        assert client.base_url == "https://api.fwdi.ai"
+        assert client.grid_base_url == "https://bff.fwdi.ai"
+        assert client._client.headers["Authorization"] == "Bearer " + "fwk_" + "from_forlex_env"
+        assert client._client.headers["X-Forward-Org-Id"] == "org_env_42"
+    finally:
+        client.close()
+    assert __version__ == "0.2.0"
+
+
+def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
+    calls: list[tuple[str, str, str, dict[str, object] | None]] = []
+    client = _mock_client(calls)
+    try:
+        # sandbox ssh + tunnel start
+        ssh_res = run_cli(["sandbox", "ssh", "sbx_9f2a"], client_override=client)
+        assert ssh_res["sshEndpoint"] == "ssh://sbx_9f2a@ssh.fwdi.ai:2222"
+        run_cli(["tunnel", "start", "--sandbox", "sbx_9f2a", "--port", "8000"], client_override=client)
+
+        # env push computes real sha256 directory digest
+        env_dir = tmp_path / "contract-verifier"
+        env_dir.mkdir()
+        (env_dir / "verifier.py").write_text("def score(): return 1.0\n", encoding="utf-8")
+        (env_dir / "forward-env.json").write_text(
+            json.dumps({"slug": "org/contract-verifier", "name": "Contract Verifier", "version": "1.2.0"}),
+            encoding="utf-8",
+        )
+        run_cli(["env", "push", str(env_dir), "--visibility", "private"], client_override=client)
+
+        # positional eval run with --hosted --follow --baseline --concurrency
+        run_cli(
+            [
+                "eval",
+                "run",
+                "org/contract-verifier@1.2.0",
+                "--model",
+                "forlex/glm-5.3",
+                "--seeds",
+                "3",
+                "--concurrency",
+                "64",
+                "--baseline",
+                "eval_71c2",
+                "--hosted",
+                "--follow",
+            ],
+            client_override=client,
+        )
+
+        # traces export-env
+        out_dir = tmp_path / "hard-cases"
+        exp = run_cli(
+            ["traces", "export-env", "--filter", "reward<0.5", "--out", str(out_dir)],
+            client_override=client,
+        )
+        assert exp["status"] == "exported" and exp["taskCount"] == 2
+        assert (out_dir / "tasks.jsonl").is_file()
+        assert (out_dir / "forward-env.json").is_file()
+
+        # train submit TOML + status
+        toml_file = tmp_path / "rl.toml"
+        toml_file.write_text('mode = "rl"\nbase_model = "zai-org/GLM-5.3-Flash-BF16"\n', encoding="utf-8")
+        run_cli(["train", "submit", str(toml_file), "--volume", "legal-rl-v2"], client_override=client)
+        run_cli(["train", "status", "run_84ab"], client_override=client)
+    finally:
+        client.close()
+
+    call_paths = {(m, p) for m, _h, p, _b in calls}
+    assert ("GET", "/v1/sandboxes/sbx_9f2a") in call_paths
+    assert ("POST", "/v1/sandboxes/sbx_9f2a/tunnels") in call_paths
+    assert ("POST", "/v1/environments") in call_paths
+    assert ("POST", "/v1/evaluations/hosted") in call_paths
+    assert ("GET", "/v1/traces") in call_paths
+    assert ("POST", "/v1/training/jobs") in call_paths
+    assert ("GET", "/v1/training/jobs/run_84ab") in call_paths
+
+    env_push_body = next(b for m, _h, p, b in calls if (m, p) == ("POST", "/v1/environments"))
+    assert env_push_body is not None
+    assert str(env_push_body["ociImageDigest"]).startswith("sha256:")
+    assert len(str(env_push_body["ociImageDigest"])) == 71
+
+    train_body = next(b for m, _h, p, b in calls if (m, p) == ("POST", "/v1/training/jobs"))
+    assert train_body is not None and train_body["volume"] == "legal-rl-v2" and train_body["mode"] == "rl"

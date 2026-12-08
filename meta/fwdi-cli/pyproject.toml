@@ -1,0 +1,36 @@
+[project]
+name = "fwdi-cli"
+version = "0.2.0"
+description = "Meta-package for the Forward Intelligence CLI (installs `fwdi`)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [
+    { name = "Forward Intelligence, LLC", email = "engineering@forwardintelligence.ai" },
+]
+keywords = ["ai", "cli", "fwdi", "forward-intelligence"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "fwdi>=0.2.0",
+]
+
+[project.urls]
+Homepage = "https://fwdi.ai"
+Documentation = "https://fwdi.ai/docs/forward-cli"
+Repository = "https://github.com/forlex-ai/fwdi"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fwdi_cli"]
