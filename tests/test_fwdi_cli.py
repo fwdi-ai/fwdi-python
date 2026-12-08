@@ -162,10 +162,16 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
         assert [row["prompt"] for row in exported_rows] == ["Check Art. 422", "Reconcile INV-402"]
         assert [row["family_id"] for row in exported_rows] == ["fam-legal-01", "fam-erp-02"]
 
-        # train submit TOML + status (normalizes flat TOML into UnifiedTrainingSubmitRequest envelope)
+        # train submit TOML + status (normalizes flat TOML into UnifiedTrainingSubmitRequest envelope; rejects --volume)
         toml_file = tmp_path / "rl.toml"
-        toml_file.write_text('mode = "rl"\nbase_model = "zai-org/GLM-5.3-Flash-BF16"\n', encoding="utf-8")
-        run_cli(["train", "submit", str(toml_file), "--volume", "legal-rl-v2"], client_override=client)
+        toml_file.write_text(
+            'mode = "rl"\nbaseModel = "zai-org/GLM-5.3-Flash-BF16"\noutputUri = "gs://fwdi-demo/rl-out"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="Persistent volume attachment"):
+            run_cli(["train", "submit", str(toml_file), "--volume", "legal-rl-v2"], client_override=client)
+        assert not any(p == "/v1/training/jobs" for _m, _h, p, _b in calls)
+        run_cli(["train", "submit", str(toml_file)], client_override=client)
         run_cli(["train", "status", "run_84ab"], client_override=client)
     finally:
         client.close()
@@ -199,7 +205,7 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
     assert train_body == {
         "kind": "rl",
         "spec": {
-            "base_model": "zai-org/GLM-5.3-Flash-BF16",
-            "volume": "legal-rl-v2",
+            "baseModel": "zai-org/GLM-5.3-Flash-BF16",
+            "outputUri": "gs://fwdi-demo/rl-out",
         },
     }

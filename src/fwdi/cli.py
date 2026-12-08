@@ -127,8 +127,11 @@ def _normalize_training_submit_payload(
         if key in {"kind", "mode", "spec"}:
             continue
         spec.setdefault(key, value)
-    if volume:
-        spec["volume"] = volume
+    if volume or any(spec.get(k) for k in ("volume", "volume_id", "volumeId")):
+        raise ValueError(
+            "Persistent volume attachment (--volume / volume) is not supported by the hosted training "
+            "execution backend yet; remove --volume and specify outputUri in your training TOML instead."
+        )
     return {"kind": kind, "spec": spec}
 
 
@@ -417,7 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
     trn_sub = p_trn.add_subparsers(dest="action", required=True)
     p_trn_submit = trn_sub.add_parser("submit", help="Submit a Hosted Training TOML config")
     p_trn_submit.add_argument("config", help="Path to TOML training configuration file")
-    p_trn_submit.add_argument("--volume", default=None, help="Optional persistent volume name/ID")
+    p_trn_submit.add_argument("--volume", default=None, help=argparse.SUPPRESS)
     p_trn_status = trn_sub.add_parser("status", help="Inspect training job status")
     p_trn_status.add_argument("job_id")
     p_trn_pause = trn_sub.add_parser("pause", help="Pause a training job cleanly ($0 GPU billing)")
