@@ -102,6 +102,36 @@ def _hash_directory(bundle_dir: Path) -> str:
     return f"sha256:{hasher.hexdigest()}"
 
 
+_VALID_TRAINING_KINDS: frozenset[str] = frozenset({"sft", "cpt", "rl", "rft", "agentic_rl"})
+
+
+def _normalize_training_submit_payload(
+    parsed_cfg: dict[str, Any],
+    *,
+    volume: str | None = None,
+) -> dict[str, Any]:
+    """Normalize flat or structured TOML configs into the Grid `UnifiedTrainingSubmitRequest` envelope."""
+    raw_kind = parsed_cfg.get("kind") or parsed_cfg.get("mode")
+    if not isinstance(raw_kind, str) or not raw_kind.strip():
+        raise ValueError(
+            "Training config must specify 'kind' (or 'mode'), e.g. 'rl', 'sft', 'rft', 'cpt', 'agentic_rl'"
+        )
+    kind = raw_kind.strip().lower().replace("-", "_")
+    if kind not in _VALID_TRAINING_KINDS:
+        allowed = ", ".join(sorted(_VALID_TRAINING_KINDS))
+        raise ValueError(f"Unsupported training kind {raw_kind!r}; expected one of: {allowed}")
+
+    raw_spec = parsed_cfg.get("spec")
+    spec: dict[str, Any] = dict(raw_spec) if isinstance(raw_spec, dict) else {}
+    for key, value in parsed_cfg.items():
+        if key in {"kind", "mode", "spec"}:
+            continue
+        spec.setdefault(key, value)
+    if volume:
+        spec["volume"] = volume
+    return {"kind": kind, "spec": spec}
+
+
 def _parse_reward_filter(raw_filter: str | None) -> float | None:
     if not raw_filter:
         return None
@@ -252,7 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_env_push.add_argument("--slug", default=None)
     p_env_push.add_argument("--name", default=None)
     p_env_push.add_argument("--version", default=None)
-    p_env_push.add_argument("--visibility", choices=["private", "public"], default="private")
+    p_env_push.add_argument("--visibility", choices=["private", "org_private", "public"], default="private")
     p_env_push.add_argument("--description", default=None)
 
     # eval
@@ -529,12 +559,13 @@ def run_cli(
                     args.description or meta.get("description") or f"Environment bundle from {bundle_path.name}"
                 )
                 digest = meta.get("ociImageDigest") or _hash_directory(bundle_path)
+                normalized_visibility = "org_private" if args.visibility == "private" else args.visibility
                 return client.register_environment(
                     {
                         "slug": slug,
                         "name": name,
                         "version": version,
-                        "visibility": args.visibility,
+                        "visibility": normalized_visibility,
                         "ociImageDigest": digest,
                         "description": description,
                     }
@@ -598,12 +629,20 @@ def run_cli(
                 for idx, item in enumerate(items if isinstance(items, list) else []):
                     if not isinstance(item, dict):
                         continue
+                    prompt_text = (
+                        item.get("redactedPrompt")
+                        or item.get("redacted_prompt")
+                        or item.get("prompt")
+                        or item.get("input")
+                        or ""
+                    )
                     exported.append(
                         {
                             "task_id": str(item.get("id") or f"trace-{idx:04d}"),
-                            "prompt": str(item.get("prompt") or item.get("input") or ""),
+                            "prompt": str(prompt_text),
                             "slice_tag": str(item.get("source") or "traces"),
-                            "partition": "test",
+                            "partition": str(item.get("partition") or "test"),
+                            "family_id": item.get("familyId") or item.get("family_id"),
                             "metadata": {"reward": item.get("reward"), "trace_id": item.get("id")},
                         }
                     )
@@ -637,9 +676,8 @@ def run_cli(
                 if not cfg_path.is_file():
                     raise FileNotFoundError(f"Training config file not found: {cfg_path}")
                 parsed_cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-                if args.volume:
-                    parsed_cfg["volume"] = args.volume
-                return client.submit_training_job(parsed_cfg)
+                envelope = _normalize_training_submit_payload(parsed_cfg, volume=args.volume)
+                return client.submit_training_job(envelope)
             if args.action == "status":
                 return client.get_training_job(args.job_id)
             if args.action == "pause":

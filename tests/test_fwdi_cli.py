@@ -22,8 +22,32 @@ def _mock_client(
                 200,
                 json={
                     "traces": [
-                        {"id": "trc_1", "prompt": "Check Art. 422", "reward": 0.2, "source": "agentic_os"},
-                        {"id": "trc_2", "prompt": "Reconcile INV-402", "reward": 0.4, "source": "agentic_os"},
+                        {
+                            "id": "trc_1",
+                            "tenantId": "tnt_demo",
+                            "source": "agentic_os",
+                            "episodeId": "ep_1",
+                            "runId": "run_1",
+                            "modelId": "forlex/glm-5.3",
+                            "redactedPrompt": "Check Art. 422",
+                            "redactedCompletion": "Art. 422 applies.",
+                            "reward": 0.2,
+                            "familyId": "fam-legal-01",
+                            "partition": "test",
+                        },
+                        {
+                            "id": "trc_2",
+                            "tenantId": "tnt_demo",
+                            "source": "agentic_os",
+                            "episodeId": "ep_2",
+                            "runId": "run_2",
+                            "modelId": "forlex/glm-5.3",
+                            "redactedPrompt": "Reconcile INV-402",
+                            "redactedCompletion": "Reconciled.",
+                            "reward": 0.4,
+                            "familyId": "fam-erp-02",
+                            "partition": "test",
+                        },
                     ]
                 },
             )
@@ -103,7 +127,7 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
             client_override=client,
         )
 
-        # traces export-env
+        # traces export-env reads TraceRecord.redactedPrompt (by_alias=True)
         out_dir = tmp_path / "hard-cases"
         exp = run_cli(
             ["traces", "export-env", "--filter", "reward<0.5", "--out", str(out_dir)],
@@ -112,8 +136,13 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
         assert exp["status"] == "exported" and exp["taskCount"] == 2
         assert (out_dir / "tasks.jsonl").is_file()
         assert (out_dir / "forward-env.json").is_file()
+        exported_rows = [
+            json.loads(line) for line in (out_dir / "tasks.jsonl").read_text(encoding="utf-8").splitlines() if line
+        ]
+        assert [row["prompt"] for row in exported_rows] == ["Check Art. 422", "Reconcile INV-402"]
+        assert [row["family_id"] for row in exported_rows] == ["fam-legal-01", "fam-erp-02"]
 
-        # train submit TOML + status
+        # train submit TOML + status (normalizes flat TOML into UnifiedTrainingSubmitRequest envelope)
         toml_file = tmp_path / "rl.toml"
         toml_file.write_text('mode = "rl"\nbase_model = "zai-org/GLM-5.3-Flash-BF16"\n', encoding="utf-8")
         run_cli(["train", "submit", str(toml_file), "--volume", "legal-rl-v2"], client_override=client)
@@ -132,8 +161,15 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
 
     env_push_body = next(b for m, _h, p, b in calls if (m, p) == ("POST", "/v1/environments"))
     assert env_push_body is not None
+    assert env_push_body["visibility"] == "org_private"
     assert str(env_push_body["ociImageDigest"]).startswith("sha256:")
     assert len(str(env_push_body["ociImageDigest"])) == 71
 
     train_body = next(b for m, _h, p, b in calls if (m, p) == ("POST", "/v1/training/jobs"))
-    assert train_body is not None and train_body["volume"] == "legal-rl-v2" and train_body["mode"] == "rl"
+    assert train_body == {
+        "kind": "rl",
+        "spec": {
+            "base_model": "zai-org/GLM-5.3-Flash-BF16",
+            "volume": "legal-rl-v2",
+        },
+    }
