@@ -135,6 +135,20 @@ def _normalize_training_submit_payload(
     return {"kind": kind, "spec": spec}
 
 
+_GOLD_SIGNAL_KEYS: tuple[str, ...] = (
+    "required_citations",
+    "requiredCitations",
+    "forbidden_citations",
+    "forbiddenCitations",
+    "expected_state",
+    "expectedState",
+    "expected_fields",
+    "expectedFields",
+    "rubric_keywords",
+    "rubricKeywords",
+)
+
+
 def _normalize_promoted_example(item: dict[str, Any], idx: int) -> dict[str, Any] | None:
     prompt = str(
         item.get("prompt") or item.get("instruction") or item.get("redactedPrompt") or item.get("input") or ""
@@ -147,34 +161,25 @@ def _normalize_promoted_example(item: dict[str, Any], idx: int) -> dict[str, Any
         "familyId": str(item.get("familyId") or item.get("family_id") or item.get("slice_tag") or "pushed_bundle"),
         "partition": str(item.get("partition") or "test"),
     }
-    raw_completion = (
-        item.get("expectedCompletion")
-        or item.get("expected_completion")
-        or item.get("redactedCompletion")
-        or item.get("redacted_completion")
-        or item.get("completion")
-        or item.get("reference")
-    )
+    # Only accept explicit gold/reference fields; never promote observed/failed model completions as ground truth.
+    raw_completion = item.get("expectedCompletion") or item.get("expected_completion") or item.get("reference")
     if raw_completion is not None and str(raw_completion).strip():
         example["expectedCompletion"] = str(raw_completion)
     raw_signals = item.get("expectedSignals") or item.get("expected_signals") or item.get("expected")
     if isinstance(raw_signals, dict) and raw_signals:
         example["expectedSignals"] = dict(raw_signals)
-    for direct_key in (
-        "required_citations",
-        "requiredCitations",
-        "forbidden_citations",
-        "forbiddenCitations",
-        "expected_state",
-        "expectedState",
-        "expected_fields",
-        "expectedFields",
-        "rubric_keywords",
-        "rubricKeywords",
-    ):
+    for direct_key in _GOLD_SIGNAL_KEYS:
         if item.get(direct_key) is not None:
             example[direct_key] = item[direct_key]
     return example
+
+
+def _has_gold_grading_signal(example: dict[str, Any]) -> bool:
+    if str(example.get("expectedCompletion") or "").strip():
+        return True
+    if isinstance(example.get("expectedSignals"), dict) and example["expectedSignals"]:
+        return True
+    return any(example.get(key) is not None for key in _GOLD_SIGNAL_KEYS)
 
 
 def _load_bundle_promoted_examples(bundle_path: Path, meta: dict[str, Any]) -> list[dict[str, Any]]:
@@ -192,13 +197,22 @@ def _load_bundle_promoted_examples(bundle_path: Path, meta: dict[str, Any]) -> l
         loaded = json.loads((bundle_path / "tasks.json").read_text(encoding="utf-8"))
         if isinstance(loaded, list):
             raw_items = loaded
-    examples: list[dict[str, str]] = []
+    examples: list[dict[str, Any]] = []
+    unlabeled_ids: list[str] = []
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
             continue
         normalized = _normalize_promoted_example(item, idx)
         if normalized is not None:
+            if not _has_gold_grading_signal(normalized):
+                unlabeled_ids.append(str(normalized["taskId"]))
             examples.append(normalized)
+    if unlabeled_ids:
+        preview = ", ".join(unlabeled_ids[:5])
+        raise ValueError(
+            f"Tasks missing gold grading signals ('expectedCompletion' or 'expectedSignals'): {preview}. "
+            "Observed trace completions are diagnostic-only; annotate verified references before pushing."
+        )
     return examples
 
 
@@ -723,10 +737,9 @@ def run_cli(
                         or item.get("input")
                         or ""
                     )
-                    completion_text = (
+                    observed_completion = (
                         item.get("redactedCompletion")
                         or item.get("redacted_completion")
-                        or item.get("expectedCompletion")
                         or item.get("completion")
                         or ""
                     )
@@ -734,11 +747,14 @@ def run_cli(
                         {
                             "task_id": str(item.get("id") or f"trace-{idx:04d}"),
                             "prompt": str(prompt_text),
-                            "expectedCompletion": str(completion_text),
                             "slice_tag": str(item.get("source") or "traces"),
                             "partition": str(item.get("partition") or "test"),
                             "family_id": item.get("familyId") or item.get("family_id"),
-                            "metadata": {"reward": item.get("reward"), "trace_id": item.get("id")},
+                            "metadata": {
+                                "reward": item.get("reward"),
+                                "trace_id": item.get("id"),
+                                "observedCompletion": str(observed_completion),
+                            },
                         }
                     )
                 tasks_path.write_text(

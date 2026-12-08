@@ -104,7 +104,15 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
         env_dir.mkdir()
         (env_dir / "verifier.py").write_text("def score(): return 1.0\n", encoding="utf-8")
         (env_dir / "tasks.jsonl").write_text(
-            json.dumps({"task_id": "cv-01", "prompt": "Audit Art. 422 good faith.", "family_id": "legal"}) + "\n",
+            json.dumps(
+                {
+                    "task_id": "cv-01",
+                    "prompt": "Audit Art. 422 good faith.",
+                    "family_id": "legal",
+                    "expectedSignals": {"required_citations": ["Art. 422"]},
+                }
+            )
+            + "\n",
             encoding="utf-8",
         )
         (env_dir / "forward-env.json").write_text(
@@ -161,6 +169,11 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
         ]
         assert [row["prompt"] for row in exported_rows] == ["Check Art. 422", "Reconcile INV-402"]
         assert [row["family_id"] for row in exported_rows] == ["fam-legal-01", "fam-erp-02"]
+        # Observed failed trace completions stay diagnostic metadata, never gold expectedCompletion
+        assert all("expectedCompletion" not in row for row in exported_rows)
+        assert [row["metadata"]["observedCompletion"] for row in exported_rows] == ["Art. 422 applies.", "Reconciled."]
+        with pytest.raises(ValueError, match="missing gold grading signals"):
+            run_cli(["env", "push", str(out_dir)], client_override=client)
 
         # train submit TOML + status (normalizes flat TOML into UnifiedTrainingSubmitRequest envelope; rejects --volume)
         toml_file = tmp_path / "rl.toml"
@@ -196,6 +209,7 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
             "prompt": "Audit Art. 422 good faith.",
             "familyId": "legal",
             "partition": "test",
+            "expectedSignals": {"required_citations": ["Art. 422"]},
         }
     ]
     assert str(env_push_body["ociImageDigest"]).startswith("sha256:")
