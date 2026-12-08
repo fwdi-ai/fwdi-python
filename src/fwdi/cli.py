@@ -132,6 +132,73 @@ def _normalize_training_submit_payload(
     return {"kind": kind, "spec": spec}
 
 
+def _normalize_promoted_example(item: dict[str, Any], idx: int) -> dict[str, Any] | None:
+    prompt = str(
+        item.get("prompt") or item.get("instruction") or item.get("redactedPrompt") or item.get("input") or ""
+    ).strip()
+    if not prompt:
+        return None
+    example: dict[str, Any] = {
+        "taskId": str(item.get("taskId") or item.get("task_id") or item.get("id") or f"task-{idx + 1:04d}"),
+        "prompt": prompt,
+        "familyId": str(item.get("familyId") or item.get("family_id") or item.get("slice_tag") or "pushed_bundle"),
+        "partition": str(item.get("partition") or "test"),
+    }
+    raw_completion = (
+        item.get("expectedCompletion")
+        or item.get("expected_completion")
+        or item.get("redactedCompletion")
+        or item.get("redacted_completion")
+        or item.get("completion")
+        or item.get("reference")
+    )
+    if raw_completion is not None and str(raw_completion).strip():
+        example["expectedCompletion"] = str(raw_completion)
+    raw_signals = item.get("expectedSignals") or item.get("expected_signals") or item.get("expected")
+    if isinstance(raw_signals, dict) and raw_signals:
+        example["expectedSignals"] = dict(raw_signals)
+    for direct_key in (
+        "required_citations",
+        "requiredCitations",
+        "forbidden_citations",
+        "forbiddenCitations",
+        "expected_state",
+        "expectedState",
+        "expected_fields",
+        "expectedFields",
+        "rubric_keywords",
+        "rubricKeywords",
+    ):
+        if item.get(direct_key) is not None:
+            example[direct_key] = item[direct_key]
+    return example
+
+
+def _load_bundle_promoted_examples(bundle_path: Path, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract executable task examples from `forward-env.json`, `tasks.jsonl`, or `tasks.json`."""
+    raw_items: list[Any] = []
+    meta_examples = meta.get("promotedExamples")
+    if isinstance(meta_examples, list) and meta_examples:
+        raw_items = meta_examples
+    elif (bundle_path / "tasks.jsonl").is_file():
+        for line in (bundle_path / "tasks.jsonl").read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped:
+                raw_items.append(json.loads(stripped))
+    elif (bundle_path / "tasks.json").is_file():
+        loaded = json.loads((bundle_path / "tasks.json").read_text(encoding="utf-8"))
+        if isinstance(loaded, list):
+            raw_items = loaded
+    examples: list[dict[str, str]] = []
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        normalized = _normalize_promoted_example(item, idx)
+        if normalized is not None:
+            examples.append(normalized)
+    return examples
+
+
 def _parse_reward_filter(raw_filter: str | None) -> float | None:
     if not raw_filter:
         return None
@@ -560,16 +627,33 @@ def run_cli(
                 )
                 digest = meta.get("ociImageDigest") or _hash_directory(bundle_path)
                 normalized_visibility = "org_private" if args.visibility == "private" else args.visibility
-                return client.register_environment(
-                    {
-                        "slug": slug,
-                        "name": name,
-                        "version": version,
-                        "visibility": normalized_visibility,
-                        "ociImageDigest": digest,
-                        "description": description,
-                    }
-                )
+                promoted_examples = _load_bundle_promoted_examples(bundle_path, meta)
+                if not promoted_examples:
+                    raise ValueError(
+                        f"Environment directory '{bundle_path}' has no executable tasks; include "
+                        "'promotedExamples' in forward-env.json or provide tasks.jsonl / tasks.json"
+                    )
+                push_payload: dict[str, Any] = {
+                    "slug": slug,
+                    "name": name,
+                    "version": version,
+                    "visibility": normalized_visibility,
+                    "verifierPack": str(meta.get("verifierPack") or "custom"),
+                    "ociImageDigest": digest,
+                    "description": description,
+                    "taskCount": int(meta.get("taskCount") or len(promoted_examples)),
+                    "promotedExamples": promoted_examples,
+                }
+                for opt_key in (
+                    "compatibility",
+                    "wheelSha256",
+                    "axiomDatasetPolicyHash",
+                    "decontaminationChecked",
+                    "interceptionProxyRequired",
+                ):
+                    if opt_key in meta and meta[opt_key] is not None:
+                        push_payload[opt_key] = meta[opt_key]
+                return client.register_environment(push_payload)
         if args.command == "eval":
             if args.action == "list":
                 return client.list_hosted_evals()
@@ -636,10 +720,18 @@ def run_cli(
                         or item.get("input")
                         or ""
                     )
+                    completion_text = (
+                        item.get("redactedCompletion")
+                        or item.get("redacted_completion")
+                        or item.get("expectedCompletion")
+                        or item.get("completion")
+                        or ""
+                    )
                     exported.append(
                         {
                             "task_id": str(item.get("id") or f"trace-{idx:04d}"),
                             "prompt": str(prompt_text),
+                            "expectedCompletion": str(completion_text),
                             "slice_tag": str(item.get("source") or "traces"),
                             "partition": str(item.get("partition") or "test"),
                             "family_id": item.get("familyId") or item.get("family_id"),

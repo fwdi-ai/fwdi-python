@@ -82,6 +82,8 @@ def test_fwdi_version_and_env_var_compatibility(monkeypatch: pytest.MonkeyPatch,
         assert client.base_url == "https://api.fwdi.ai"
         assert client.grid_base_url == "https://bff.fwdi.ai"
         assert client._client.headers["Authorization"] == "Bearer " + "fwk_" + "from_forlex_env"
+        assert client._client.headers["X-Organization-Id"] == "org_env_42"
+        assert client._grid_client.headers["X-Organization-Id"] == "org_env_42"
         assert client._client.headers["X-Forward-Org-Id"] == "org_env_42"
     finally:
         client.close()
@@ -97,15 +99,33 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
         assert ssh_res["sshEndpoint"] == "ssh://sbx_9f2a@ssh.fwdi.ai:2222"
         run_cli(["tunnel", "start", "--sandbox", "sbx_9f2a", "--port", "8000"], client_override=client)
 
-        # env push computes real sha256 directory digest
+        # env push computes real sha256 directory digest and forwards executable tasks
         env_dir = tmp_path / "contract-verifier"
         env_dir.mkdir()
         (env_dir / "verifier.py").write_text("def score(): return 1.0\n", encoding="utf-8")
+        (env_dir / "tasks.jsonl").write_text(
+            json.dumps({"task_id": "cv-01", "prompt": "Audit Art. 422 good faith.", "family_id": "legal"}) + "\n",
+            encoding="utf-8",
+        )
         (env_dir / "forward-env.json").write_text(
-            json.dumps({"slug": "org/contract-verifier", "name": "Contract Verifier", "version": "1.2.0"}),
+            json.dumps(
+                {
+                    "slug": "org/contract-verifier",
+                    "name": "Contract Verifier",
+                    "version": "1.2.0",
+                    "verifierPack": "legal_citation",
+                }
+            ),
             encoding="utf-8",
         )
         run_cli(["env", "push", str(env_dir), "--visibility", "private"], client_override=client)
+
+        # env push fails closed when directory has no executable tasks
+        empty_env_dir = tmp_path / "empty-env"
+        empty_env_dir.mkdir()
+        (empty_env_dir / "README.md").write_text("no tasks\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="no executable tasks"):
+            run_cli(["env", "push", str(empty_env_dir)], client_override=client)
 
         # positional eval run with --hosted --follow --baseline --concurrency
         run_cli(
@@ -162,6 +182,16 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
     env_push_body = next(b for m, _h, p, b in calls if (m, p) == ("POST", "/v1/environments"))
     assert env_push_body is not None
     assert env_push_body["visibility"] == "org_private"
+    assert env_push_body["verifierPack"] == "legal_citation"
+    assert env_push_body["taskCount"] == 1
+    assert env_push_body["promotedExamples"] == [
+        {
+            "taskId": "cv-01",
+            "prompt": "Audit Art. 422 good faith.",
+            "familyId": "legal",
+            "partition": "test",
+        }
+    ]
     assert str(env_push_body["ociImageDigest"]).startswith("sha256:")
     assert len(str(env_push_body["ociImageDigest"])) == 71
 
