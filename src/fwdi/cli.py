@@ -16,7 +16,7 @@ from typing import Any
 
 from fwdi.client import ForwardClient
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 DEFAULT_BASE_URL = "https://api.fwdi.ai"
 DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai"
