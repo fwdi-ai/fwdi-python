@@ -97,11 +97,25 @@ class ForwardClient:
             timeout=timeout,
             transport=transport,
         )
+        self._api_key = api_key
+        self._org_id = org_id
         self._grid_client = httpx.Client(
             base_url=self.grid_base_url,
             headers=grid_headers,
             timeout=timeout,
             transport=grid_transport if grid_transport is not None else transport,
+        )
+
+    @property
+    def training(self) -> Any:
+        """Return a ``fwdi.training.ServiceClient`` sharing this client's connection & credentials."""
+        from fwdi.training.client import ServiceClient
+
+        return ServiceClient(
+            base_url=self.base_url,
+            api_key=self._api_key,
+            org_id=self._org_id,
+            client=self._client,
         )
 
     def health(self) -> dict[str, str]:
@@ -509,11 +523,25 @@ class AsyncForwardClient:
         if org_id:
             headers["X-Organization-Id"] = org_id
             headers["X-Forward-Org-Id"] = org_id
+        self._api_key = api_key
+        self._org_id = org_id
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             headers=headers,
             timeout=timeout,
             transport=transport,
+        )
+
+    @property
+    def training(self) -> Any:
+        """Return an ``fwdi.training.AsyncServiceClient`` sharing this client's connection & credentials."""
+        from fwdi.training.client import AsyncServiceClient
+
+        return AsyncServiceClient(
+            base_url=self.base_url,
+            api_key=self._api_key,
+            org_id=self._org_id,
+            client=self._client,
         )
 
     async def health(self) -> dict[str, str]:
