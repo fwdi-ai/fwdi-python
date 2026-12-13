@@ -812,7 +812,7 @@ def _run_parsed_args(
             return _handle_login(args, config_path=config_path)
         if args.action == "logout":
             active, profiles = _load_profiles_state(config_path=config_path)
-            target = args.logout_profile or getattr(args, "profile", None) or active
+            target = args.logout_profile or getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active
             removed = profiles.pop(target, None) is not None
             next_active = next(iter(profiles), DEFAULT_PROFILE_NAME)
             _save_profiles_state(next_active, profiles, config_path=config_path)

@@ -416,7 +416,13 @@ class ForwardClient:
             params["limit"] = int(limit)
         r = self._grid_client.get("/v1/traces", params=params or None)
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        if limit is not None and isinstance(data, dict):
+            if isinstance(data.get("traces"), list):
+                data = {**data, "traces": data["traces"][: int(limit)]}
+            elif isinstance(data.get("items"), list):
+                data = {**data, "items": data["items"][: int(limit)]}
+        return data
 
     def ingest_trace(self, spec: dict[str, Any]) -> dict[str, Any]:
         r = self._grid_client.post("/v1/traces", json=spec)

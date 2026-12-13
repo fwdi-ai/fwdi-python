@@ -282,6 +282,13 @@ def test_fcli04_auth_profiles_context_and_doctor(tmp_path: Path, monkeypatch: py
     assert any(c["name"] == "config_permissions" and c["status"] == "pass" for c in doc["checks"])
     assert secret_a not in json.dumps(doc)
 
+    # FORWARD_PROFILE env var is honored by auth logout when --profile is omitted
+    monkeypatch.setenv("FORWARD_PROFILE", "test")
+    logout_env = run_cli(["auth", "logout"], config_path=cfg_file)
+    assert logout_env["profile"] == "test"
+    assert logout_env["removed"] is True
+    monkeypatch.delenv("FORWARD_PROFILE", raising=False)
+
     logout = run_cli(["auth", "logout", "--profile", "prod"], config_path=cfg_file)
     assert logout["removed"] is True
 
