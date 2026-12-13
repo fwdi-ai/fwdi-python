@@ -10,7 +10,12 @@ MIN_SCORE="${4:-0.85}"
 
 forward train datasets list --output json
 JOB_ID="$(forward --idempotency-key "ci-train-${GITHUB_RUN_ID:-local}" train submit "$TRAIN_TOML" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")"
-forward train status "$JOB_ID"
+TRAIN_JSON="$(forward train status "$JOB_ID" --follow)"
+TRAIN_STATUS="$(printf '%s' "$TRAIN_JSON" | python3 -c "import json,sys; print(str(json.load(sys.stdin).get('status', '')).strip().lower())")"
+if [[ "$TRAIN_STATUS" != "completed" && "$TRAIN_STATUS" != "succeeded" ]]; then
+  echo "Training job ${JOB_ID} did not succeed (status=${TRAIN_STATUS:-unknown}); skipping eval gate." >&2
+  exit 1
+fi
 forward train checkpoints "$JOB_ID"
 forward eval run "$ENV_SLUG" --model "$MODEL_ID" --seeds 3 --hosted --follow --min-score "$MIN_SCORE"
 forward usage summary --output json

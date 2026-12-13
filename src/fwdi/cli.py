@@ -983,6 +983,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_trn_submit.add_argument("--volume", default=None, help=argparse.SUPPRESS)
     p_trn_status = trn_sub.add_parser("status", help="Inspect training job status")
     p_trn_status.add_argument("job_id")
+    p_trn_status.add_argument("--follow", action="store_true", default=False, help="Poll until terminal status")
+    p_trn_status.add_argument("--poll-interval", type=float, default=2.0)
+    p_trn_status.add_argument("--timeout", type=float, default=3600.0)
     p_trn_pause = trn_sub.add_parser("pause", help="Pause a training job cleanly ($0 GPU billing)")
     p_trn_pause.add_argument("job_id")
     p_trn_pause.add_argument("--reason", default=None)
@@ -1898,6 +1901,18 @@ def _run_parsed_args(
                 envelope = _normalize_training_submit_payload(parsed_cfg, volume=args.volume)
                 return client.submit_training_job(envelope, idempotency_key=idem_key)
             if args.action == "status":
+                if getattr(args, "follow", False):
+                    poll_kwargs = {
+                        "interval_seconds": args.poll_interval,
+                        "timeout_seconds": args.timeout,
+                    }
+                    if sleep_fn is not None:
+                        poll_kwargs["sleep_fn"] = sleep_fn
+                    return poll_until_terminal(
+                        lambda: client.get_training_job(args.job_id),
+                        is_terminal=_is_terminal_status,
+                        **poll_kwargs,
+                    )
                 return client.get_training_job(args.job_id)
             if args.action == "pause":
                 return client.pause_training_job(args.job_id, reason=args.reason)

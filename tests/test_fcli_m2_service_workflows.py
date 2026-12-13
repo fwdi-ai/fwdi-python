@@ -391,3 +391,70 @@ esac
     assert "sandbox exec sbx_recipe_04" in logged
     assert "sandbox snapshot" not in logged
     assert "sandbox terminate sbx_recipe_04" in logged
+
+
+def test_fcli14_recipe01_and_recipe02_fail_on_unsuccessful_batch_or_training(tmp_path: Path) -> None:
+    """Recipes 01 and 02 must reject failed batches and failed training jobs instead of continuing."""
+    import os
+
+    # Recipe 01: failed batch downloads error_file_id, exits non-zero, and cleans up input file via EXIT trap
+    r1_log = tmp_path / "r1.log"
+    r1_bin = tmp_path / "bin1"
+    r1_bin.mkdir()
+    (r1_bin / "forward").write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{r1_log}"
+case "$*" in
+  *"files upload"*) echo '{{"id":"file_in_r1"}}' ;;
+  *"batch submit"*) echo '{{"id":"batch_r1","status":"failed","error_file_id":"file_err_r1"}}' ;;
+  *) echo '{{"ok":true}}' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    (r1_bin / "forward").chmod(0o755)
+    req_file = tmp_path / "in.jsonl"
+    req_file.write_text('{"custom_id":"1"}\n', encoding="utf-8")
+    env1 = {**os.environ, "PATH": f"{r1_bin}:{os.environ.get('PATH', '')}", "FORWARD_API_KEY": "fwk_" + "r1_test"}
+    res1 = subprocess.run(
+        ["/bin/bash", str(_RECIPES_DIR / "01_file_batch.sh"), str(req_file), str(tmp_path / "out1")],
+        env=env1,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res1.returncode == 1
+    r1_logged = r1_log.read_text(encoding="utf-8")
+    assert "files download file_err_r1" in r1_logged
+    assert "files delete file_in_r1" in r1_logged
+
+    # Recipe 02: polls `train status --follow` and aborts before `eval run` when training fails
+    r2_log = tmp_path / "r2.log"
+    r2_bin = tmp_path / "bin2"
+    r2_bin.mkdir()
+    (r2_bin / "forward").write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{r2_log}"
+case "$*" in
+  *"train submit"*) echo '{{"id":"job_r2"}}' ;;
+  *"train status"*) echo '{{"id":"job_r2","status":"failed"}}' ;;
+  *) echo '{{"ok":true}}' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    (r2_bin / "forward").chmod(0o755)
+    toml_file = tmp_path / "train.toml"
+    toml_file.write_text('model = "forlex/glm-5.3"\n', encoding="utf-8")
+    env2 = {**os.environ, "PATH": f"{r2_bin}:{os.environ.get('PATH', '')}", "FORWARD_API_KEY": "fwk_" + "r2_test"}
+    res2 = subprocess.run(
+        ["/bin/bash", str(_RECIPES_DIR / "02_dataset_train_eval_gate.sh"), str(toml_file), "org/bench@1", "m1"],
+        env=env2,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode == 1
+    r2_logged = r2_log.read_text(encoding="utf-8")
+    assert "train status job_r2 --follow" in r2_logged
+    assert "eval run" not in r2_logged

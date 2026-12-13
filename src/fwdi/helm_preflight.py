@@ -383,6 +383,9 @@ def _webhook_is_allowed(webhook: Mapping[str, Any], protected_set: set[str]) -> 
     if "external-secrets" in protected_set:
         reserved_core.update({"external-secrets.io", "generators.external-secrets.io"})
         control_plane.update({"external-secrets.io", "generators.external-secrets.io"})
+    if "forward-addon-kueue" in protected_set:
+        reserved_core.add("kueue.x-k8s.io")
+        control_plane.add("kueue.x-k8s.io")
 
     def _is_pure_crd_rule(rule: Mapping[str, Any]) -> bool:
         api_groups = [str(g) for g in (rule.get("apiGroups") or ())]
