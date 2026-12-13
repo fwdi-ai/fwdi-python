@@ -595,7 +595,8 @@ class ForwardClient:
         *,
         auth_mode: str = "workos_oidc",
     ) -> dict[str, Any]:
-        params = {"auth_mode": auth_mode} if auth_mode else None
+        api_auth_mode = "token" if auth_mode == "bearer" else auth_mode
+        params = {"authMode": api_auth_mode} if api_auth_mode else None
         r = self._grid_client.get(f"/v1/clusters/{cluster_id}/kubeconfig", params=params)
         r.raise_for_status()
         return r.json()

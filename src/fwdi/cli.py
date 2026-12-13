@@ -780,7 +780,10 @@ def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict
         cfg_data["grid_token"] = args.login_grid_token
     if args.login_org_id:
         cfg_data["org_id"] = args.login_org_id
-    profile_name = getattr(args, "profile", None) or DEFAULT_PROFILE_NAME
+    active_profile, _ = _load_profiles_state(config_path=config_path)
+    profile_name = (
+        getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active_profile or DEFAULT_PROFILE_NAME
+    )
     saved = _save_config(cfg_data, config_path=config_path, profile=profile_name)
     return {
         "status": "authenticated",

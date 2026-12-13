@@ -265,10 +265,17 @@ def test_fcli04_auth_profiles_context_and_doctor(tmp_path: Path, monkeypatch: py
     assert {p["name"] for p in ctx_list["profiles"]} == {"prod", "test"}
 
     run_cli(["context", "use", "prod"], config_path=cfg_file)
+    # Re-authenticating without --profile refreshes the active 'prod' profile instead of clobbering 'default'
+    secret_a_refreshed = "fwk_" + "alpha_refreshed_11111"
+    refreshed = run_cli(
+        ["auth", "login", "--key", secret_a_refreshed, "--org-id", "org_prod"],
+        config_path=cfg_file,
+    )
+    assert refreshed["profile"] == "prod"
     status = run_cli(["auth", "status"], config_path=cfg_file)
     assert status["profile"] == "prod"
     assert status["orgId"] == "org_prod"
-    assert secret_a not in json.dumps(status)
+    assert secret_a_refreshed not in json.dumps(status)
 
     doc = run_cli(["doctor", "--offline"], config_path=cfg_file)
     assert doc["ok"] is True
@@ -303,11 +310,13 @@ def test_fcli05_and_dac17_usage_agent_clusters_and_docs_aligned_handlers(tmp_pat
         if path == "/v1/agent/runs/arun_01/receipt":
             return httpx.Response(200, json={"runId": "arun_01", "acuCharged": 2.1})
         if path == "/v1/clusters/clu_01/kubeconfig":
+            assert "authMode" in request.url.params
+            assert request.url.params["authMode"] in {"workos_oidc", "token"}
             return httpx.Response(
                 200,
                 json={
                     "kubeconfig": "apiVersion: v1\nkind: Config\ncurrent-context: clu_01\n",
-                    "authMode": "workos_oidc",
+                    "authMode": request.url.params["authMode"],
                 },
             )
         if path == "/v1/exchange/partner-nodes":
@@ -344,6 +353,9 @@ def test_fcli05_and_dac17_usage_agent_clusters_and_docs_aligned_handlers(tmp_pat
         assert conn["tailscaleRequired"] is False
         assert kc_file.is_file()
         assert stat.S_IMODE(kc_file.stat().st_mode) == 0o600
+        # Bearer CLI flag translates to API authMode=token
+        kc_tok = run_cli(["clusters", "kubeconfig", "clu_01", "--auth-mode", "bearer"], client_override=client)
+        assert kc_tok["authMode"] == "token"
 
         # Docs-aligned sandbox network create, snapshot --name, fork --prefix, tunnel --auth, yield cert-report
         run_cli(
