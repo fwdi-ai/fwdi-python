@@ -1485,8 +1485,12 @@ def _run_parsed_args(
                 )
                 if getattr(args, "deadline_seconds", None) is not None:
                     merged_budget = dict(merged_budget or {})
-                    merged_budget["maxDurationSeconds"] = int(args.deadline_seconds)
+                    merged_budget["max_wall_clock_s"] = int(args.deadline_seconds)
                 merged_max_acu = args.max_acu if args.max_acu is not None else structured.get("maxAcu")
+                if merged_max_acu is not None and merged_budget is not None:
+                    merged_budget = dict(merged_budget)
+                    merged_budget["max_acu"] = float(merged_max_acu)
+                    merged_budget.pop("max_credits", None)
                 merged_context = structured.get("context") if isinstance(structured.get("context"), dict) else None
                 run_res = client.delegate_agent_run(
                     goal=goal_text,
@@ -1642,17 +1646,27 @@ def _run_parsed_args(
                 try:
                     vc_rec = client.get_cluster_vcluster(args.cluster_id)
                     endpoint = str(vc_rec.get("apiEndpoint") or vc_rec.get("endpoint") or "")
-                    oidc_ok = bool(vc_rec.get("oidcEnabled", True))
+                    workos_oidc = vc_rec.get("workosOidc")
+                    if isinstance(workos_oidc, dict):
+                        oidc_ok = bool(workos_oidc.get("enabled", False))
+                    else:
+                        oidc_ok = bool(vc_rec.get("oidcEnabled", False))
+                    api_and_oidc_ok = bool(endpoint) and oidc_ok
+                    if not endpoint:
+                        api_remediation = "Tenant vCluster API endpoint is not yet ready; check provisioning status."
+                    elif not oidc_ok:
+                        api_remediation = (
+                            "WorkOS OIDC SSO is disabled on this cluster; enable WorkOS OIDC or request "
+                            "org-admin access reconfiguration before using `forward clusters connect`."
+                        )
+                    else:
+                        api_remediation = ""
                     doc_checks.append(
                         {
                             "check": "tenant_api_and_oidc",
-                            "status": "pass" if endpoint else "warn",
+                            "status": "pass" if api_and_oidc_ok else "warn",
                             "detail": f"endpoint_present={bool(endpoint)} oidc_enabled={oidc_ok}",
-                            "remediation": (
-                                ""
-                                if endpoint
-                                else "Tenant vCluster API endpoint is not yet ready; check provisioning status."
-                            ),
+                            "remediation": api_remediation,
                         }
                     )
                 except Exception as exc:

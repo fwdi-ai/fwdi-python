@@ -43,7 +43,11 @@ def _build_agent_payload(
         "latency_class": latency_class,
     }
     if budget is not None:
-        payload["budget"] = dict(budget)
+        merged_budget = dict(budget)
+        if max_acu is not None:
+            merged_budget["max_acu"] = float(max_acu)
+            merged_budget.pop("max_credits", None)
+        payload["budget"] = merged_budget
     elif max_acu is not None:
         payload["budget"] = {"max_acu": float(max_acu)}
     if context is not None:
@@ -312,12 +316,11 @@ class ForwardClient:
         *,
         content_type: str = "application/octet-stream",
         max_bytes: int = 50 * 1024 * 1024,
-        upload_transport: httpx.BaseTransport | None = None,
     ) -> dict[str, Any]:
+        import base64
         import hashlib
-        from pathlib import Path as _Path
 
-        path = _Path(file_path)
+        path = Path(file_path)
         if not path.is_file():
             raise FileNotFoundError(f"Vault upload file not found: {path}")
         size = path.stat().st_size
@@ -327,24 +330,69 @@ class ForwardClient:
                 f"exceeding bounded limit {max_bytes} bytes."
             )
         content = path.read_bytes()
-        grant = self.presign_vault_upload(vault_id, filename=path.name, content_type=content_type)
-        upload_url = str(grant.get("uploadUrl") or grant.get("upload_url") or "")
-        if not upload_url:
-            raise RuntimeError("VAULT_PRESIGN_FAILED: server did not return uploadUrl")
-        put_headers = dict(grant.get("headers") or {})
-        put_headers.setdefault("Content-Type", content_type)
-        method = str(grant.get("method") or "PUT").upper()
-        with httpx.Client(transport=upload_transport, timeout=self._grid_client.timeout) as put_client:
-            resp = put_client.request(method, upload_url, content=content, headers=put_headers)
-            resp.raise_for_status()
+        sha256_hex = hashlib.sha256(content).hexdigest()
+        # Use TUS 1.0.0 creation-with-upload so the server persists the file into vault metadata
+        # (visible in `vault files` and removable via `vault delete-file`) without exposing presigned URLs.
+        tus_payload = {
+            "filename": path.name,
+            "contentType": content_type,
+            "sizeBytes": len(content),
+            "contentBase64": base64.b64encode(content).decode("ascii"),
+        }
+        try:
+            r = self._grid_client.post(
+                f"/v1/agents/vaults/{vault_id}/tus",
+                json=tus_payload,
+                headers={"Tus-Resumable": "1.0.0"},
+            )
+            r.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            raise RuntimeError(
+                f"VAULT_UPLOAD_FAILED: vault upload rejected with HTTP {status_code} (details redacted)."
+            ) from None
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"VAULT_UPLOAD_FAILED: transport error ({type(exc).__name__}).") from None
+
+        data = r.json()
+        file_rec = data.get("file") if isinstance(data, dict) else None
+        upload_id = str(data.get("uploadId") or "") if isinstance(data, dict) else ""
+        if file_rec is None and upload_id and not bool(data.get("completed")):
+            # Finalize zero-byte or unfinalized TUS sessions cleanly so vault metadata is persisted.
+            try:
+                p_resp = self._grid_client.patch(
+                    f"/v1/agents/vaults/{vault_id}/tus/{upload_id}",
+                    json={"offset": int(data.get("offset") or 0), "chunkBase64": ""},
+                    headers={"Tus-Resumable": "1.0.0", "Upload-Offset": str(int(data.get("offset") or 0))},
+                )
+                p_resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise RuntimeError(
+                    f"VAULT_UPLOAD_FAILED: vault finalization rejected with HTTP {exc.response.status_code} "
+                    "(details redacted)."
+                ) from None
+            except httpx.HTTPError as exc:
+                raise RuntimeError(f"VAULT_UPLOAD_FAILED: transport error ({type(exc).__name__}).") from None
+            if p_resp.content:
+                p_data = p_resp.json()
+                if isinstance(p_data, dict):
+                    file_rec = p_data.get("file") or file_rec
+
+        file_id = (
+            str(file_rec.get("fileId") or file_rec.get("id") or "")
+            if isinstance(file_rec, dict)
+            else str(r.headers.get("X-Vault-File-Id") or "")
+        )
         return {
             "status": "uploaded",
-            "vaultId": str(grant.get("vaultId") or vault_id),
+            "vaultId": str(data.get("vaultId") or vault_id) if isinstance(data, dict) else vault_id,
+            "uploadId": upload_id,
+            "fileId": file_id or None,
             "filename": path.name,
-            "objectKey": grant.get("objectKey"),
-            "uri": grant.get("uri"),
+            "objectKey": file_rec.get("objectKey") if isinstance(file_rec, dict) else None,
+            "uri": file_rec.get("uri") if isinstance(file_rec, dict) else None,
             "bytes": len(content),
-            "sha256": hashlib.sha256(content).hexdigest(),
+            "sha256": sha256_hex,
         }
 
     def delete_vault_file(self, vault_id: str, file_id: str) -> dict[str, Any]:
