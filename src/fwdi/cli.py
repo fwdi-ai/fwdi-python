@@ -851,9 +851,11 @@ def _run_parsed_args(
                 ],
             }
         if args.action == "current":
-            cur = profiles.get(active, {})
+            effective = getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active
+            cur = profiles.get(effective, {})
             return {
-                "activeProfile": active,
+                "activeProfile": effective,
+                "storedActiveProfile": active,
                 "baseUrl": cur.get("base_url", DEFAULT_BASE_URL),
                 "gridBaseUrl": cur.get("grid_base_url", DEFAULT_GRID_BASE_URL),
                 "orgId": cur.get("org_id"),
