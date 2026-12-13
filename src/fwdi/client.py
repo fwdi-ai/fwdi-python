@@ -151,8 +151,14 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def submit_training_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/training/jobs", json=spec)
+    def submit_training_job(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/training/jobs", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
 
@@ -243,8 +249,14 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def create_sandbox(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/sandboxes", json=spec)
+    def create_sandbox(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/sandboxes", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
 
@@ -268,8 +280,9 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def snapshot_sandbox(self, sandbox_id: str) -> dict[str, Any]:
-        r = self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/snapshot")
+    def snapshot_sandbox(self, sandbox_id: str, *, name: str | None = None) -> dict[str, Any]:
+        body = {"name": name} if name else None
+        r = self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/snapshot", json=body)
         r.raise_for_status()
         return r.json()
 
@@ -280,10 +293,14 @@ class ForwardClient:
         count: int = 1,
         with_memory: bool = True,
         name: str | None = None,
+        prefix: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"count": count, "withMemory": with_memory}
-        if name:
-            body["name"] = name
+        resolved_name = name or prefix
+        if resolved_name:
+            body["name"] = resolved_name
+        if prefix:
+            body["prefix"] = prefix
         r = self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/fork", json=body)
         r.raise_for_status()
         return r.json()
@@ -300,10 +317,20 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def create_sandbox_tunnel(self, sandbox_id: str, target_port: int, *, require_auth: bool = True) -> dict[str, Any]:
+    def create_sandbox_tunnel(
+        self,
+        sandbox_id: str,
+        target_port: int,
+        *,
+        require_auth: bool = True,
+        auth_mode: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"targetPort": target_port, "requireAuth": require_auth}
+        if auth_mode:
+            body["authMode"] = auth_mode
         r = self._grid_client.post(
             f"/v1/sandboxes/{sandbox_id}/tunnels",
-            json={"targetPort": target_port, "requireAuth": require_auth},
+            json=body,
         )
         r.raise_for_status()
         return r.json()
@@ -344,10 +371,26 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def run_hosted_eval(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/evaluations/hosted", json=spec)
+    def run_hosted_eval(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/evaluations/hosted", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
+
+    def get_hosted_eval(self, run_id: str) -> dict[str, Any]:
+        """Look up a hosted evaluation run status from `GET /v1/evaluations/hosted`."""
+        listing = self.list_hosted_evals()
+        runs = listing.get("runs", listing.get("items", []))
+        if isinstance(runs, list):
+            for item in runs:
+                if isinstance(item, dict) and str(item.get("id") or item.get("runId") or "") == run_id:
+                    return item
+        raise KeyError(f"Hosted evaluation run '{run_id}' not found")
 
     def get_eval_leaderboard(self, *, environment_slug: str | None = None) -> dict[str, Any]:
         params = {"environmentSlug": environment_slug} if environment_slug else None
@@ -357,12 +400,20 @@ class ForwardClient:
 
     # --- Forward 2.0 Traces ---
 
-    def list_traces(self, *, source: str | None = None, max_reward: float | None = None) -> dict[str, Any]:
+    def list_traces(
+        self,
+        *,
+        source: str | None = None,
+        max_reward: float | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if source is not None:
             params["source"] = source
         if max_reward is not None:
             params["maxReward"] = max_reward
+        if limit is not None:
+            params["limit"] = int(limit)
         r = self._grid_client.get("/v1/traces", params=params or None)
         r.raise_for_status()
         return r.json()
@@ -431,8 +482,14 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def launch_on_demand(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/clusters/on-demand/launch", json=spec)
+    def launch_on_demand(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/clusters/on-demand/launch", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
 
@@ -492,6 +549,59 @@ class ForwardClient:
 
     def heartbeat_partner_node(self, node_id: str, spec: dict[str, Any]) -> dict[str, Any]:
         r = self._grid_client.post(f"/v1/exchange/partner-nodes/{node_id}/heartbeat", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    # --- Workspace Entitlements, Usage & Dedicated AI Clusters (ENG-9105 / DAC-17) ---
+
+    def get_entitlements_summary(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/access-control/entitlements/summary")
+        r.raise_for_status()
+        return r.json()
+
+    def get_usage_summary(
+        self,
+        *,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {}
+        if from_ts:
+            params["from"] = from_ts
+        if to_ts:
+            params["to"] = to_ts
+        r = self._grid_client.get("/v1/usage", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def get_usage_alerts(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/usage/alerts")
+        r.raise_for_status()
+        return r.json()
+
+    def list_clusters(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/clusters")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_kubeconfig(
+        self,
+        cluster_id: str,
+        *,
+        auth_mode: str = "workos_oidc",
+    ) -> dict[str, Any]:
+        params = {"auth_mode": auth_mode} if auth_mode else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/kubeconfig", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_ssh(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/ssh")
         r.raise_for_status()
         return r.json()
 
