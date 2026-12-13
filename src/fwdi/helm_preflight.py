@@ -401,6 +401,23 @@ def analyze_rendered_helm_manifests(
                         )
                     run_as_non_root = ct_sc.get("runAsNonRoot", pod_sc.get("runAsNonRoot"))
                     allow_priv_esc = ct_sc.get("allowPrivilegeEscalation")
+                    ct_run_as_user = ct_sc.get("runAsUser")
+                    pod_run_as_user = pod_sc.get("runAsUser")
+                    if ct_run_as_user == 0 or pod_run_as_user == 0:
+                        findings.append(
+                            HelmPreflightFinding(
+                                category="unsupported",
+                                policy="forward-hardened-non-root-pod-security",
+                                kind=kind,
+                                name=f"{name}/{ct_name}",
+                                namespace=namespace,
+                                detail=(
+                                    "Pod or container sets runAsUser=0 (root UID), forbidden by Level 0/1 "
+                                    "hardened non-root admission."
+                                ),
+                                remediation="Set a non-zero runAsUser (e.g. 1000) at both pod and container levels.",
+                            )
+                        )
                     if run_as_non_root is not True or allow_priv_esc is not False:
                         findings.append(
                             HelmPreflightFinding(

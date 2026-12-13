@@ -227,6 +227,33 @@ rules:
     )
     assert json_rep.verdict == "scoped_profile_available"
 
+    # Explicit runAsUser: 0 rejected even when runAsNonRoot=true and allowPrivilegeEscalation=false
+    root_uid_rep = analyze_rendered_helm_text(
+        json.dumps(
+            {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {"name": "sneaky-root", "namespace": "tenant-app"},
+                "spec": {
+                    "template": {
+                        "spec": {
+                            "securityContext": {"runAsNonRoot": True, "runAsUser": 0},
+                            "containers": [
+                                {
+                                    "name": "app",
+                                    "image": "python:3.13",
+                                    "securityContext": {"runAsNonRoot": True, "allowPrivilegeEscalation": False},
+                                }
+                            ],
+                        }
+                    }
+                },
+            }
+        )
+    )
+    assert root_uid_rep.verdict == "unsupported"
+    assert any("runAsUser=0" in f.detail for f in root_uid_rep.findings)
+
 
 def test_fcli14_full_30_of_30_scorecard_and_valid_ci_recipes() -> None:
     """FCLI-14: Scorecard reaches 30/30 (100% across all 6 scopes) and all 5 CI recipes pass bash -n & CLI parsing."""
