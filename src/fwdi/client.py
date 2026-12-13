@@ -323,11 +323,8 @@ class ForwardClient:
         target_port: int,
         *,
         require_auth: bool = True,
-        auth_mode: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"targetPort": target_port, "requireAuth": require_auth}
-        if auth_mode:
-            body["authMode"] = auth_mode
         r = self._grid_client.post(
             f"/v1/sandboxes/{sandbox_id}/tunnels",
             json=body,

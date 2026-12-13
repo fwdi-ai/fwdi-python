@@ -40,6 +40,7 @@ _REWARD_FILTER_RE = re.compile(r"reward\s*<=?\s*([0-9]+(?:\.[0-9]+)?)", re.IGNOR
 _TERMINAL_STATUSES: frozenset[str] = frozenset(
     {"completed", "complete", "succeeded", "passed", "failed", "cancelled", "canceled", "error", "terminated"}
 )
+_AGENT_STOP_STATUSES: frozenset[str] = _TERMINAL_STATUSES | frozenset({"interrupted", "awaiting_approval"})
 
 
 def _load_raw_config(config_path: Path | None = None) -> dict[str, Any]:
@@ -308,7 +309,6 @@ def _load_bundle_promoted_examples(bundle_path: Path, meta: dict[str, Any]) -> l
 
 
 _REWARD_CLAUSE_RE = re.compile(r"^reward\s*(<=|<)\s*([0-9]+(?:\.[0-9]+)?)$", re.IGNORECASE)
-_BOOL_CLAUSE_RE = re.compile(r"^(hitl_edited)\s*=\s*(true|false)$", re.IGNORECASE)
 _STR_CLAUSE_RE = re.compile(r"^(partition|source)\s*=\s*([A-Za-z0-9._-]+)$", re.IGNORECASE)
 
 
@@ -332,17 +332,13 @@ def _parse_trace_filter(raw_filter: str | None) -> tuple[str, list[tuple[str, st
         if m_rew:
             predicates.append(("reward", m_rew.group(1), float(m_rew.group(2))))
             continue
-        m_bool = _BOOL_CLAUSE_RE.fullmatch(part)
-        if m_bool:
-            predicates.append((m_bool.group(1).lower(), "=", m_bool.group(2).lower() == "true"))
-            continue
         m_str = _STR_CLAUSE_RE.fullmatch(part)
         if m_str:
             predicates.append((m_str.group(1).lower(), "=", m_str.group(2)))
             continue
         raise ValueError(
             f"Unsupported trace filter clause {part!r}; supported predicates: "
-            "'reward<N', 'reward<=N', 'hitl_edited=true|false', 'partition=<name>', 'source=<name>'."
+            "'reward<N', 'reward<=N', 'partition=<name>', 'source=<name>'."
         )
     return (combinator, predicates)
 
@@ -363,9 +359,6 @@ def _trace_matches_filter(
             else:
                 num = float(val)
                 results.append(num <= float(expected) if op == "<=" else num < float(expected))
-        elif field == "hitl_edited":
-            raw_hitl = item.get("hitlEdited", item.get("hitl_edited", False))
-            results.append(bool(raw_hitl) is bool(expected))
         elif field == "partition":
             results.append(str(item.get("partition") or "") == str(expected))
         elif field == "source":
@@ -413,6 +406,13 @@ def _read_default_ssh_public_key() -> str | None:
             except OSError:
                 continue
     return None
+
+
+def _is_agent_stop_status(record: dict[str, Any]) -> bool:
+    raw = str(record.get("status") or "").strip().lower()
+    if not raw:
+        return True
+    return raw in _AGENT_STOP_STATUSES
 
 
 def _is_terminal_status(record: dict[str, Any]) -> bool:
@@ -1085,7 +1085,7 @@ def _run_parsed_args(
                     idempotency_key=idem_key,
                 )
                 run_id = str(run_res.get("runId") or run_res.get("run_id") or run_res.get("id") or "")
-                if args.follow and run_id and not _is_terminal_status(run_res):
+                if args.follow and run_id and not _is_agent_stop_status(run_res):
                     poll_kwargs: dict[str, Any] = {
                         "interval_seconds": args.poll_interval,
                         "timeout_seconds": args.timeout,
@@ -1094,7 +1094,7 @@ def _run_parsed_args(
                         poll_kwargs["sleep_fn"] = sleep_fn
                     return poll_until_terminal(
                         lambda: client.get_agent_run(run_id),
-                        is_terminal=_is_terminal_status,
+                        is_terminal=_is_agent_stop_status,
                         **poll_kwargs,
                     )
                 return run_res
@@ -1216,7 +1216,6 @@ def _run_parsed_args(
                 args.sandbox_id,
                 args.port,
                 require_auth=req_auth,
-                auth_mode=args.auth if req_auth else None,
             )
         if args.command == "env":
             if args.action == "list":
