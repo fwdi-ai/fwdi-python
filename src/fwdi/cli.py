@@ -27,6 +27,11 @@ from fwdi.contracts import (
     poll_until_terminal,
     redact_mapping,
 )
+from fwdi.helm_preflight import (
+    MANAGED_ADDON_SUMMARY,
+    NodeAccessLevel,
+    analyze_rendered_helm_text,
+)
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, compute_coverage_scorecard
 
 __version__ = "0.4.0"
@@ -38,7 +43,18 @@ CONFIG_PATH = Path.home() / ".forward" / "config.json"
 
 _REWARD_FILTER_RE = re.compile(r"reward\s*<=?\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 _TERMINAL_STATUSES: frozenset[str] = frozenset(
-    {"completed", "complete", "succeeded", "passed", "failed", "cancelled", "canceled", "error", "terminated"}
+    {
+        "completed",
+        "complete",
+        "succeeded",
+        "passed",
+        "failed",
+        "cancelled",
+        "canceled",
+        "expired",
+        "error",
+        "terminated",
+    }
 )
 _AGENT_STOP_STATUSES: frozenset[str] = _TERMINAL_STATUSES | frozenset({"interrupted", "awaiting_approval"})
 
@@ -422,8 +438,54 @@ def _is_terminal_status(record: dict[str, Any]) -> bool:
     return raw in _TERMINAL_STATUSES
 
 
+_HOISTABLE_VALUE_FLAGS: frozenset[str] = frozenset({"--output", "--fields", "--idempotency-key"})
+_HOISTABLE_BOOL_FLAGS: frozenset[str] = frozenset({"--quiet", "-q", "--no-color"})
+
+
+def _hoist_global_flags(argv: Sequence[str]) -> list[str]:
+    """Allow universal output and idempotency flags anywhere before `--`."""
+    hoisted: list[str] = []
+    rest: list[str] = []
+    tokens = list(argv)
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            rest.extend(tokens[idx:])
+            break
+        if tok in _HOISTABLE_BOOL_FLAGS:
+            hoisted.append(tok)
+            idx += 1
+            continue
+        if tok in _HOISTABLE_VALUE_FLAGS and idx + 1 < len(tokens):
+            hoisted.extend((tok, tokens[idx + 1]))
+            idx += 2
+            continue
+        if any(tok.startswith(f"{flag}=") for flag in _HOISTABLE_VALUE_FLAGS):
+            hoisted.append(tok)
+            idx += 1
+            continue
+        rest.append(tok)
+        idx += 1
+    return hoisted + rest
+
+
+class _ForwardArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass accepting universal output and idempotency flags in any position."""
+
+    def parse_args(  # type: ignore[override]
+        self,
+        args: Sequence[str] | None = None,
+        namespace: argparse.Namespace | None = None,
+    ) -> argparse.Namespace:
+        normalized = _hoist_global_flags(sys.argv[1:] if args is None else args)
+        if namespace is None:
+            return super().parse_args(normalized)
+        return super().parse_args(normalized, namespace)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ForwardArgumentParser(
         prog="fwdi",
         description="Forward Intelligence unified CLI (Model Factory, Agents, Inference, Compute, Clusters, Yield).",
     )
@@ -596,6 +658,128 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_clu_ssh = clu_sub.add_parser("ssh", help="Inspect Private Node SSH connection metadata for a cluster")
     p_clu_ssh.add_argument("cluster_id")
+    p_clu_quote = clu_sub.add_parser("quote", help="Request a Dedicated AI Cluster pricing quote")
+    p_clu_quote.add_argument("--gpu", dest="accelerator_type", required=True)
+    p_clu_quote.add_argument("--gpus", dest="xpu_count", type=int, required=True)
+    p_clu_quote.add_argument("--term-months", type=int, default=12)
+    p_clu_quote.add_argument("--region", default="us-central1")
+    p_clu_quote.add_argument(
+        "--isolation-tier",
+        choices=["shared_kueue", "dedicated_cluster", "isolated_sovereign_psc_cmek"],
+        default="dedicated_cluster",
+    )
+    p_clu_val = clu_sub.add_parser("validation", help="Inspect cluster validation runs")
+    clu_val_sub = p_clu_val.add_subparsers(dest="validation_action", required=True)
+    p_clu_val_ls = clu_val_sub.add_parser("list", help="List validation runs for a cluster")
+    p_clu_val_ls.add_argument("cluster_id")
+    p_clu_logs = clu_sub.add_parser("logs", help="Inspect cluster control-plane provisioning logs")
+    p_clu_logs.add_argument("cluster_id")
+    p_clu_helm = clu_sub.add_parser("helm", help="Offline Helm chart compatibility preflight for Plane 2B clusters")
+    clu_helm_sub = p_clu_helm.add_subparsers(dest="helm_action", required=True)
+    p_clu_helm_pre = clu_helm_sub.add_parser(
+        "preflight",
+        help="Analyze rendered YAML/JSON manifests (`helm template`) against Plane 2B tenant boundaries",
+    )
+    p_clu_helm_pre.add_argument("manifest_path", help="Path to rendered manifests file, or '-' for stdin")
+    p_clu_helm_pre.add_argument(
+        "--node-access-level",
+        choices=["managed_no_ssh", "unprivileged_ssh", "node_admin_root"],
+        default="managed_no_ssh",
+    )
+    p_clu_helm_pre.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Return non-zero exit status if verdict is not 'compatible'",
+    )
+    p_clu_addons = clu_sub.add_parser("addons", help="Inspect platform-managed Plane 2B add-ons & CRD prerequisites")
+    clu_addons_sub = p_clu_addons.add_subparsers(dest="addons_action", required=True)
+    clu_addons_sub.add_parser("list", help="List digest-pinned platform-managed add-ons and CRD prerequisites")
+
+    # files (FCLI-06)
+    p_files = sub.add_parser("files", help="Manage scoped files for batch inference and training inputs")
+    files_sub = p_files.add_subparsers(dest="action", required=True)
+    p_files_up = files_sub.add_parser("upload", help="Upload a local file (e.g. JSONL batch input)")
+    p_files_up.add_argument("path")
+    p_files_up.add_argument("--purpose", default="batch")
+    p_files_ls = files_sub.add_parser("list", help="List uploaded files")
+    p_files_ls.add_argument("--purpose", default=None)
+    p_files_get = files_sub.add_parser("get", help="Inspect file metadata")
+    p_files_get.add_argument("file_id")
+    p_files_dl = files_sub.add_parser("download", help="Download file bytes to a deterministic local path")
+    p_files_dl.add_argument("file_id")
+    p_files_dl.add_argument("--out", required=True)
+    p_files_del = files_sub.add_parser("delete", help="Delete an uploaded file")
+    p_files_del.add_argument("file_id")
+
+    # batch (FCLI-06)
+    p_batch = sub.add_parser("batch", help="Submit, monitor, cancel, and retrieve file-backed batch inference jobs")
+    batch_sub = p_batch.add_subparsers(dest="action", required=True)
+    p_batch_sub = batch_sub.add_parser("submit", help="Submit a file-backed batch inference job")
+    p_batch_sub.add_argument("--input-file", required=True)
+    p_batch_sub.add_argument("--endpoint", default="/v1/chat/completions")
+    p_batch_sub.add_argument("--completion-window", default="24h")
+    p_batch_sub.add_argument("--follow", action="store_true", default=False)
+    p_batch_sub.add_argument("--poll-interval", type=float, default=2.0)
+    p_batch_sub.add_argument("--timeout", type=float, default=600.0)
+    batch_sub.add_parser("list", help="List batch inference jobs")
+    p_batch_get = batch_sub.add_parser("get", help="Inspect a batch inference job")
+    p_batch_get.add_argument("batch_id")
+    p_batch_wait = batch_sub.add_parser("wait", help="Poll a batch inference job until terminal completion")
+    p_batch_wait.add_argument("batch_id")
+    p_batch_wait.add_argument("--poll-interval", type=float, default=2.0)
+    p_batch_wait.add_argument("--timeout", type=float, default=600.0)
+    p_batch_can = batch_sub.add_parser("cancel", help="Cancel a running batch inference job")
+    p_batch_can.add_argument("batch_id")
+
+    # deployments (FCLI-06)
+    p_dep = sub.add_parser("deployments", help="Manage dedicated inference deployments")
+    dep_sub = p_dep.add_subparsers(dest="action", required=True)
+    dep_sub.add_parser("list", help="List dedicated inference deployments")
+    p_dep_get = dep_sub.add_parser("get", help="Inspect a dedicated inference deployment")
+    p_dep_get.add_argument("deployment_id")
+    p_dep_cr = dep_sub.add_parser("create", help="Create a dedicated inference deployment")
+    p_dep_cr.add_argument("--name", required=True)
+    p_dep_cr.add_argument("--model", required=True)
+    p_dep_cr.add_argument(
+        "--tier",
+        choices=["serverless", "reserved", "private"],
+        default="reserved",
+        help="Deployment tier required by Grid API (default: reserved)",
+    )
+    p_dep_cr.add_argument("--gpu-count", type=int, default=1)
+    p_dep_cr.add_argument(
+        "--replicas", type=int, default=None, help="Fixed replica count (sets minReplicas=maxReplicas)"
+    )
+    p_dep_cr.add_argument("--min-replicas", type=int, default=None)
+    p_dep_cr.add_argument("--max-replicas", type=int, default=None)
+    p_dep_cr.add_argument("--node-pool", default=None, help="Required when --tier=private")
+    p_dep_cr.add_argument("--cluster-id", default=None)
+    p_dep_cr.add_argument("--region", default="us-central1")
+    p_dep_rec = dep_sub.add_parser("reconcile", help="Trigger reconciliation for a dedicated inference deployment")
+    p_dep_rec.add_argument("deployment_id")
+    p_dep_del = dep_sub.add_parser("delete", help="Delete a dedicated inference deployment")
+    p_dep_del.add_argument("deployment_id")
+
+    # templates & apps (FCLI-11)
+    p_tpl = sub.add_parser("templates", help="Discover and dry-run versioned Agent templates")
+    tpl_sub = p_tpl.add_subparsers(dest="action", required=True)
+    tpl_sub.add_parser("list", help="List available Agent templates")
+    p_tpl_dry = tpl_sub.add_parser("dry-run", help="Dry-run an Agent template before installation")
+    p_tpl_dry.add_argument("template_id")
+
+    p_apps = sub.add_parser("apps", help="Operate hosted Agent applications and HITL approval queues")
+    apps_sub = p_apps.add_subparsers(dest="action", required=True)
+    apps_sub.add_parser("list", help="List hosted Agent applications")
+    p_apps_get = apps_sub.add_parser("get", help="Inspect a hosted Agent application")
+    p_apps_get.add_argument("slug")
+    p_apps_apr = apps_sub.add_parser("approvals", help="List pending HITL approvals for a hosted app")
+    p_apps_apr.add_argument("slug")
+    p_apps_dec = apps_sub.add_parser("decide", help="Approve or reject a hosted app HITL approval")
+    p_apps_dec.add_argument("slug")
+    p_apps_dec.add_argument("approval_id")
+    p_apps_dec.add_argument("--decision", choices=["approve", "reject"], required=True)
+    p_apps_dec.add_argument("--note", default=None)
 
     # models
     p_models = sub.add_parser("models", help="Inspect Forward Hosted and Gateway models")
@@ -653,6 +837,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sbx_net_grp = sbx_sub.add_parser("network", help="Manage Private Sandbox Networks (.sandbox.internal)")
     sbx_net_sub = p_sbx_net_grp.add_subparsers(dest="network_action", required=True)
+    sbx_net_sub.add_parser("list", help="List Private Sandbox Networks")
     p_sbx_net_create = sbx_net_sub.add_parser("create", help="Create a Private Sandbox Network")
     p_sbx_net_create.add_argument("name_pos", nargs="?", default=None)
     p_sbx_net_create.add_argument("--name", dest="name_opt", default=None)
@@ -672,6 +857,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_tun_start.add_argument("--port", type=int, required=True)
     p_tun_start.add_argument("--auth", choices=["org", "bearer", "none"], default="org")
     p_tun_start.add_argument("--no-auth", action="store_true")
+    p_tun_ls = tun_sub.add_parser("list", help="List active tunnels for a sandbox")
+    p_tun_ls.add_argument("--sandbox", required=True, dest="sandbox_id")
 
     # env
     p_env = sub.add_parser("env", help="Forward Environments & Verifiers Hub")
@@ -717,6 +904,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval_run.add_argument("--follow", action="store_true", default=False)
     p_eval_run.add_argument("--poll-interval", type=float, default=2.0)
     p_eval_run.add_argument("--timeout", type=float, default=600.0)
+    p_eval_run.add_argument(
+        "--min-score",
+        type=float,
+        default=None,
+        help="Optional CI release gate threshold; fail closed if final score < min-score",
+    )
     p_eval_run.add_argument("--provider", choices=["forward_hosted", "external"], default="forward_hosted")
     p_eval_run.add_argument(
         "--external-api-base-url",
@@ -744,6 +937,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_trc_ls.add_argument("--filter", dest="reward_filter", default=None)
     p_trc_ls.add_argument("--max-reward", type=float, default=None)
     p_trc_ls.add_argument("--limit", type=int, default=None)
+    p_trc_ing = trc_sub.add_parser("ingest", help="Ingest a redacted trace record")
+    p_trc_ing.add_argument(
+        "--source",
+        choices=["agentic_os", "managed_agents", "inference", "hosted_eval", "rl_rollout"],
+        default="inference",
+    )
+    p_trc_ing.add_argument("--episode-id", required=True, help="Episode identifier (required by Grid API)")
+    p_trc_ing.add_argument("--run-id", required=True, help="Run identifier (required by Grid API)")
+    p_trc_ing.add_argument("--prompt", required=True)
+    p_trc_ing.add_argument("--completion", required=True)
+    p_trc_ing.add_argument("--model", required=True)
+    p_trc_ing.add_argument("--reward", type=float, default=None)
+    p_trc_ing.add_argument("--family-id", default=None)
+    p_trc_ing.add_argument("--partition", choices=["train", "dev", "test"], default="train")
+    p_trc_ing.add_argument("--training-opt-in", action="store_true", default=False)
     p_trc_prom = trc_sub.add_parser("promote", help="Promote trace to an eval taskset or RL dataset")
     p_trc_prom.add_argument("trace_id")
     p_trc_prom.add_argument("--target-kind", choices=["eval_taskset", "rl_dataset"], required=True)
@@ -775,6 +983,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_trn_submit.add_argument("--volume", default=None, help=argparse.SUPPRESS)
     p_trn_status = trn_sub.add_parser("status", help="Inspect training job status")
     p_trn_status.add_argument("job_id")
+    p_trn_status.add_argument("--follow", action="store_true", default=False, help="Poll until terminal status")
+    p_trn_status.add_argument("--poll-interval", type=float, default=2.0)
+    p_trn_status.add_argument("--timeout", type=float, default=3600.0)
     p_trn_pause = trn_sub.add_parser("pause", help="Pause a training job cleanly ($0 GPU billing)")
     p_trn_pause.add_argument("job_id")
     p_trn_pause.add_argument("--reason", default=None)
@@ -785,6 +996,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_trn_deploy.add_argument("--step", type=int, required=True)
     p_trn_deploy.add_argument("--mode", choices=["multi_lora", "dedicated"], default="multi_lora")
     p_trn_deploy.add_argument("--adapter-name", default=None)
+    trn_sub.add_parser("list", help="List hosted training jobs")
+    p_trn_can = trn_sub.add_parser("cancel", help="Cancel a running hosted training job")
+    p_trn_can.add_argument("job_id")
+    p_trn_rep = trn_sub.add_parser("report", help="Fetch structured training evaluation report")
+    p_trn_rep.add_argument("job_id")
+    p_trn_evt = trn_sub.add_parser("events", help="Fetch training job lifecycle events")
+    p_trn_evt.add_argument("job_id")
+    p_trn_chk = trn_sub.add_parser("checkpoints", help="List checkpoints emitted by a training job")
+    p_trn_chk.add_argument("job_id")
+    p_trn_ds = trn_sub.add_parser("datasets", help="Inspect governed training datasets")
+    trn_ds_sub = p_trn_ds.add_subparsers(dest="datasets_action", required=True)
+    trn_ds_sub.add_parser("list", help="List authorized datasets")
+    p_trn_ds_get = trn_ds_sub.add_parser("get", help="Inspect dataset metadata and policy hash")
+    p_trn_ds_get.add_argument("dataset_id")
+    p_trn_pl = trn_sub.add_parser("plans", help="Manage Auto-Training plans and approvals")
+    trn_pl_sub = p_trn_pl.add_subparsers(dest="plans_action", required=True)
+    trn_pl_sub.add_parser("list", help="List Auto-Training plans")
+    p_trn_pl_get = trn_pl_sub.add_parser("get", help="Inspect an Auto-Training plan")
+    p_trn_pl_get.add_argument("plan_id")
+    p_trn_pl_apr = trn_pl_sub.add_parser("approve", help="Approve an Auto-Training plan for execution")
+    p_trn_pl_apr.add_argument("plan_id")
+    p_trn_pl_sub = trn_pl_sub.add_parser("submit", help="Submit an approved Auto-Training plan")
+    p_trn_pl_sub.add_argument("plan_id")
+    p_trn_ses = trn_sub.add_parser("sessions", help="Manage native training primitive sessions and futures")
+    trn_ses_sub = p_trn_ses.add_subparsers(dest="sessions_action", required=True)
+    trn_ses_sub.add_parser("capabilities", help="Inspect native training primitive capabilities")
+    trn_ses_sub.add_parser("list", help="List native training primitive sessions")
+    for s_op in ("get", "futures", "checkpoints", "park", "resume", "close"):
+        p_s_op = trn_ses_sub.add_parser(s_op, help=f"{s_op.capitalize()} a native training primitive session")
+        p_s_op.add_argument("session_id")
 
     # compute
     p_cmp = sub.add_parser("compute", help="Self-serve Multi-XPU On-Demand Compute")
@@ -962,6 +1203,25 @@ def _run_parsed_args(
             out_cap["scorecard"] = compute_coverage_scorecard()
         return out_cap
 
+    if args.command == "clusters" and args.action == "helm" and args.helm_action == "preflight":
+        if args.manifest_path == "-":
+            raw_text = sys.stdin.read()
+        else:
+            mpath = Path(args.manifest_path)
+            if not mpath.is_file():
+                raise FileNotFoundError(f"Rendered manifest file not found: {mpath}")
+            raw_text = mpath.read_text(encoding="utf-8")
+        level: NodeAccessLevel = args.node_access_level
+        report = analyze_rendered_helm_text(raw_text, node_access_level=level)
+        if args.strict and report.verdict != "compatible":
+            raise ValueError(
+                f"HELM_PREFLIGHT_FAILED: verdict={report.verdict!r} with {len(report.findings)} policy finding(s)."
+            )
+        return report.to_dict()
+
+    if args.command == "clusters" and args.action == "addons" and args.addons_action == "list":
+        return {"addons": list(MANAGED_ADDON_SUMMARY)}
+
     client = _resolve_client(args, client_override=client_override, config_path=config_path)
     should_close = client_override is None
     idem_key: str | None = getattr(args, "idempotency_key", None)
@@ -1136,6 +1396,141 @@ def _run_parsed_args(
                 return kc_res
             if args.action == "ssh":
                 return client.get_cluster_ssh(args.cluster_id)
+            if args.action == "quote":
+                return client.quote_cluster(
+                    {
+                        "acceleratorType": args.accelerator_type,
+                        "xpuCount": args.xpu_count,
+                        "termMonths": args.term_months,
+                        "region": args.region,
+                        "isolationTier": args.isolation_tier,
+                    }
+                )
+            if args.action == "validation" and args.validation_action == "list":
+                return client.list_cluster_validation_runs(args.cluster_id)
+            if args.action == "logs":
+                return client.get_cluster_logs(args.cluster_id)
+
+        if args.command == "files":
+            if args.action == "upload":
+                fpath = Path(args.path)
+                if not fpath.is_file():
+                    raise FileNotFoundError(f"File not found: {fpath}")
+                content = fpath.read_bytes()
+                res_file = client.upload_file(fpath.name, content, purpose=args.purpose)
+                if isinstance(res_file, dict) and "sha256" not in res_file:
+                    res_file = {**res_file, "localSha256": hashlib.sha256(content).hexdigest()}
+                return res_file
+            if args.action == "list":
+                return client.list_files(purpose=args.purpose)
+            if args.action == "get":
+                return client.get_file(args.file_id)
+            if args.action == "download":
+                raw_bytes = client.download_file_bytes(args.file_id)
+                out_file = Path(args.out).expanduser()
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(raw_bytes)
+                return {
+                    "status": "downloaded",
+                    "fileId": args.file_id,
+                    "outPath": str(out_file),
+                    "bytes": len(raw_bytes),
+                    "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                }
+            if args.action == "delete":
+                return client.delete_file(args.file_id)
+
+        if args.command == "batch":
+            if args.action == "submit":
+                created_batch = client.create_batch(
+                    input_file_id=args.input_file,
+                    endpoint=args.endpoint,
+                    completion_window=args.completion_window,
+                    idempotency_key=idem_key,
+                )
+                bid = str(created_batch.get("id") or "")
+                if args.follow and bid and not _is_terminal_status(created_batch):
+                    poll_kwargs = {
+                        "interval_seconds": args.poll_interval,
+                        "timeout_seconds": args.timeout,
+                    }
+                    if sleep_fn is not None:
+                        poll_kwargs["sleep_fn"] = sleep_fn
+                    return poll_until_terminal(
+                        lambda: client.get_batch(bid),
+                        is_terminal=_is_terminal_status,
+                        **poll_kwargs,
+                    )
+                return created_batch
+            if args.action == "list":
+                return client.list_batches()
+            if args.action == "get":
+                return client.get_batch(args.batch_id)
+            if args.action == "wait":
+                poll_kwargs = {
+                    "interval_seconds": args.poll_interval,
+                    "timeout_seconds": args.timeout,
+                }
+                if sleep_fn is not None:
+                    poll_kwargs["sleep_fn"] = sleep_fn
+                return poll_until_terminal(
+                    lambda: client.get_batch(args.batch_id),
+                    is_terminal=_is_terminal_status,
+                    **poll_kwargs,
+                )
+            if args.action == "cancel":
+                return client.cancel_batch(args.batch_id)
+
+        if args.command == "deployments":
+            if args.action == "list":
+                return client.list_deployments()
+            if args.action == "get":
+                return client.get_deployment(args.deployment_id)
+            if args.action == "create":
+                dep_payload: dict[str, Any] = {
+                    "name": args.name,
+                    "modelId": args.model,
+                    "tier": args.tier,
+                    "gpuCount": args.gpu_count,
+                }
+                min_rep = args.min_replicas if args.min_replicas is not None else args.replicas
+                max_rep = args.max_replicas if args.max_replicas is not None else args.replicas
+                if args.tier == "serverless" and min_rep is None and args.replicas is None:
+                    min_rep = 0
+                if min_rep is not None:
+                    dep_payload["minReplicas"] = min_rep
+                if max_rep is not None:
+                    dep_payload["maxReplicas"] = max_rep
+                if args.node_pool:
+                    dep_payload["nodePool"] = args.node_pool
+                if args.cluster_id:
+                    dep_payload["clusterId"] = args.cluster_id
+                return client.create_deployment(dep_payload, idempotency_key=idem_key)
+            if args.action == "reconcile":
+                return client.reconcile_deployment(args.deployment_id)
+            if args.action == "delete":
+                return client.delete_deployment(args.deployment_id)
+
+        if args.command == "templates":
+            if args.action == "list":
+                return client.list_templates()
+            if args.action == "dry-run":
+                return client.dry_run_template(args.template_id)
+
+        if args.command == "apps":
+            if args.action == "list":
+                return client.list_hosted_apps()
+            if args.action == "get":
+                return client.get_hosted_app(args.slug)
+            if args.action == "approvals":
+                return client.list_hosted_app_approvals(args.slug)
+            if args.action == "decide":
+                return client.decide_hosted_app_approval(
+                    args.slug,
+                    args.approval_id,
+                    decision=args.decision,
+                    note=args.note,
+                )
 
         if args.command == "models" and args.action == "list":
             return client.list_models(hosting_provider=args.hosting)
@@ -1199,6 +1594,8 @@ def _run_parsed_args(
                 )
             if args.action == "upgrade-openshell":
                 return client.upgrade_sandbox_openshell(args.sandbox_id, target_tier=args.tier)
+            if args.action == "network" and args.network_action == "list":
+                return client.list_sandbox_networks()
             if args.action == "network" and args.network_action == "create":
                 net_name = args.name_opt or args.name_pos
                 if not net_name:
@@ -1210,6 +1607,8 @@ def _run_parsed_args(
                 return client.create_sandbox_network(args.name, rules=parsed_rules)
             if args.action == "tunnel-create":
                 return client.create_sandbox_tunnel(args.sandbox_id, args.port)
+        if args.command == "tunnel" and args.action == "list":
+            return client.list_sandbox_tunnels(args.sandbox_id)
         if args.command == "tunnel" and args.action == "start":
             req_auth = (not args.no_auth) and (args.auth != "none")
             return client.create_sandbox_tunnel(
@@ -1340,6 +1739,7 @@ def _run_parsed_args(
                     eval_payload["externalApiBaseUrl"] = args.external_api_base_url
                 created_eval = client.run_hosted_eval(eval_payload, idempotency_key=idem_key)
                 eval_id = str(created_eval.get("id") or created_eval.get("runId") or "")
+                final_eval = created_eval
                 if args.follow and eval_id and not _is_terminal_status(created_eval):
                     poll_kwargs = {
                         "interval_seconds": args.poll_interval,
@@ -1347,12 +1747,26 @@ def _run_parsed_args(
                     }
                     if sleep_fn is not None:
                         poll_kwargs["sleep_fn"] = sleep_fn
-                    return poll_until_terminal(
+                    final_eval = poll_until_terminal(
                         lambda: client.get_hosted_eval(eval_id),
                         is_terminal=_is_terminal_status,
                         **poll_kwargs,
                     )
-                return created_eval
+                if args.min_score is not None:
+                    raw_score = next(
+                        (
+                            final_eval[k]
+                            for k in ("meanReward", "mean_reward", "score", "meanScore", "passRate")
+                            if final_eval.get(k) is not None
+                        ),
+                        None,
+                    )
+                    if raw_score is None or float(raw_score) < float(args.min_score):
+                        raise ValueError(
+                            f"EVAL_GATE_FAILED: evaluation score {raw_score!r} is below required "
+                            f"--min-score={args.min_score}"
+                        )
+                return final_eval
             if args.action == "score":
                 return client.score_non_generative(
                     {
@@ -1387,6 +1801,22 @@ def _run_parsed_args(
                             filtered_rows = filtered_rows[: args.limit]
                         return {**resp_trc, key: filtered_rows}
                 return resp_trc
+            if args.action == "ingest":
+                ing_payload: dict[str, Any] = {
+                    "source": args.source,
+                    "episodeId": args.episode_id,
+                    "runId": args.run_id,
+                    "prompt": args.prompt,
+                    "completion": args.completion,
+                    "modelId": args.model,
+                    "partition": args.partition,
+                    "trainingOptIn": bool(args.training_opt_in),
+                }
+                if args.family_id:
+                    ing_payload["familyId"] = args.family_id
+                if args.reward is not None:
+                    ing_payload["reward"] = args.reward
+                return client.ingest_trace(ing_payload)
             if args.action == "promote":
                 return client.promote_trace(
                     args.trace_id,
@@ -1471,6 +1901,18 @@ def _run_parsed_args(
                 envelope = _normalize_training_submit_payload(parsed_cfg, volume=args.volume)
                 return client.submit_training_job(envelope, idempotency_key=idem_key)
             if args.action == "status":
+                if getattr(args, "follow", False):
+                    poll_kwargs = {
+                        "interval_seconds": args.poll_interval,
+                        "timeout_seconds": args.timeout,
+                    }
+                    if sleep_fn is not None:
+                        poll_kwargs["sleep_fn"] = sleep_fn
+                    return poll_until_terminal(
+                        lambda: client.get_training_job(args.job_id),
+                        is_terminal=_is_terminal_status,
+                        **poll_kwargs,
+                    )
                 return client.get_training_job(args.job_id)
             if args.action == "pause":
                 return client.pause_training_job(args.job_id, reason=args.reason)
@@ -1483,6 +1925,47 @@ def _run_parsed_args(
                     mode=args.mode,
                     adapter_name=args.adapter_name,
                 )
+            if args.action == "list":
+                return client.list_training_jobs()
+            if args.action == "cancel":
+                return client.cancel_training_job(args.job_id)
+            if args.action == "report":
+                return client.get_training_report(args.job_id)
+            if args.action == "events":
+                return client.get_training_events(args.job_id)
+            if args.action == "checkpoints":
+                return client.get_training_checkpoints(args.job_id)
+            if args.action == "datasets":
+                if args.datasets_action == "list":
+                    return client.list_datasets()
+                if args.datasets_action == "get":
+                    return client.get_dataset(args.dataset_id)
+            if args.action == "plans":
+                if args.plans_action == "list":
+                    return client.list_training_plans()
+                if args.plans_action == "get":
+                    return client.get_training_plan(args.plan_id)
+                if args.plans_action == "approve":
+                    return client.approve_training_plan(args.plan_id)
+                if args.plans_action == "submit":
+                    return client.submit_training_plan(args.plan_id)
+            if args.action == "sessions":
+                if args.sessions_action == "capabilities":
+                    return client.get_training_primitive_capabilities()
+                if args.sessions_action == "list":
+                    return client.list_training_sessions()
+                if args.sessions_action == "get":
+                    return client.get_training_session(args.session_id)
+                if args.sessions_action == "futures":
+                    return client.list_training_session_futures(args.session_id)
+                if args.sessions_action == "checkpoints":
+                    return client.list_training_session_checkpoints(args.session_id)
+                if args.sessions_action == "park":
+                    return client.park_training_session(args.session_id)
+                if args.sessions_action == "resume":
+                    return client.resume_training_session(args.session_id)
+                if args.sessions_action == "close":
+                    return client.close_training_session(args.session_id)
         if args.command == "compute":
             if args.action == "skus":
                 return client.list_on_demand_skus()

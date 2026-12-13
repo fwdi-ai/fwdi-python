@@ -609,6 +609,271 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    def quote_cluster(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/clusters/quote", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_validation_runs(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_logs(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/logs")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Files, File-Backed Batches & Dedicated Inference Deployments (FCLI-06) ---
+
+    def upload_file(self, filename: str, content: bytes, *, purpose: str = "batch") -> dict[str, Any]:
+        r = self._grid_client.post(
+            "/v1/files",
+            files={"file": (filename, content)},
+            data={"purpose": purpose},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def list_files(self, *, purpose: str | None = None) -> dict[str, Any]:
+        params = {"purpose": purpose} if purpose else None
+        r = self._grid_client.get("/v1/files", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_file(self, file_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/files/{file_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def download_file_bytes(self, file_id: str) -> bytes:
+        r = self._grid_client.get(f"/v1/files/{file_id}/content")
+        r.raise_for_status()
+        return bytes(r.content)
+
+    def delete_file(self, file_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/files/{file_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def create_batch(
+        self,
+        *,
+        input_file_id: str,
+        endpoint: str = "/v1/chat/completions",
+        completion_window: str = "24h",
+        metadata: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "input_file_id": input_file_id,
+            "endpoint": endpoint,
+            "completion_window": completion_window,
+        }
+        if metadata:
+            payload["metadata"] = dict(metadata)
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/batches", json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def list_batches(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/batches")
+        r.raise_for_status()
+        return r.json()
+
+    def get_batch(self, batch_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/batches/{batch_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_batch(self, batch_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/batches/{batch_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    def list_deployments(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/deployments")
+        r.raise_for_status()
+        return r.json()
+
+    def get_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/deployments/{deployment_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def create_deployment(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/deployments", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def reconcile_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/deployments/{deployment_id}/reconcile")
+        r.raise_for_status()
+        return r.json()
+
+    def delete_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/deployments/{deployment_id}")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Training Lifecycle, Datasets, Auto-Training Plans & Native Sessions (FCLI-07 / FCLI-08) ---
+
+    def list_training_jobs(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/jobs")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_training_job(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/jobs/{job_id}:cancel")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_report(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/report")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_events(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/events")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_checkpoints(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/checkpoints")
+        r.raise_for_status()
+        return r.json()
+
+    def list_datasets(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/datasets")
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset(self, dataset_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/datasets/{dataset_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_plans(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/plans")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/plans/{plan_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def approve_training_plan(self, plan_id: str, *, notes: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"notes": notes} if notes is not None else {}
+        r = self._grid_client.post(f"/v1/training/plans/{plan_id}:approve", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def submit_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/plans/{plan_id}:submit")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_primitive_capabilities(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/primitives/capabilities")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_sessions(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/primitives/sessions")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_session_futures(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}/futures")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_session_checkpoints(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}/checkpoints")
+        r.raise_for_status()
+        return r.json()
+
+    def park_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/primitives/sessions/{session_id}:park")
+        r.raise_for_status()
+        return r.json()
+
+    def resume_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/primitives/sessions/{session_id}:resume")
+        r.raise_for_status()
+        return r.json()
+
+    def close_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/training/primitives/sessions/{session_id}")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Agent Templates, Hosted Apps & Sandbox Networks/Tunnels (FCLI-11 / FCLI-12) ---
+
+    def list_sandbox_networks(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/sandboxes/networks")
+        r.raise_for_status()
+        return r.json()
+
+    def list_sandbox_tunnels(self, sandbox_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/sandboxes/{sandbox_id}/tunnels")
+        r.raise_for_status()
+        return r.json()
+
+    def list_templates(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/templates")
+        r.raise_for_status()
+        return r.json()
+
+    def dry_run_template(self, template_id: str, spec: dict[str, Any] | None = None) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        r = self._grid_client.post(f"/v1/templates/{cleaned}:dry-run", json=spec or {})
+        r.raise_for_status()
+        return r.json()
+
+    def list_hosted_apps(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/apps")
+        r.raise_for_status()
+        return r.json()
+
+    def get_hosted_app(self, slug: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/apps/{slug}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_hosted_app_approvals(self, slug: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/apps/{slug}/approvals")
+        r.raise_for_status()
+        return r.json()
+
+    def decide_hosted_app_approval(
+        self,
+        slug: str,
+        approval_id: str,
+        *,
+        decision: str,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"decision": decision}
+        if note is not None:
+            body["notes"] = note
+        r = self._grid_client.post(f"/v1/agents/apps/{slug}/approvals/{approval_id}/decide", json=body)
+        r.raise_for_status()
+        return r.json()
+
     def close(self) -> None:
         self._client.close()
         self._grid_client.close()
