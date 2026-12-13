@@ -3,6 +3,8 @@
 from fwdi.cli import __version__, run_cli
 from fwdi.cli import main as cli_main
 from fwdi.client import AsyncForwardClient, ForwardClient
+from fwdi.contracts import CLIExitCode, OutputFormat, StructuredCliError, format_output, mask_secret
+from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, WorkflowSpec, compute_coverage_scorecard
 from fwdi.training import (
     APIFuture,
     AsyncAPIFuture,
@@ -21,11 +23,19 @@ __all__ = [
     "AsyncSamplingClient",
     "AsyncServiceClient",
     "AsyncTrainingClient",
+    "CLIExitCode",
+    "CUSTOMER_WORKFLOW_INVENTORY",
     "ForwardClient",
+    "OutputFormat",
     "SamplingClient",
     "ServiceClient",
+    "StructuredCliError",
     "TrainingClient",
+    "WorkflowSpec",
     "__version__",
     "cli_main",
+    "compute_coverage_scorecard",
+    "format_output",
+    "mask_secret",
     "run_cli",
 ]
