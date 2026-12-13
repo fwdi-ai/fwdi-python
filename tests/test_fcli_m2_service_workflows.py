@@ -46,7 +46,14 @@ def test_fcli06_files_batches_and_deployments_lifecycle(tmp_path: Path) -> None:
             return httpx.Response(200, json={"id": "batch_01", "status": st, "output_file_id": "file_out_01"})
         if request.method == "POST" and path == "/v1/batches/batch_02/cancel":
             return httpx.Response(200, json={"id": "batch_02", "status": "cancelled"})
+        if request.method == "GET" and path == "/v1/batches/batch_exp":
+            return httpx.Response(200, json={"id": "batch_exp", "status": "expired"})
         if request.method == "POST" and path == "/v1/deployments":
+            assert body is not None
+            assert body["tier"] == "reserved"
+            assert body["minReplicas"] == 2
+            assert body["maxReplicas"] == 2
+            assert "replicas" not in body
             return httpx.Response(200, json={"id": "dep_01", "status": "ready"})
         return httpx.Response(200, json={"ok": True, "path": path})
 
@@ -77,8 +84,23 @@ def test_fcli06_files_batches_and_deployments_lifecycle(tmp_path: Path) -> None:
 
         assert run_cli(["batch", "cancel", "batch_02"], client_override=client)["status"] == "cancelled"
         assert (
+            run_cli(["batch", "wait", "batch_exp"], client_override=client, sleep_fn=lambda _s: None)["status"]
+            == "expired"
+        )
+        assert (
             run_cli(
-                ["deployments", "create", "--name", "legal-prod", "--model", "forlex/glm-5.3", "--replicas", "2"],
+                [
+                    "deployments",
+                    "create",
+                    "--name",
+                    "legal-prod",
+                    "--model",
+                    "forlex/glm-5.3",
+                    "--tier",
+                    "reserved",
+                    "--replicas",
+                    "2",
+                ],
                 client_override=client,
             )["id"]
             == "dep_01"
@@ -91,13 +113,30 @@ def test_fcli06_files_batches_and_deployments_lifecycle(tmp_path: Path) -> None:
 
 def test_fcli07_08_09_11_12_training_eval_gate_templates_apps_and_sandboxes() -> None:
     """FCLI-07/08/09/11/12: Training lifecycle, sessions, eval --min-score gate, templates, apps, sandbox listings."""
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = str(request.url.path)
-        calls.append((request.method, path))
+        body = (
+            json.loads(request.content.decode("utf-8"))
+            if request.content and request.headers.get("content-type", "").startswith("application/json")
+            else None
+        )
+        calls.append((request.method, path, body))
         if request.method == "POST" and path == "/v1/evaluations/hosted":
-            return httpx.Response(200, json={"id": "eval_gate_01", "status": "completed", "score": 0.72})
+            # Matches real HostedEvalRunRecord alias `meanReward`
+            return httpx.Response(200, json={"id": "eval_gate_01", "status": "completed", "meanReward": 0.72})
+        if request.method == "POST" and path == "/v1/training/plans/plan_01:approve":
+            assert isinstance(body, dict), "approve_plan route requires a JSON dict body"
+        if request.method == "POST" and path == "/v1/traces":
+            assert body is not None
+            assert body["episodeId"] == "ep_01"
+            assert body["runId"] == "run_01"
+            assert body["source"] == "inference"
+        if request.method == "POST" and path == "/v1/agents/apps/claims-app/approvals/apr_1/decide":
+            assert body is not None
+            assert body["notes"] == "verified in CI"
+            assert "note" not in body
         return httpx.Response(200, json={"ok": True, "path": path})
 
     client = ForwardClient(
@@ -127,7 +166,7 @@ def test_fcli07_08_09_11_12_training_eval_gate_templates_apps_and_sandboxes() ->
         run_cli(["train", "sessions", "resume", "ses_01"], client_override=client)
         run_cli(["train", "sessions", "close", "ses_01"], client_override=client)
 
-        # FCLI-09: Eval gate fails closed when score < --min-score, passes when >=
+        # FCLI-09: Eval gate fails closed when meanReward < --min-score, passes when >=
         with pytest.raises(ValueError, match="EVAL_GATE_FAILED"):
             run_cli(
                 ["eval", "run", "org/bench@1.0.0", "--model", "forlex/glm-5.3", "--min-score", "0.85"],
@@ -137,9 +176,26 @@ def test_fcli07_08_09_11_12_training_eval_gate_templates_apps_and_sandboxes() ->
             ["eval", "run", "org/bench@1.0.0", "--model", "forlex/glm-5.3", "--min-score", "0.70"],
             client_override=client,
         )
-        assert ok_eval["score"] == 0.72
+        assert ok_eval["meanReward"] == 0.72
         run_cli(
-            ["traces", "ingest", "--source", "ci", "--prompt", "p", "--completion", "c", "--reward", "0.9"],
+            [
+                "traces",
+                "ingest",
+                "--source",
+                "inference",
+                "--episode-id",
+                "ep_01",
+                "--run-id",
+                "run_01",
+                "--model",
+                "forlex/glm-5.3",
+                "--prompt",
+                "p",
+                "--completion",
+                "c",
+                "--reward",
+                "0.9",
+            ],
             client_override=client,
         )
 
@@ -148,13 +204,16 @@ def test_fcli07_08_09_11_12_training_eval_gate_templates_apps_and_sandboxes() ->
         run_cli(["templates", "dry-run", "legal/intake-v1"], client_override=client)
         run_cli(["apps", "list"], client_override=client)
         run_cli(["apps", "approvals", "claims-app"], client_override=client)
-        run_cli(["apps", "decide", "claims-app", "apr_1", "--decision", "approve"], client_override=client)
+        run_cli(
+            ["apps", "decide", "claims-app", "apr_1", "--decision", "approve", "--note", "verified in CI"],
+            client_override=client,
+        )
         run_cli(["sandbox", "network", "list"], client_override=client)
         run_cli(["tunnel", "list", "--sandbox", "sbx_1"], client_override=client)
     finally:
         client.close()
 
-    call_set = set(calls)
+    call_set = {(m, p) for m, p, _ in calls}
     assert ("GET", "/v1/training/primitives/capabilities") in call_set
     assert ("POST", "/v1/training/plans/plan_01:approve") in call_set
     assert ("POST", "/v1/templates/legal/intake-v1:dry-run") in call_set
@@ -300,3 +359,35 @@ def test_fcli14_full_30_of_30_scorecard_and_valid_ci_recipes() -> None:
                     assert parsed.command
                     parsed_cmd_count += 1
     assert parsed_cmd_count >= 18
+
+
+def test_fcli14_recipe04_aborts_before_snapshot_on_nonzero_exec_exit_code(tmp_path: Path) -> None:
+    """Recipe 04 must check exec exitCode, skip snapshot on failure, and still run cleanup trap."""
+    log_file = tmp_path / "calls.log"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fwd = fake_bin / "forward"
+    fwd.write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{log_file}"
+case "$*" in
+  *"sandbox create"*) echo '{{"id":"sbx_recipe_04"}}' ;;
+  *"sandbox exec"*) echo '{{"exitCode":1,"stdout":"","stderr":"test failed"}}' ;;
+  *) echo '{{"ok":true}}' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fwd.chmod(0o755)
+    import os
+
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+    env["FORWARD_API_KEY"] = "fwk_" + "recipe04_test"
+    recipe = _RECIPES_DIR / "04_sandbox_exec_cleanup.sh"
+    res = subprocess.run(["/bin/bash", str(recipe)], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 1
+    logged = log_file.read_text(encoding="utf-8")
+    assert "sandbox exec sbx_recipe_04" in logged
+    assert "sandbox snapshot" not in logged
+    assert "sandbox terminate sbx_recipe_04" in logged

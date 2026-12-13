@@ -770,8 +770,9 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def approve_training_plan(self, plan_id: str) -> dict[str, Any]:
-        r = self._grid_client.post(f"/v1/training/plans/{plan_id}:approve")
+    def approve_training_plan(self, plan_id: str, *, notes: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"notes": notes} if notes is not None else {}
+        r = self._grid_client.post(f"/v1/training/plans/{plan_id}:approve", json=body)
         r.raise_for_status()
         return r.json()
 
@@ -868,7 +869,7 @@ class ForwardClient:
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"decision": decision}
         if note is not None:
-            body["note"] = note
+            body["notes"] = note
         r = self._grid_client.post(f"/v1/agents/apps/{slug}/approvals/{approval_id}/decide", json=body)
         r.raise_for_status()
         return r.json()

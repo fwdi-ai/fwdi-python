@@ -43,7 +43,18 @@ CONFIG_PATH = Path.home() / ".forward" / "config.json"
 
 _REWARD_FILTER_RE = re.compile(r"reward\s*<=?\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 _TERMINAL_STATUSES: frozenset[str] = frozenset(
-    {"completed", "complete", "succeeded", "passed", "failed", "cancelled", "canceled", "error", "terminated"}
+    {
+        "completed",
+        "complete",
+        "succeeded",
+        "passed",
+        "failed",
+        "cancelled",
+        "canceled",
+        "expired",
+        "error",
+        "terminated",
+    }
 )
 _AGENT_STOP_STATUSES: frozenset[str] = _TERMINAL_STATUSES | frozenset({"interrupted", "awaiting_approval"})
 
@@ -730,8 +741,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_dep_cr = dep_sub.add_parser("create", help="Create a dedicated inference deployment")
     p_dep_cr.add_argument("--name", required=True)
     p_dep_cr.add_argument("--model", required=True)
+    p_dep_cr.add_argument(
+        "--tier",
+        choices=["serverless", "reserved", "private"],
+        default="reserved",
+        help="Deployment tier required by Grid API (default: reserved)",
+    )
+    p_dep_cr.add_argument("--gpu-count", type=int, default=1)
+    p_dep_cr.add_argument(
+        "--replicas", type=int, default=None, help="Fixed replica count (sets minReplicas=maxReplicas)"
+    )
+    p_dep_cr.add_argument("--min-replicas", type=int, default=None)
+    p_dep_cr.add_argument("--max-replicas", type=int, default=None)
+    p_dep_cr.add_argument("--node-pool", default=None, help="Required when --tier=private")
+    p_dep_cr.add_argument("--cluster-id", default=None)
     p_dep_cr.add_argument("--region", default="us-central1")
-    p_dep_cr.add_argument("--replicas", type=int, default=1)
     p_dep_rec = dep_sub.add_parser("reconcile", help="Trigger reconciliation for a dedicated inference deployment")
     p_dep_rec.add_argument("deployment_id")
     p_dep_del = dep_sub.add_parser("delete", help="Delete a dedicated inference deployment")
@@ -914,11 +938,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_trc_ls.add_argument("--max-reward", type=float, default=None)
     p_trc_ls.add_argument("--limit", type=int, default=None)
     p_trc_ing = trc_sub.add_parser("ingest", help="Ingest a redacted trace record")
-    p_trc_ing.add_argument("--source", required=True)
+    p_trc_ing.add_argument(
+        "--source",
+        choices=["agentic_os", "managed_agents", "inference", "hosted_eval", "rl_rollout"],
+        default="inference",
+    )
+    p_trc_ing.add_argument("--episode-id", required=True, help="Episode identifier (required by Grid API)")
+    p_trc_ing.add_argument("--run-id", required=True, help="Run identifier (required by Grid API)")
     p_trc_ing.add_argument("--prompt", required=True)
     p_trc_ing.add_argument("--completion", required=True)
-    p_trc_ing.add_argument("--model", default="unknown")
+    p_trc_ing.add_argument("--model", required=True)
     p_trc_ing.add_argument("--reward", type=float, default=None)
+    p_trc_ing.add_argument("--family-id", default=None)
+    p_trc_ing.add_argument("--partition", choices=["train", "dev", "test"], default="train")
+    p_trc_ing.add_argument("--training-opt-in", action="store_true", default=False)
     p_trc_prom = trc_sub.add_parser("promote", help="Promote trace to an eval taskset or RL dataset")
     p_trc_prom.add_argument("trace_id")
     p_trc_prom.add_argument("--target-kind", choices=["eval_taskset", "rl_dataset"], required=True)
@@ -1451,15 +1484,25 @@ def _run_parsed_args(
             if args.action == "get":
                 return client.get_deployment(args.deployment_id)
             if args.action == "create":
-                return client.create_deployment(
-                    {
-                        "name": args.name,
-                        "modelId": args.model,
-                        "region": args.region,
-                        "replicas": args.replicas,
-                    },
-                    idempotency_key=idem_key,
-                )
+                dep_payload: dict[str, Any] = {
+                    "name": args.name,
+                    "modelId": args.model,
+                    "tier": args.tier,
+                    "gpuCount": args.gpu_count,
+                }
+                min_rep = args.min_replicas if args.min_replicas is not None else args.replicas
+                max_rep = args.max_replicas if args.max_replicas is not None else args.replicas
+                if args.tier == "serverless" and min_rep is None and args.replicas is None:
+                    min_rep = 0
+                if min_rep is not None:
+                    dep_payload["minReplicas"] = min_rep
+                if max_rep is not None:
+                    dep_payload["maxReplicas"] = max_rep
+                if args.node_pool:
+                    dep_payload["nodePool"] = args.node_pool
+                if args.cluster_id:
+                    dep_payload["clusterId"] = args.cluster_id
+                return client.create_deployment(dep_payload, idempotency_key=idem_key)
             if args.action == "reconcile":
                 return client.reconcile_deployment(args.deployment_id)
             if args.action == "delete":
@@ -1707,7 +1750,14 @@ def _run_parsed_args(
                         **poll_kwargs,
                     )
                 if args.min_score is not None:
-                    raw_score = final_eval.get("score", final_eval.get("meanScore", final_eval.get("passRate")))
+                    raw_score = next(
+                        (
+                            final_eval[k]
+                            for k in ("meanReward", "mean_reward", "score", "meanScore", "passRate")
+                            if final_eval.get(k) is not None
+                        ),
+                        None,
+                    )
                     if raw_score is None or float(raw_score) < float(args.min_score):
                         raise ValueError(
                             f"EVAL_GATE_FAILED: evaluation score {raw_score!r} is below required "
@@ -1751,10 +1801,16 @@ def _run_parsed_args(
             if args.action == "ingest":
                 ing_payload: dict[str, Any] = {
                     "source": args.source,
+                    "episodeId": args.episode_id,
+                    "runId": args.run_id,
                     "prompt": args.prompt,
                     "completion": args.completion,
                     "modelId": args.model,
+                    "partition": args.partition,
+                    "trainingOptIn": bool(args.training_opt_in),
                 }
+                if args.family_id:
+                    ing_payload["familyId"] = args.family_id
                 if args.reward is not None:
                     ing_payload["reward"] = args.reward
                 return client.ingest_trace(ing_payload)

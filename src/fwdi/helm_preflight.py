@@ -235,7 +235,7 @@ MANAGED_ADDON_SUMMARY: tuple[dict[str, Any], ...] = (
         "addonId": "external-secrets",
         "kind": "managed_controller",
         "version": "0.16.1",
-        "protectedNamespace": "forward-addon-eso",
+        "protectedNamespace": "external-secrets",
         "allowedTenantCrds": ["externalsecrets.external-secrets.io", "secretstores.external-secrets.io"],
     },
 )

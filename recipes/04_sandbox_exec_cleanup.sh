@@ -9,6 +9,12 @@ CMD="${2:-pytest -q}"
 SBX_ID="$(forward --idempotency-key "ci-sbx-${GITHUB_RUN_ID:-local}" sandbox create "$IMAGE" --cpu 2 --mem 4G --disk 20G --tag ci | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")"
 trap 'forward sandbox terminate "$SBX_ID" || true' EXIT
 
-forward sandbox exec "$SBX_ID" -- "$CMD"
+EXEC_OUT="$(forward sandbox exec "$SBX_ID" -- "$CMD")"
+printf '%s\n' "$EXEC_OUT"
+EXEC_CODE="$(printf '%s' "$EXEC_OUT" | python3 -c "import json,sys; d=json.load(sys.stdin); c=d.get('exitCode', d.get('exit_code')); print(1 if c is None else int(c))")"
+if [ "$EXEC_CODE" -ne 0 ]; then
+  echo "Sandbox command failed with exitCode=${EXEC_CODE}; aborting before snapshot." >&2
+  exit "$EXEC_CODE"
+fi
 forward sandbox snapshot "$SBX_ID" --name ci-verified
 forward usage summary --output json
