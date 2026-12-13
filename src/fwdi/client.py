@@ -389,8 +389,8 @@ class ForwardClient:
             "uploadId": upload_id,
             "fileId": file_id or None,
             "filename": path.name,
-            "objectKey": file_rec.get("objectKey") if isinstance(file_rec, dict) else None,
-            "uri": file_rec.get("uri") if isinstance(file_rec, dict) else None,
+            "objectKey": (file_rec.get("s3Key") or file_rec.get("objectKey")) if isinstance(file_rec, dict) else None,
+            "uri": (file_rec.get("s3Uri") or file_rec.get("uri")) if isinstance(file_rec, dict) else None,
             "bytes": len(content),
             "sha256": sha256_hex,
         }

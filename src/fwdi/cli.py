@@ -658,12 +658,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_agt_run.add_argument(
         "--input", dest="input_path", default=None, help="Structured JSON input file or '-' for stdin"
     )
-    p_agt_run.add_argument("--agent-id", default="forward_triage")
+    p_agt_run.add_argument("--agent-id", default=None)
     p_agt_run.add_argument("--tool", dest="tools", action="append", default=[])
     p_agt_run.add_argument("--max-acu", type=float, default=None)
     p_agt_run.add_argument("--deadline-seconds", type=int, default=None)
-    p_agt_run.add_argument("--grounding", default="strict")
-    p_agt_run.add_argument("--latency-class", default="standard")
+    p_agt_run.add_argument("--grounding", default=None)
+    p_agt_run.add_argument("--latency-class", default=None)
     p_agt_run.add_argument("--follow", action="store_true", default=False)
     p_agt_run.add_argument("--poll-interval", type=float, default=2.0)
     p_agt_run.add_argument("--timeout", type=float, default=600.0)
@@ -1494,12 +1494,12 @@ def _run_parsed_args(
                 merged_context = structured.get("context") if isinstance(structured.get("context"), dict) else None
                 run_res = client.delegate_agent_run(
                     goal=goal_text,
-                    agent_id=str(structured.get("agentId") or args.agent_id),
+                    agent_id=str(args.agent_id or structured.get("agentId") or "forward_triage"),
                     tools=merged_tools,
                     budget=merged_budget,
                     max_acu=float(merged_max_acu) if merged_max_acu is not None else None,
-                    grounding=str(structured.get("grounding") or args.grounding),
-                    latency_class=str(structured.get("latencyClass") or args.latency_class),
+                    grounding=str(args.grounding or structured.get("grounding") or "strict"),
+                    latency_class=str(args.latency_class or structured.get("latencyClass") or "standard"),
                     context=merged_context,
                     idempotency_key=idem_key,
                 )

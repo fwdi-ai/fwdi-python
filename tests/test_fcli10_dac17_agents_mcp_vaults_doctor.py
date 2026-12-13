@@ -28,6 +28,9 @@ def test_fcli10_agent_catalog_runs_input_cancel_hitl_mcp_and_vaults(tmp_path: Pa
         if request.method == "POST" and path == "/v1/agent/delegate":
             assert body is not None
             assert body["goal"] == "Audit quarterly filings"
+            # Explicit CLI flags override structured --input values
+            assert body["agent_id"] == "forward_triage"
+            assert body["grounding"] == "strict"
             # Matches real agent-api Budget schema (max_wall_clock_s + merged CLI --max-acu)
             assert body["budget"]["max_wall_clock_s"] == 180
             assert body["budget"]["max_acu"] == 2.5
@@ -87,8 +90,8 @@ def test_fcli10_agent_catalog_runs_input_cancel_hitl_mcp_and_vaults(tmp_path: Pa
                     "offset": body["sizeBytes"],
                     "file": {
                         "fileId": "vf_tus_01",
-                        "objectKey": "tenant/brief.txt",
-                        "uri": "s3://fwdi-vaults/tenant/brief.txt",
+                        "s3Key": "tenant/brief.txt",
+                        "s3Uri": "s3://fwdi-vaults/tenant/brief.txt",
                     },
                 },
             )
@@ -110,12 +113,14 @@ def test_fcli10_agent_catalog_runs_input_cancel_hitl_mcp_and_vaults(tmp_path: Pa
         cat = run_cli(["agent", "catalog"], client_override=client)
         assert cat["agents"][0]["id"] == "forward_triage"
 
-        # Structured --input with budget + explicit CLI --max-acu and --deadline-seconds merge cleanly
+        # Structured --input with agentId/grounding/budget + explicit CLI overrides merge cleanly
         inp = tmp_path / "goal.json"
         inp.write_text(
             json.dumps(
                 {
                     "goal": "Audit quarterly filings",
+                    "agentId": "forward_research",
+                    "grounding": "assisted",
                     "tools": ["mcp:linear"],
                     "budget": {"max_wall_clock_s": 60, "max_acu": 99.0},
                 }
@@ -130,6 +135,10 @@ def test_fcli10_agent_catalog_runs_input_cancel_hitl_mcp_and_vaults(tmp_path: Pa
                 "run",
                 "--input",
                 str(inp),
+                "--agent-id",
+                "forward_triage",
+                "--grounding",
+                "strict",
                 "--max-acu",
                 "2.5",
                 "--deadline-seconds",
@@ -169,6 +178,8 @@ def test_fcli10_agent_catalog_runs_input_cancel_hitl_mcp_and_vaults(tmp_path: Pa
         )
         assert up_res["status"] == "uploaded"
         assert up_res["fileId"] == "vf_tus_01"
+        assert up_res["objectKey"] == "tenant/brief.txt"
+        assert up_res["uri"] == "s3://fwdi-vaults/tenant/brief.txt"
         assert "uploadUrl" not in up_res
 
         with pytest.raises(RuntimeError) as err_info:
