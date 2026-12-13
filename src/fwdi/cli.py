@@ -686,7 +686,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_trc_exp.add_argument("--project", default=None)
     p_trc_exp.add_argument("--filter", dest="reward_filter", default=None, help="Filter expression e.g. 'reward<0.5'")
     p_trc_exp.add_argument("--max-reward", type=float, default=None)
-    p_trc_exp.add_argument("--split", default="test", help="Target partition label (default: test)")
+    p_trc_exp.add_argument("--split", default=None, help="Optional target partition label (overrides trace partition)")
     p_trc_exp.add_argument("--out", required=True, help="Output directory for exported Taskset files")
 
     # volumes
@@ -865,7 +865,7 @@ def _run_parsed_args(
             _save_profiles_state(args.profile_name, profiles, config_path=config_path)
             return {"status": "switched", "activeProfile": args.profile_name}
         if args.action == "set":
-            target = getattr(args, "profile", None) or active or DEFAULT_PROFILE_NAME
+            target = getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active or DEFAULT_PROFILE_NAME
             cur = dict(profiles.get(target, {}))
             if args.ctx_org_id is not None:
                 cur["org_id"] = args.ctx_org_id
@@ -1338,7 +1338,7 @@ def _run_parsed_args(
                             "task_id": str(item.get("id") or f"trace-{idx:04d}"),
                             "prompt": str(prompt_text),
                             "slice_tag": str(item.get("source") or "traces"),
-                            "partition": str(item.get("partition") or args.split or "test"),
+                            "partition": str(args.split or item.get("partition") or "test"),
                             "family_id": item.get("familyId") or item.get("family_id"),
                             "metadata": {
                                 "reward": item.get("reward"),
