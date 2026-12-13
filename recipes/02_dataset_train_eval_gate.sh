@@ -7,9 +7,11 @@ TRAIN_TOML="${1:?Usage: $0 <train.toml> <env_slug> <model_id> [min_score]}"
 ENV_SLUG="${2:?Environment slug required}"
 MODEL_ID="${3:?Model ID required}"
 MIN_SCORE="${4:-0.85}"
+INVOCATION_HASH="$(sha256sum "$TRAIN_TOML" | awk '{print $1}' | cut -c1-16)"
+IDEM_KEY="${FORWARD_IDEMPOTENCY_KEY:-ci-train-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${INVOCATION_HASH}}"
 
 forward train datasets list --output json
-JOB_ID="$(forward --idempotency-key "ci-train-${GITHUB_RUN_ID:-local}" train submit "$TRAIN_TOML" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")"
+JOB_ID="$(forward --idempotency-key "$IDEM_KEY" train submit "$TRAIN_TOML" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")"
 TRAIN_JSON="$(forward train status "$JOB_ID" --follow)"
 TRAIN_STATUS="$(printf '%s' "$TRAIN_JSON" | python3 -c "import json,sys; print(str(json.load(sys.stdin).get('status', '')).strip().lower())")"
 if [[ "$TRAIN_STATUS" != "completed" && "$TRAIN_STATUS" != "succeeded" ]]; then

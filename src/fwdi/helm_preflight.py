@@ -1436,35 +1436,22 @@ def analyze_rendered_helm_text(
     if stripped.startswith(("{", "[")):
         try:
             loaded = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            return HelmPreflightReport(
-                verdict="unsupported",
+        except json.JSONDecodeError:
+            # Valid YAML flow-style mappings (e.g. `{apiVersion: v1, kind: ConfigMap}`) and multi-document
+            # YAML streams starting with a JSON object are not valid single JSON documents; fall back to YAML.
+            loaded = None
+        if loaded is not None:
+            if isinstance(loaded, list):
+                docs = [d for d in loaded if isinstance(d, Mapping)]
+            elif isinstance(loaded, Mapping):
+                docs = [loaded]
+            else:
+                docs = []
+            return analyze_rendered_helm_manifests(
+                docs,
                 node_access_level=node_access_level,
-                object_count=0,
-                crd_count=0,
-                findings=(
-                    HelmPreflightFinding(
-                        category="unsupported",
-                        policy="helm-preflight-json-parser",
-                        kind="ManifestDocument",
-                        name="document-1",
-                        namespace="",
-                        detail=f"Document failed JSON parsing: {exc}",
-                        remediation="Fix malformed JSON output before running preflight.",
-                    ),
-                ),
+                require_explicit_approved_shape_selector=require_explicit_approved_shape_selector,
             )
-        if isinstance(loaded, list):
-            docs = [d for d in loaded if isinstance(d, Mapping)]
-        elif isinstance(loaded, Mapping):
-            docs = [loaded]
-        else:
-            docs = []
-        return analyze_rendered_helm_manifests(
-            docs,
-            node_access_level=node_access_level,
-            require_explicit_approved_shape_selector=require_explicit_approved_shape_selector,
-        )
 
     try:
         import yaml  # type: ignore[import-untyped]

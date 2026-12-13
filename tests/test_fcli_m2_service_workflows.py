@@ -458,3 +458,44 @@ esac
     r2_logged = r2_log.read_text(encoding="utf-8")
     assert "train status job_r2 --follow" in r2_logged
     assert "eval run" not in r2_logged
+
+    # Recipe 03: rejects failed/awaiting_approval agent run and scopes idempotency key per invocation
+    r3_log = tmp_path / "r3.log"
+    r3_bin = tmp_path / "bin3"
+    r3_bin.mkdir()
+    (r3_bin / "forward").write_text(
+        f"""#!/usr/bin/env bash
+echo "$*" >> "{r3_log}"
+case "$*" in
+  *"agent run"*) echo '{{"runId":"run_r3","status":"failed"}}' ;;
+  *) echo '{{"ok":true}}' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    (r3_bin / "forward").chmod(0o755)
+    env3 = {**os.environ, "PATH": f"{r3_bin}:{os.environ.get('PATH', '')}", "FORWARD_API_KEY": "fwk_" + "r3_test"}
+    res3 = subprocess.run(
+        ["/bin/bash", str(_RECIPES_DIR / "03_agent_delegate_receipt.sh"), "goal A", "5"],
+        env=env3,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res3.returncode == 1
+    res3b = subprocess.run(
+        ["/bin/bash", str(_RECIPES_DIR / "03_agent_delegate_receipt.sh"), "goal B", "5"],
+        env=env3,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res3b.returncode == 1
+    r3_run_lines = [ln for ln in r3_log.read_text(encoding="utf-8").splitlines() if "agent run" in ln]
+    assert len(r3_run_lines) == 2
+    assert r3_run_lines[0] != r3_run_lines[1]
+
+    # YAML flow-style mapping starting with `{` falls back cleanly to YAML parsing
+    flow_rep = analyze_rendered_helm_text("{apiVersion: v1, kind: ConfigMap, metadata: {name: settings}}")
+    assert flow_rep.verdict == "compatible"
+    assert flow_rep.object_count == 1
