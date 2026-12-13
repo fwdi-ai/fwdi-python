@@ -468,6 +468,8 @@ class _ForwardArgumentParser(argparse.ArgumentParser):
         namespace: argparse.Namespace | None = None,
     ) -> argparse.Namespace:
         normalized = _hoist_global_flags(sys.argv[1:] if args is None else args)
+        if namespace is None:
+            return super().parse_args(normalized)
         return super().parse_args(normalized, namespace)
 
 
