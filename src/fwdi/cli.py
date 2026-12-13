@@ -307,13 +307,80 @@ def _load_bundle_promoted_examples(bundle_path: Path, meta: dict[str, Any]) -> l
     return examples
 
 
+_REWARD_CLAUSE_RE = re.compile(r"^reward\s*(<=|<)\s*([0-9]+(?:\.[0-9]+)?)$", re.IGNORECASE)
+_BOOL_CLAUSE_RE = re.compile(r"^(hitl_edited)\s*=\s*(true|false)$", re.IGNORECASE)
+_STR_CLAUSE_RE = re.compile(r"^(partition|source)\s*=\s*([A-Za-z0-9._-]+)$", re.IGNORECASE)
+
+
+def _parse_trace_filter(raw_filter: str | None) -> tuple[str, list[tuple[str, str, Any]]]:
+    """Strictly parse and validate trace filter expressions (`reward<0.5`, `AND`/`OR` clauses)."""
+    if not raw_filter or not raw_filter.strip():
+        return ("and", [])
+    cleaned = raw_filter.strip()
+    has_or = bool(re.search(r"\bOR\b", cleaned, re.IGNORECASE))
+    has_and = bool(re.search(r"\bAND\b", cleaned, re.IGNORECASE))
+    if has_or and has_and:
+        raise ValueError(f"Unsupported mixed AND/OR trace filter {raw_filter!r}; use a single boolean combinator.")
+    combinator = "or" if has_or else "and"
+    parts = re.split(r"\b(?:OR|AND)\b", cleaned, flags=re.IGNORECASE)
+    predicates: list[tuple[str, str, Any]] = []
+    for raw_part in parts:
+        part = raw_part.strip()
+        if not part:
+            raise ValueError(f"Empty clause in trace filter {raw_filter!r}")
+        m_rew = _REWARD_CLAUSE_RE.fullmatch(part)
+        if m_rew:
+            predicates.append(("reward", m_rew.group(1), float(m_rew.group(2))))
+            continue
+        m_bool = _BOOL_CLAUSE_RE.fullmatch(part)
+        if m_bool:
+            predicates.append((m_bool.group(1).lower(), "=", m_bool.group(2).lower() == "true"))
+            continue
+        m_str = _STR_CLAUSE_RE.fullmatch(part)
+        if m_str:
+            predicates.append((m_str.group(1).lower(), "=", m_str.group(2)))
+            continue
+        raise ValueError(
+            f"Unsupported trace filter clause {part!r}; supported predicates: "
+            "'reward<N', 'reward<=N', 'hitl_edited=true|false', 'partition=<name>', 'source=<name>'."
+        )
+    return (combinator, predicates)
+
+
+def _trace_matches_filter(
+    item: dict[str, Any],
+    combinator: str,
+    predicates: Sequence[tuple[str, str, Any]],
+) -> bool:
+    if not predicates:
+        return True
+    results: list[bool] = []
+    for field, op, expected in predicates:
+        if field == "reward":
+            val = item.get("reward")
+            if val is None:
+                results.append(False)
+            else:
+                num = float(val)
+                results.append(num <= float(expected) if op == "<=" else num < float(expected))
+        elif field == "hitl_edited":
+            raw_hitl = item.get("hitlEdited", item.get("hitl_edited", False))
+            results.append(bool(raw_hitl) is bool(expected))
+        elif field == "partition":
+            results.append(str(item.get("partition") or "") == str(expected))
+        elif field == "source":
+            results.append(str(item.get("source") or "") == str(expected))
+    return any(results) if combinator == "or" else all(results)
+
+
 def _parse_reward_filter(raw_filter: str | None) -> float | None:
-    if not raw_filter:
-        return None
-    m = _REWARD_FILTER_RE.search(raw_filter)
-    if not m:
-        raise ValueError(f"Unsupported trace filter {raw_filter!r}; expected e.g. 'reward<0.5'")
-    return float(m.group(1))
+    combinator, predicates = _parse_trace_filter(raw_filter)
+    # Only push down maxReward to the server when it is a safe upper bound (i.e. AND combinator).
+    if combinator == "and":
+        reward_bounds = [float(val) for field, _op, val in predicates if field == "reward"]
+        if reward_bounds:
+            return min(reward_bounds)
+    return None
 
 
 def _parse_network_rule(raw_rule: str) -> dict[str, Any]:
@@ -814,7 +881,7 @@ def _run_parsed_args(
             active, profiles = _load_profiles_state(config_path=config_path)
             target = args.logout_profile or getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active
             removed = profiles.pop(target, None) is not None
-            next_active = next(iter(profiles), DEFAULT_PROFILE_NAME)
+            next_active = active if active in profiles else next(iter(profiles), DEFAULT_PROFILE_NAME)
             _save_profiles_state(next_active, profiles, config_path=config_path)
             return {"status": "logged_out", "profile": target, "removed": removed, "activeProfile": next_active}
         if args.action == "status":
@@ -1298,23 +1365,46 @@ def _run_parsed_args(
                 )
         if args.command == "traces":
             if args.action == "list":
+                combinator, predicates = _parse_trace_filter(args.reward_filter)
                 parsed_max = args.max_reward
                 if parsed_max is None and args.reward_filter:
                     parsed_max = _parse_reward_filter(args.reward_filter)
                 resolved_source = args.source or args.project
-                return client.list_traces(source=resolved_source, max_reward=parsed_max, limit=args.limit)
+                resp_trc = client.list_traces(
+                    source=resolved_source,
+                    max_reward=parsed_max,
+                    limit=None if predicates else args.limit,
+                )
+                if predicates and isinstance(resp_trc, dict):
+                    key = "traces" if isinstance(resp_trc.get("traces"), list) else "items"
+                    raw_rows = resp_trc.get(key)
+                    if isinstance(raw_rows, list):
+                        filtered_rows = [
+                            r
+                            for r in raw_rows
+                            if isinstance(r, dict) and _trace_matches_filter(r, combinator, predicates)
+                        ]
+                        if args.limit is not None:
+                            filtered_rows = filtered_rows[: args.limit]
+                        return {**resp_trc, key: filtered_rows}
+                return resp_trc
             if args.action == "promote":
                 return client.promote_trace(
                     args.trace_id,
                     {"targetKind": args.target_kind, "targetName": args.target_name},
                 )
             if args.action == "export-env":
+                combinator, predicates = _parse_trace_filter(args.reward_filter)
                 parsed_max = args.max_reward
                 if parsed_max is None and args.reward_filter:
                     parsed_max = _parse_reward_filter(args.reward_filter)
                 resolved_source = args.source or args.project
                 traces_resp = client.list_traces(source=resolved_source, max_reward=parsed_max)
                 items = traces_resp.get("traces", traces_resp.get("items", []))
+                if predicates and isinstance(items, list):
+                    items = [
+                        r for r in items if isinstance(r, dict) and _trace_matches_filter(r, combinator, predicates)
+                    ]
                 out_dir = Path(args.out)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 tasks_path = out_dir / "tasks.jsonl"
