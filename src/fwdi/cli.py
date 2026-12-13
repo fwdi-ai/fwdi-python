@@ -424,6 +424,42 @@ def _read_default_ssh_public_key() -> str | None:
     return None
 
 
+_SENSITIVE_FIELD_TOKENS: tuple[str, ...] = (
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "apikey",
+    "api_key",
+    "authorization",
+    "connectionstring",
+    "connection_string",
+    "uploadurl",
+    "upload_url",
+    "presigned",
+    "privatekey",
+    "private_key",
+    "credential",
+    "headers",
+)
+
+
+def _redact_sensitive_payload(value: Any) -> Any:
+    """Recursively redact raw secret/credential/connection-string fields before CLI output."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            kl = str(k).lower().replace("-", "")
+            if any(tok in kl for tok in _SENSITIVE_FIELD_TOKENS):
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = _redact_sensitive_payload(v)
+        return out
+    if isinstance(value, list):
+        return [_redact_sensitive_payload(item) for item in value]
+    return value
+
+
 def _is_agent_stop_status(record: dict[str, Any]) -> bool:
     raw = str(record.get("status") or "").strip().lower()
     if not raw:
@@ -609,23 +645,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_usg_sum.add_argument("--to", dest="to_ts", default=None, help="Optional end Unix timestamp")
     usg_sub.add_parser("alerts", help="Show active workspace quota and spend alerts")
 
-    # agent (FCLI-05)
-    p_agt = sub.add_parser("agent", help="Estimate, delegate, inspect receipts, and resume Forward Agent runs")
+    # agent (FCLI-05 / FCLI-10)
+    p_agt = sub.add_parser("agent", help="Estimate, delegate, inspect receipts, cancel, and resume Forward Agent runs")
     agt_sub = p_agt.add_subparsers(dest="action", required=True)
+    agt_sub.add_parser("catalog", help="List available Forward Managed Agents and signed tool packs")
     p_agt_est = agt_sub.add_parser("estimate", help="Estimate ACU cost for an agent run before delegating")
     p_agt_est.add_argument("--goal", required=True)
     p_agt_est.add_argument("--tool", dest="tools", action="append", default=[])
     p_agt_est.add_argument("--tier-policy", default="flash-first")
     p_agt_run = agt_sub.add_parser("run", help="Delegate an autonomous agent run with explicit budget guardrails")
-    p_agt_run.add_argument("--goal", required=True)
+    p_agt_run.add_argument("--goal", default=None, help="Goal prompt (or supply via --input JSON file/stdin)")
+    p_agt_run.add_argument(
+        "--input", dest="input_path", default=None, help="Structured JSON input file or '-' for stdin"
+    )
     p_agt_run.add_argument("--agent-id", default="forward_triage")
     p_agt_run.add_argument("--tool", dest="tools", action="append", default=[])
     p_agt_run.add_argument("--max-acu", type=float, default=None)
+    p_agt_run.add_argument("--deadline-seconds", type=int, default=None)
     p_agt_run.add_argument("--grounding", default="strict")
     p_agt_run.add_argument("--latency-class", default="standard")
     p_agt_run.add_argument("--follow", action="store_true", default=False)
     p_agt_run.add_argument("--poll-interval", type=float, default=2.0)
     p_agt_run.add_argument("--timeout", type=float, default=600.0)
+    p_agt_runs = agt_sub.add_parser("runs", help="List, inspect, or look up delegated agent runs")
+    agt_runs_sub = p_agt_runs.add_subparsers(dest="runs_action", required=True)
+    p_agt_runs_ls = agt_runs_sub.add_parser("list", help="List recent delegated agent runs for this workspace")
+    p_agt_runs_ls.add_argument("--limit", type=int, default=20)
+    p_agt_runs_get = agt_runs_sub.add_parser("get", help="Inspect an agent run by ID")
+    p_agt_runs_get.add_argument("run_id")
+    p_agt_runs_lk = agt_runs_sub.add_parser("lookup", help="Look up an agent run by Idempotency-Key")
+    p_agt_runs_lk.add_argument("key")
     p_agt_st = agt_sub.add_parser("status", help="Inspect agent run status")
     p_agt_st.add_argument("run_id")
     p_agt_rc = agt_sub.add_parser("receipt", help="Inspect verifiable receipt for an agent run")
@@ -634,6 +683,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_agt_res.add_argument("run_id")
     p_agt_res.add_argument("--decision", choices=["approve", "reject"], required=True)
     p_agt_res.add_argument("--note", default=None)
+    p_agt_can = agt_sub.add_parser("cancel", help="Cancel an active or paused agent run")
+    p_agt_can.add_argument("run_id")
+
+    # mcp & vault (FCLI-10)
+    p_mcp = sub.add_parser("mcp", help="Inspect, verify, and disconnect scoped MCP tool connections")
+    mcp_sub = p_mcp.add_subparsers(dest="action", required=True)
+    mcp_sub.add_parser("list", help="List authorized MCP connections (credentials redacted)")
+    p_mcp_ver = mcp_sub.add_parser("verify", help="Verify an MCP connection via SSRF-safe initialize/tools probe")
+    p_mcp_ver.add_argument("server_id")
+    p_mcp_dis = mcp_sub.add_parser("disconnect", help="Disconnect and detach an MCP server from agent deployments")
+    p_mcp_dis.add_argument("server_id")
+
+    p_vlt = sub.add_parser("vault", help="Inspect scoped Agent Vault metadata and manage bounded file uploads")
+    vlt_sub = p_vlt.add_subparsers(dest="action", required=True)
+    vlt_sub.add_parser("list", help="List authorized Agent Vaults (credentials redacted)")
+    p_vlt_get = vlt_sub.add_parser("get", help="Inspect Agent Vault metadata (credentials redacted)")
+    p_vlt_get.add_argument("vault_id")
+    p_vlt_files = vlt_sub.add_parser("files", help="List file references inside an Agent Vault")
+    p_vlt_files.add_argument("vault_id")
+    p_vlt_up = vlt_sub.add_parser("upload", help="Upload a bounded local file into a writable Agent Vault")
+    p_vlt_up.add_argument("vault_id")
+    p_vlt_up.add_argument("path")
+    p_vlt_up.add_argument("--content-type", default="application/octet-stream")
+    p_vlt_up.add_argument("--max-mb", type=int, default=50)
+    p_vlt_del = vlt_sub.add_parser("delete-file", help="Delete a file reference from an Agent Vault")
+    p_vlt_del.add_argument("vault_id")
+    p_vlt_del.add_argument("file_id")
 
     # clusters (DAC-17 / FCLI-05)
     p_clu = sub.add_parser("clusters", help="Inspect Dedicated AI Clusters and connect via SSO/OIDC kubeconfig")
@@ -656,6 +732,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Kubeconfig output path (default: ~/.forward/kubeconfigs/<cluster_id>.yaml)",
     )
+    p_clu_disc = clu_sub.add_parser(
+        "disconnect",
+        help="Remove ONLY FWDI-managed local kubeconfig entry for a cluster (preserves unrelated contexts)",
+    )
+    p_clu_disc.add_argument("cluster_id")
+    p_clu_disc.add_argument("--kubeconfig-dir", default=None, help="Override FWDI managed kubeconfigs directory")
+    p_clu_doc = clu_sub.add_parser(
+        "doctor",
+        help="Diagnose cluster readiness, endpoint/OIDC auth state, and local kubeconfig context (secrets redacted)",
+    )
+    p_clu_doc.add_argument("cluster_id")
+    p_clu_doc.add_argument("--kubeconfig-dir", default=None)
     p_clu_ssh = clu_sub.add_parser("ssh", help="Inspect Private Node SSH connection metadata for a cluster")
     p_clu_ssh.add_argument("cluster_id")
     p_clu_quote = clu_sub.add_parser("quote", help="Request a Dedicated AI Cluster pricing quote")
@@ -676,22 +764,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_logs.add_argument("cluster_id")
     p_clu_helm = clu_sub.add_parser("helm", help="Offline Helm chart compatibility preflight for Plane 2B clusters")
     clu_helm_sub = p_clu_helm.add_subparsers(dest="helm_action", required=True)
-    p_clu_helm_pre = clu_helm_sub.add_parser(
-        "preflight",
-        help="Analyze rendered YAML/JSON manifests (`helm template`) against Plane 2B tenant boundaries",
-    )
-    p_clu_helm_pre.add_argument("manifest_path", help="Path to rendered manifests file, or '-' for stdin")
-    p_clu_helm_pre.add_argument(
-        "--node-access-level",
-        choices=["managed_no_ssh", "unprivileged_ssh", "node_admin_root"],
-        default="managed_no_ssh",
-    )
-    p_clu_helm_pre.add_argument(
-        "--strict",
-        action="store_true",
-        default=False,
-        help="Return non-zero exit status if verdict is not 'compatible'",
-    )
+    for helm_verb in ("preflight", "check"):
+        p_clu_helm_pre = clu_helm_sub.add_parser(
+            helm_verb,
+            help="Analyze rendered YAML/JSON manifests (`helm template`) against Plane 2B tenant boundaries",
+        )
+        p_clu_helm_pre.add_argument("manifest_path", help="Path to rendered manifests file, or '-' for stdin")
+        p_clu_helm_pre.add_argument(
+            "--node-access-level",
+            choices=["managed_no_ssh", "unprivileged_ssh", "node_admin_root"],
+            default="managed_no_ssh",
+        )
+        p_clu_helm_pre.add_argument(
+            "--require-approved-shape",
+            action="store_true",
+            default=False,
+            help="Require explicit node-restriction.kubernetes.io/approved-shape selector (when MAP is disabled)",
+        )
+        p_clu_helm_pre.add_argument(
+            "--strict",
+            action="store_true",
+            default=False,
+            help="Return non-zero exit status if verdict is not 'compatible'",
+        )
     p_clu_addons = clu_sub.add_parser("addons", help="Inspect platform-managed Plane 2B add-ons & CRD prerequisites")
     clu_addons_sub = p_clu_addons.add_subparsers(dest="addons_action", required=True)
     clu_addons_sub.add_parser("list", help="List digest-pinned platform-managed add-ons and CRD prerequisites")
@@ -1203,7 +1298,7 @@ def _run_parsed_args(
             out_cap["scorecard"] = compute_coverage_scorecard()
         return out_cap
 
-    if args.command == "clusters" and args.action == "helm" and args.helm_action == "preflight":
+    if args.command == "clusters" and args.action == "helm" and args.helm_action in {"preflight", "check"}:
         if args.manifest_path == "-":
             raw_text = sys.stdin.read()
         else:
@@ -1212,12 +1307,41 @@ def _run_parsed_args(
                 raise FileNotFoundError(f"Rendered manifest file not found: {mpath}")
             raw_text = mpath.read_text(encoding="utf-8")
         level: NodeAccessLevel = args.node_access_level
-        report = analyze_rendered_helm_text(raw_text, node_access_level=level)
+        report = analyze_rendered_helm_text(
+            raw_text,
+            node_access_level=level,
+            require_explicit_approved_shape_selector=bool(getattr(args, "require_approved_shape", False)),
+        )
         if args.strict and report.verdict != "compatible":
             raise ValueError(
                 f"HELM_PREFLIGHT_FAILED: verdict={report.verdict!r} with {len(report.findings)} policy finding(s)."
             )
         return report.to_dict()
+
+    if args.command == "clusters" and args.action == "disconnect":
+        safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
+        kc_dir = (
+            Path(args.kubeconfig_dir).expanduser()
+            if getattr(args, "kubeconfig_dir", None)
+            else Path.home() / ".forward" / "kubeconfigs"
+        )
+        target_kc = kc_dir / f"{safe_cid}.yaml"
+        removed = False
+        if target_kc.is_file():
+            target_kc.unlink()
+            removed = True
+        return {
+            "status": "disconnected",
+            "clusterId": args.cluster_id,
+            "kubeconfigPath": str(target_kc),
+            "localKubeconfigRemoved": removed,
+            "scope": "local_only",
+            "unrelatedContextsPreserved": True,
+            "serverRevocationNote": (
+                "Local FWDI-managed kubeconfig removed; server-side OIDC access is revoked via WorkOS org "
+                "membership removal or Console session revocation."
+            ),
+        }
 
     if args.command == "clusters" and args.action == "addons" and args.addons_action == "list":
         return {"addons": list(MANAGED_ADDON_SUMMARY)}
@@ -1328,6 +1452,8 @@ def _run_parsed_args(
                 return client.get_usage_alerts()
 
         if args.command == "agent":
+            if args.action == "catalog":
+                return client.get_agent_catalog()
             if args.action == "estimate":
                 return client.estimate_agent_run(
                     goal=args.goal,
@@ -1335,16 +1461,46 @@ def _run_parsed_args(
                     tier_policy=args.tier_policy,
                 )
             if args.action == "run":
+                structured: dict[str, Any] = {}
+                if getattr(args, "input_path", None):
+                    if args.input_path == "-":
+                        raw_in = sys.stdin.read()
+                    else:
+                        in_path = Path(args.input_path)
+                        if not in_path.is_file():
+                            raise FileNotFoundError(f"Agent input JSON file not found: {in_path}")
+                        raw_in = in_path.read_text(encoding="utf-8")
+                    loaded_in = json.loads(raw_in)
+                    if not isinstance(loaded_in, dict):
+                        raise ValueError("INVALID_AGENT_INPUT: --input payload must be a JSON object.")
+                    structured = loaded_in
+                goal_text = args.goal or str(structured.get("goal") or "").strip()
+                if not goal_text:
+                    raise ValueError(
+                        "MISSING_AGENT_GOAL: supply --goal or a JSON object containing 'goal' via --input."
+                    )
+                merged_tools = list(args.tools or structured.get("tools") or [])
+                merged_budget: dict[str, Any] | None = (
+                    dict(structured["budget"]) if isinstance(structured.get("budget"), dict) else None
+                )
+                if getattr(args, "deadline_seconds", None) is not None:
+                    merged_budget = dict(merged_budget or {})
+                    merged_budget["maxDurationSeconds"] = int(args.deadline_seconds)
+                merged_max_acu = args.max_acu if args.max_acu is not None else structured.get("maxAcu")
+                merged_context = structured.get("context") if isinstance(structured.get("context"), dict) else None
                 run_res = client.delegate_agent_run(
-                    goal=args.goal,
-                    agent_id=args.agent_id,
-                    tools=args.tools,
-                    max_acu=args.max_acu,
-                    grounding=args.grounding,
-                    latency_class=args.latency_class,
+                    goal=goal_text,
+                    agent_id=str(structured.get("agentId") or args.agent_id),
+                    tools=merged_tools,
+                    budget=merged_budget,
+                    max_acu=float(merged_max_acu) if merged_max_acu is not None else None,
+                    grounding=str(structured.get("grounding") or args.grounding),
+                    latency_class=str(structured.get("latencyClass") or args.latency_class),
+                    context=merged_context,
                     idempotency_key=idem_key,
                 )
                 run_id = str(run_res.get("runId") or run_res.get("run_id") or run_res.get("id") or "")
+                final_run = run_res
                 if args.follow and run_id and not _is_agent_stop_status(run_res):
                     poll_kwargs: dict[str, Any] = {
                         "interval_seconds": args.poll_interval,
@@ -1352,18 +1508,61 @@ def _run_parsed_args(
                     }
                     if sleep_fn is not None:
                         poll_kwargs["sleep_fn"] = sleep_fn
-                    return poll_until_terminal(
+                    final_run = poll_until_terminal(
                         lambda: client.get_agent_run(run_id),
                         is_terminal=_is_agent_stop_status,
                         **poll_kwargs,
                     )
-                return run_res
+                st_lower = str(final_run.get("status") or "").strip().lower()
+                if st_lower in {"interrupted", "awaiting_approval"} and run_id:
+                    final_run = {
+                        **final_run,
+                        "approvalRequired": True,
+                        "resumeCommand": f"forward agent resume {run_id} --decision approve",
+                    }
+                return final_run
+            if args.action == "runs":
+                if args.runs_action == "list":
+                    return client.list_agent_runs(limit=args.limit)
+                if args.runs_action == "get":
+                    return client.get_agent_run(args.run_id)
+                if args.runs_action == "lookup":
+                    return client.get_agent_run_by_idempotency_key(args.key)
             if args.action == "status":
                 return client.get_agent_run(args.run_id)
             if args.action == "receipt":
                 return client.get_agent_receipt(args.run_id)
             if args.action == "resume":
                 return client.resume_agent_run(args.run_id, decision=args.decision, note=args.note)
+            if args.action == "cancel":
+                return client.cancel_agent_run(args.run_id)
+
+        if args.command == "mcp":
+            if args.action == "list":
+                return _redact_sensitive_payload(client.list_mcp_servers())
+            if args.action == "verify":
+                return _redact_sensitive_payload(client.verify_mcp_server(args.server_id))
+            if args.action == "disconnect":
+                return _redact_sensitive_payload(client.disconnect_mcp_server(args.server_id))
+
+        if args.command == "vault":
+            if args.action == "list":
+                return _redact_sensitive_payload(client.list_vaults())
+            if args.action == "get":
+                return _redact_sensitive_payload(client.get_vault(args.vault_id))
+            if args.action == "files":
+                return _redact_sensitive_payload(client.list_vault_files(args.vault_id))
+            if args.action == "upload":
+                return _redact_sensitive_payload(
+                    client.upload_vault_file(
+                        args.vault_id,
+                        args.path,
+                        content_type=args.content_type,
+                        max_bytes=max(1, int(args.max_mb)) * 1024 * 1024,
+                    )
+                )
+            if args.action == "delete-file":
+                return _redact_sensitive_payload(client.delete_vault_file(args.vault_id, args.file_id))
 
         if args.command == "clusters":
             if args.action == "list":
@@ -1410,6 +1609,90 @@ def _run_parsed_args(
                 return client.list_cluster_validation_runs(args.cluster_id)
             if args.action == "logs":
                 return client.get_cluster_logs(args.cluster_id)
+            if args.action == "doctor":
+                ref_id = "diag-" + hashlib.sha256(f"{args.cluster_id}:{client.grid_base_url}".encode()).hexdigest()[:12]
+                doc_checks: list[dict[str, Any]] = []
+                try:
+                    c_rec = client.get_cluster(args.cluster_id)
+                    c_status = str(c_rec.get("status") or "unknown").strip().lower()
+                    c_ok = c_status in {"active", "ready", "running", "healthy"}
+                    doc_checks.append(
+                        {
+                            "check": "cluster_readiness",
+                            "status": "pass" if c_ok else "warn",
+                            "detail": f"cluster status={c_status}",
+                            "remediation": (
+                                ""
+                                if c_ok
+                                else "Wait for provisioning to reach active/ready or inspect `forward clusters logs`."
+                            ),
+                        }
+                    )
+                except Exception as exc:
+                    doc_checks.append(
+                        {
+                            "check": "cluster_readiness",
+                            "status": "fail",
+                            "detail": f"Unable to inspect cluster ({type(exc).__name__})",
+                            "remediation": (
+                                "Verify org membership, RBAC scope, and cluster ID via `forward auth whoami`."
+                            ),
+                        }
+                    )
+                try:
+                    vc_rec = client.get_cluster_vcluster(args.cluster_id)
+                    endpoint = str(vc_rec.get("apiEndpoint") or vc_rec.get("endpoint") or "")
+                    oidc_ok = bool(vc_rec.get("oidcEnabled", True))
+                    doc_checks.append(
+                        {
+                            "check": "tenant_api_and_oidc",
+                            "status": "pass" if endpoint else "warn",
+                            "detail": f"endpoint_present={bool(endpoint)} oidc_enabled={oidc_ok}",
+                            "remediation": (
+                                ""
+                                if endpoint
+                                else "Tenant vCluster API endpoint is not yet ready; check provisioning status."
+                            ),
+                        }
+                    )
+                except Exception as exc:
+                    doc_checks.append(
+                        {
+                            "check": "tenant_api_and_oidc",
+                            "status": "warn",
+                            "detail": f"vCluster status unavailable ({type(exc).__name__})",
+                            "remediation": "Run `forward clusters connect <id>` once vCluster control plane is ready.",
+                        }
+                    )
+                safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
+                kc_dir = (
+                    Path(args.kubeconfig_dir).expanduser()
+                    if getattr(args, "kubeconfig_dir", None)
+                    else Path.home() / ".forward" / "kubeconfigs"
+                )
+                kc_file = kc_dir / f"{safe_cid}.yaml"
+                doc_checks.append(
+                    {
+                        "check": "local_kubeconfig_context",
+                        "status": "pass" if kc_file.is_file() else "info",
+                        "detail": str(kc_file) if kc_file.is_file() else "Not configured locally",
+                        "remediation": (
+                            ""
+                            if kc_file.is_file()
+                            else f"Run `forward clusters connect {args.cluster_id}` to configure SSO kubeconfig."
+                        ),
+                    }
+                )
+                return _redact_sensitive_payload(
+                    {
+                        "clusterId": args.cluster_id,
+                        "referenceId": ref_id,
+                        "healthy": all(c["status"] != "fail" for c in doc_checks),
+                        "redacted": True,
+                        "tailscaleRequired": False,
+                        "checks": doc_checks,
+                    }
+                )
 
         if args.command == "files":
             if args.action == "upload":

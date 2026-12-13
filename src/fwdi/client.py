@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -234,6 +235,120 @@ class ForwardClient:
         if note is not None:
             body["note"] = note
         r = self._client.post(f"/v1/agent/runs/{run_id}/resume", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def get_agent_catalog(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/catalog")
+        r.raise_for_status()
+        return r.json()
+
+    def list_agent_runs(self, *, limit: int = 20) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/runs", params={"limit": limit})
+        r.raise_for_status()
+        return r.json()
+
+    def get_agent_run_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any]:
+        r = self._client.get(f"/v1/agent/runs/by-idempotency/{idempotency_key}")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_agent_run(self, run_id: str) -> dict[str, Any]:
+        r = self._client.post(f"/v1/agent/runs/{run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    # --- MCP Connections & Agent Vaults (FCLI-10) ---
+
+    def list_mcp_servers(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/mcp-servers")
+        r.raise_for_status()
+        return r.json()
+
+    def verify_mcp_server(self, server_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/mcp-servers/{server_id}:verify")
+        r.raise_for_status()
+        return r.json()
+
+    def disconnect_mcp_server(self, server_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/mcp-servers/{server_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_vaults(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/vaults")
+        r.raise_for_status()
+        return r.json()
+
+    def get_vault(self, vault_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/vaults/{vault_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_vault_files(self, vault_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/vaults/{vault_id}/files")
+        r.raise_for_status()
+        return r.json()
+
+    def presign_vault_upload(
+        self,
+        vault_id: str,
+        *,
+        filename: str,
+        content_type: str = "application/octet-stream",
+        ttl_seconds: int = 900,
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/agents/vaults/{vault_id}/presign-upload",
+            json={"filename": filename, "contentType": content_type, "ttlSeconds": ttl_seconds},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def upload_vault_file(
+        self,
+        vault_id: str,
+        file_path: str | Path,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int = 50 * 1024 * 1024,
+        upload_transport: httpx.BaseTransport | None = None,
+    ) -> dict[str, Any]:
+        import hashlib
+        from pathlib import Path as _Path
+
+        path = _Path(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Vault upload file not found: {path}")
+        size = path.stat().st_size
+        if size > max_bytes:
+            raise ValueError(
+                f"VAULT_UPLOAD_TOO_LARGE: file {path.name!r} is {size} bytes, "
+                f"exceeding bounded limit {max_bytes} bytes."
+            )
+        content = path.read_bytes()
+        grant = self.presign_vault_upload(vault_id, filename=path.name, content_type=content_type)
+        upload_url = str(grant.get("uploadUrl") or grant.get("upload_url") or "")
+        if not upload_url:
+            raise RuntimeError("VAULT_PRESIGN_FAILED: server did not return uploadUrl")
+        put_headers = dict(grant.get("headers") or {})
+        put_headers.setdefault("Content-Type", content_type)
+        method = str(grant.get("method") or "PUT").upper()
+        with httpx.Client(transport=upload_transport, timeout=self._grid_client.timeout) as put_client:
+            resp = put_client.request(method, upload_url, content=content, headers=put_headers)
+            resp.raise_for_status()
+        return {
+            "status": "uploaded",
+            "vaultId": str(grant.get("vaultId") or vault_id),
+            "filename": path.name,
+            "objectKey": grant.get("objectKey"),
+            "uri": grant.get("uri"),
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+
+    def delete_vault_file(self, vault_id: str, file_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/vaults/{vault_id}/files/{file_id}")
         r.raise_for_status()
         return r.json()
 
@@ -621,6 +736,16 @@ class ForwardClient:
 
     def get_cluster_logs(self, cluster_id: str) -> dict[str, Any]:
         r = self._grid_client.get(f"/v1/clusters/{cluster_id}/logs")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_vcluster(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/vcluster")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_provisioning_status(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/provisioning-status")
         r.raise_for_status()
         return r.json()
 
