@@ -18,7 +18,33 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from fwdi.client import ForwardClient
+from fwdi.cluster_ops import (
+    DEFAULT_GOOGLE_OIDC_ISSUER,
+    VALID_ADAPTATION_PROFILES,
+    AdaptationProfile,
+    adapt_rendered_helm_manifests,
+    apply_kubeconfig_overrides,
+    build_exec_kubeconfig,
+    cluster_credential_path,
+    cluster_kubeconfig_path,
+    cluster_metadata_path,
+    explain_policy_error,
+    get_cluster_tunnel_status,
+    import_cluster_token,
+    load_cluster_metadata,
+    merge_fwdi_context_into_kubeconfig,
+    remove_fwdi_context_from_kubeconfig,
+    resolve_exec_credential,
+    run_live_cluster_doctor_checks,
+    run_managed_helm_install,
+    run_oidc_pkce_login,
+    save_cluster_metadata,
+    start_cluster_tunnel,
+    stop_cluster_tunnel,
+)
 from fwdi.contracts import (
     CLIExitCode,
     OutputFormat,
@@ -728,27 +754,159 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_kc.add_argument("--out", default=None, help="Optional file path to write kubeconfig (0600)")
     p_clu_conn = clu_sub.add_parser(
         "connect",
-        help="Configure local kubectl access via included FWDI Connect SSO/OIDC (no Tailscale required)",
+        help="Configure local kubectl/Helm access via FWDI Connect WorkOS SSO or Google Workspace OIDC",
     )
     p_clu_conn.add_argument("cluster_id")
-    p_clu_conn.add_argument("--auth-mode", choices=["workos_oidc", "bearer"], default="workos_oidc")
+    p_clu_conn.add_argument(
+        "--auth-mode",
+        choices=["workos_oidc", "bearer", "google_oidc"],
+        default="workos_oidc",
+    )
     p_clu_conn.add_argument(
         "--out",
         default=None,
         help="Kubeconfig output path (default: ~/.forward/kubeconfigs/<cluster_id>.yaml)",
     )
+    p_clu_conn.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
+    p_clu_conn.add_argument("--api-server", default=None, help="Direct Kubernetes API URL (required for google_oidc)")
+    p_clu_conn.add_argument("--ca-file", default=None, help="Path to cluster CA PEM file")
+    p_clu_conn.add_argument("--ca-data", default=None, help="Base64-encoded cluster CA PEM data")
+    p_clu_conn.add_argument("--tls-server-name", default=None, help="Optional TLS SNI override (e.g. for local tunnel)")
+    p_clu_conn.add_argument("--oidc-issuer", default=DEFAULT_GOOGLE_OIDC_ISSUER, help="OIDC issuer URL")
+    p_clu_conn.add_argument(
+        "--oidc-client-id", default=None, help="OIDC client ID (e.g. Google Workspace OAuth client)"
+    )
+    p_clu_conn.add_argument(
+        "--oidc-client-secret-env",
+        default=None,
+        help="Environment variable holding optional OIDC client secret (never written to kubeconfig)",
+    )
+    p_clu_conn.add_argument(
+        "--impersonate-user",
+        default=None,
+        help="Embed Kubernetes impersonation (`as: <user>`, e.g. `infra-admin`) so stock kubectl/helm need no flags",
+    )
+    p_clu_conn.add_argument(
+        "--impersonate-group",
+        dest="impersonate_groups",
+        action="append",
+        default=[],
+        help="Optional Kubernetes impersonation group (`as-groups:`, repeatable)",
+    )
+    p_clu_conn.add_argument("--namespace", default=None, help="Default Kubernetes namespace for the generated context")
+    p_clu_conn.add_argument("--bastion", default=None, help="Optional SSH bastion host for private API tunneling")
+    p_clu_conn.add_argument("--bastion-user", default=None, help="Optional SSH bastion username")
+    p_clu_conn.add_argument(
+        "--api-vip", default=None, help="Private cluster API VIP behind bastion (e.g. 10.128.0.115)"
+    )
+    p_clu_conn.add_argument("--local-port", type=int, default=16443, help="Local port for SSH bastion tunnel")
+    p_clu_conn.add_argument(
+        "--merge-kubeconfig",
+        default=None,
+        nargs="?",
+        const="~/.kube/config",
+        help="Atomically merge the fwdi-<cluster> context into a kubeconfig (default: ~/.kube/config)",
+    )
+    p_clu_conn.add_argument(
+        "--use-context",
+        action="store_true",
+        default=False,
+        help="Switch current-context when using --merge-kubeconfig (never switches silently by default)",
+    )
+
+    p_clu_exec = clu_sub.add_parser(
+        "exec-credential",
+        help="Kubernetes client-go ExecCredential plugin (auto-refreshes OIDC tokens & warns on <48h expiry)",
+    )
+    p_clu_exec.add_argument("cluster_id")
+    p_clu_exec.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
+
+    p_clu_oidc = clu_sub.add_parser(
+        "auth-oidc",
+        help="Sign in via OIDC PKCE loopback or import an existing token into the 0600 credential cache",
+    )
+    p_clu_oidc.add_argument("cluster_id")
+    p_clu_oidc.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
+    p_clu_oidc.add_argument("--issuer", default=None, help="OIDC issuer URL (defaults to saved cluster metadata)")
+    p_clu_oidc.add_argument("--client-id", default=None, help="OIDC client ID (defaults to saved cluster metadata)")
+    p_clu_oidc.add_argument("--client-secret-env", default=None, help="Env var holding optional OIDC client secret")
+    p_clu_oidc.add_argument(
+        "--no-browser", action="store_true", default=False, help="Print login URL without opening browser"
+    )
+    p_clu_oidc.add_argument("--timeout", type=float, default=180.0, help="OIDC callback wait timeout in seconds")
+    p_clu_oidc.add_argument("--import-token-file", default=None, help="Import an existing JWT token from file")
+    p_clu_oidc.add_argument(
+        "--import-kubeconfig", default=None, help="Import an existing user token from kubeconfig YAML"
+    )
+
+    p_clu_tun = clu_sub.add_parser("tunnel", help="Manage local SSH bastion tunnel to a private cluster Kubernetes API")
+    clu_tun_sub = p_clu_tun.add_subparsers(dest="tunnel_action", required=True)
+    p_clu_tun_start = clu_tun_sub.add_parser("start", help="Start local SSH port-forward to private API VIP")
+    p_clu_tun_start.add_argument("cluster_id")
+    p_clu_tun_start.add_argument("--bastion", default=None)
+    p_clu_tun_start.add_argument("--bastion-user", default=None)
+    p_clu_tun_start.add_argument("--target-host", default=None)
+    p_clu_tun_start.add_argument("--target-port", type=int, default=443)
+    p_clu_tun_start.add_argument("--local-port", type=int, default=16443)
+    p_clu_tun_start.add_argument("--identity-file", default=None)
+    p_clu_tun_start.add_argument("--state-dir", default=None)
+    p_clu_tun_st = clu_tun_sub.add_parser("status", help="Check local SSH bastion tunnel status")
+    p_clu_tun_st.add_argument("cluster_id")
+    p_clu_tun_st.add_argument("--state-dir", default=None)
+    p_clu_tun_stop = clu_tun_sub.add_parser("stop", help="Stop local SSH bastion tunnel")
+    p_clu_tun_stop.add_argument("cluster_id")
+    p_clu_tun_stop.add_argument("--state-dir", default=None)
+
     p_clu_disc = clu_sub.add_parser(
         "disconnect",
         help="Remove ONLY FWDI-managed local kubeconfig entry for a cluster (preserves unrelated contexts)",
     )
     p_clu_disc.add_argument("cluster_id")
     p_clu_disc.add_argument("--kubeconfig-dir", default=None, help="Override FWDI managed kubeconfigs directory")
+    p_clu_disc.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
+    p_clu_disc.add_argument(
+        "--merged-kubeconfig",
+        default=None,
+        help="Also prune only the fwdi-<cluster> context from a merged kubeconfig (e.g. ~/.kube/config)",
+    )
+    p_clu_disc.add_argument(
+        "--purge-credentials",
+        action="store_true",
+        default=False,
+        help="Also remove cached local OIDC/token credentials and cluster metadata",
+    )
+
     p_clu_doc = clu_sub.add_parser(
         "doctor",
-        help="Diagnose cluster readiness, endpoint/OIDC auth state, and local kubeconfig context (secrets redacted)",
+        help="Diagnose cluster readiness, OIDC auth state, and live local kubeconfig health (secrets redacted)",
     )
     p_clu_doc.add_argument("cluster_id")
     p_clu_doc.add_argument("--kubeconfig-dir", default=None)
+    p_clu_doc.add_argument("--kubeconfig", default=None, help="Explicit kubeconfig path to probe in --live mode")
+    p_clu_doc.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
+    p_clu_doc.add_argument(
+        "--live",
+        action="store_true",
+        default=False,
+        help="Run live client-side DNS, TCP, TLS, JWT expiry, API discovery, RBAC can-i, and identity checks",
+    )
+    p_clu_doc.add_argument(
+        "--local-only",
+        action="store_true",
+        default=False,
+        help="Skip Grid API calls and run live local/kubeconfig diagnostics only (ideal for private/bespoke clusters)",
+    )
+
+    p_clu_exp = clu_sub.add_parser(
+        "explain",
+        help="Translate a Kubernetes/Helm `forward-private-node-*` policy denial into plain-English remediation",
+    )
+    p_clu_exp.add_argument(
+        "error_text",
+        nargs="?",
+        default="-",
+        help="Error string from kubectl/helm, or '-' (default) to read from stdin",
+    )
     p_clu_ssh = clu_sub.add_parser("ssh", help="Inspect Private Node SSH connection metadata for a cluster")
     p_clu_ssh.add_argument("cluster_id")
     p_clu_quote = clu_sub.add_parser("quote", help="Request a Dedicated AI Cluster pricing quote")
@@ -767,7 +925,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_val_ls.add_argument("cluster_id")
     p_clu_logs = clu_sub.add_parser("logs", help="Inspect cluster control-plane provisioning logs")
     p_clu_logs.add_argument("cluster_id")
-    p_clu_helm = clu_sub.add_parser("helm", help="Offline Helm chart compatibility preflight for Plane 2B clusters")
+    p_clu_helm = clu_sub.add_parser(
+        "helm",
+        help="Helm chart compatibility preflight, audited Plane 2B post-renderer, and safe live install/upgrade",
+    )
     clu_helm_sub = p_clu_helm.add_subparsers(dest="helm_action", required=True)
     for helm_verb in ("preflight", "check"):
         p_clu_helm_pre = clu_helm_sub.add_parser(
@@ -792,6 +953,51 @@ def build_parser() -> argparse.ArgumentParser:
             default=False,
             help="Return non-zero exit status if verdict is not 'compatible'",
         )
+
+    p_clu_helm_pr = clu_helm_sub.add_parser(
+        "post-renderer",
+        help="Deterministic, audited Plane 2B Helm --post-renderer (reads rendered YAML from stdin, outputs YAML)",
+    )
+    p_clu_helm_pr.add_argument("--profile", choices=list(VALID_ADAPTATION_PROFILES), required=True)
+    p_clu_helm_pr.add_argument("--input", dest="input_path", default="-", help="Input YAML file or '-' for stdin")
+    p_clu_helm_pr.add_argument(
+        "--dry-run-diff",
+        action="store_true",
+        default=False,
+        help="Emit structured JSON summary of stripped/narrowed rules instead of raw adapted YAML",
+    )
+    p_clu_helm_pr.add_argument("--audit-file", default=None, help="Optional path to write JSON audit receipt")
+
+    for live_verb in ("install", "upgrade"):
+        p_clu_helm_live = clu_helm_sub.add_parser(
+            live_verb,
+            help="Preflight, optionally adapt with explicit --adapt consent, server-dry-run, and run stock Helm",
+        )
+        p_clu_helm_live.add_argument("release", help="Helm release name")
+        p_clu_helm_live.add_argument("chart", help="Chart reference (e.g. tailscale/tailscale-operator or oci://...)")
+        p_clu_helm_live.add_argument("-n", "--namespace", default=None)
+        p_clu_helm_live.add_argument("--create-namespace", action="store_true", default=False)
+        p_clu_helm_live.add_argument("--version", dest="chart_version", default=None)
+        p_clu_helm_live.add_argument("-f", "--values", dest="values_files", action="append", default=[])
+        p_clu_helm_live.add_argument("--set", dest="set_values", action="append", default=[])
+        p_clu_helm_live.add_argument("--kubeconfig", default=None)
+        p_clu_helm_live.add_argument("--kube-context", default=None)
+        p_clu_helm_live.add_argument("--kube-as-user", default=None)
+        p_clu_helm_live.add_argument(
+            "--node-access-level",
+            choices=["managed_no_ssh", "unprivileged_ssh", "node_admin_root"],
+            default="managed_no_ssh",
+        )
+        p_clu_helm_live.add_argument(
+            "--adapt",
+            choices=["auto", *VALID_ADAPTATION_PROFILES],
+            default=None,
+            help="Explicitly opt into a built-in audited Plane 2B post-renderer profile (never applied silently)",
+        )
+        p_clu_helm_live.add_argument("--dry-run", action="store_true", default=False)
+        p_clu_helm_live.add_argument("--skip-server-dry-run", action="store_true", default=False)
+        p_clu_helm_live.add_argument("--wait", action="store_true", default=False)
+        p_clu_helm_live.add_argument("--timeout", default=None)
     p_clu_addons = clu_sub.add_parser("addons", help="Inspect platform-managed Plane 2B add-ons & CRD prerequisites")
     clu_addons_sub = p_clu_addons.add_subparsers(dest="addons_action", required=True)
     clu_addons_sub.add_parser("list", help="List digest-pinned platform-managed add-ons and CRD prerequisites")
@@ -1323,27 +1529,241 @@ def _run_parsed_args(
             )
         return report.to_dict()
 
-    if args.command == "clusters" and args.action == "disconnect":
-        safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
-        kc_dir = (
-            Path(args.kubeconfig_dir).expanduser()
-            if getattr(args, "kubeconfig_dir", None)
-            else Path.home() / ".forward" / "kubeconfigs"
+    if args.command == "clusters" and args.action == "helm" and args.helm_action == "post-renderer":
+        if args.input_path == "-":
+            raw_text = sys.stdin.read()
+        else:
+            ipath = Path(args.input_path)
+            if not ipath.is_file():
+                raise FileNotFoundError(f"Rendered manifest file not found: {ipath}")
+            raw_text = ipath.read_text(encoding="utf-8")
+        prof: AdaptationProfile = args.profile
+        adapted = adapt_rendered_helm_manifests(raw_text, profile=prof)
+        summary = adapted.to_summary_dict()
+        if args.audit_file:
+            audit_path = Path(args.audit_file).expanduser()
+            audit_path.parent.mkdir(parents=True, exist_ok=True)
+            audit_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        print(
+            f"[fwdi post-renderer] profile={prof} changes={len(adapted.changes)}",
+            file=sys.stderr,
         )
-        target_kc = kc_dir / f"{safe_cid}.yaml"
+        if args.dry_run_diff:
+            return summary
+        return {**summary, "renderedYaml": adapted.rendered_yaml, "_raw_stdout": adapted.rendered_yaml}
+
+    if args.command == "clusters" and args.action == "helm" and args.helm_action in {"install", "upgrade"}:
+        lvl: NodeAccessLevel = args.node_access_level
+        return run_managed_helm_install(
+            release=args.release,
+            chart=args.chart,
+            namespace=args.namespace,
+            create_namespace=bool(args.create_namespace),
+            version=args.chart_version,
+            values_files=list(args.values_files or []),
+            set_values=list(args.set_values or []),
+            kubeconfig=args.kubeconfig,
+            kube_context=args.kube_context,
+            kube_as_user=args.kube_as_user,
+            node_access_level=lvl,
+            adapt=args.adapt,
+            dry_run=bool(args.dry_run),
+            skip_server_dry_run=bool(args.skip_server_dry_run),
+            wait=bool(args.wait),
+            timeout=args.timeout,
+        )
+
+    if args.command == "clusters" and args.action == "explain":
+        raw_err = sys.stdin.read() if args.error_text == "-" else str(args.error_text)
+        return explain_policy_error(raw_err)
+
+    if args.command == "clusters" and args.action == "exec-credential":
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        return resolve_exec_credential(args.cluster_id, base_dir=state_dir)
+
+    if args.command == "clusters" and args.action == "auth-oidc":
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        if args.import_token_file or args.import_kubeconfig:
+            return import_cluster_token(
+                args.cluster_id,
+                token_file=Path(args.import_token_file) if args.import_token_file else None,
+                kubeconfig_file=Path(args.import_kubeconfig) if args.import_kubeconfig else None,
+                base_dir=state_dir,
+            )
+        cluster_meta = load_cluster_metadata(args.cluster_id, base_dir=state_dir)
+        issuer = str(args.issuer or cluster_meta.get("oidcIssuer") or DEFAULT_GOOGLE_OIDC_ISSUER).strip()
+        client_id = str(args.client_id or cluster_meta.get("oidcClientId") or "").strip()
+        if not client_id:
+            raise ValueError(
+                f"OIDC --client-id is required for cluster {args.cluster_id!r} "
+                "(or save it first with `forward clusters connect --auth-mode google_oidc`)."
+            )
+        secret_env = str(args.client_secret_env or cluster_meta.get("oidcClientSecretEnv") or "").strip()
+        client_secret = os.getenv(secret_env) if secret_env else None
+        return run_oidc_pkce_login(
+            args.cluster_id,
+            issuer=issuer,
+            client_id=client_id,
+            client_secret=client_secret,
+            open_browser=not bool(args.no_browser),
+            timeout_seconds=float(args.timeout),
+            base_dir=state_dir,
+        )
+
+    if args.command == "clusters" and args.action == "tunnel":
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        if args.tunnel_action == "start":
+            return start_cluster_tunnel(
+                args.cluster_id,
+                bastion=args.bastion,
+                bastion_user=args.bastion_user,
+                target_host=args.target_host,
+                target_port=int(args.target_port),
+                local_port=int(args.local_port),
+                identity_file=args.identity_file,
+                base_dir=state_dir,
+            )
+        if args.tunnel_action == "status":
+            return get_cluster_tunnel_status(args.cluster_id, base_dir=state_dir)
+        if args.tunnel_action == "stop":
+            return stop_cluster_tunnel(args.cluster_id, base_dir=state_dir)
+
+    if args.command == "clusters" and args.action == "connect" and args.auth_mode == "google_oidc":
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        if not args.api_server:
+            raise ValueError("--api-server is required when using `--auth-mode google_oidc`.")
+        if not args.oidc_client_id:
+            raise ValueError("--oidc-client-id is required when using `--auth-mode google_oidc`.")
+        kc_doc = build_exec_kubeconfig(
+            cluster_id=args.cluster_id,
+            api_server=args.api_server,
+            ca_data=args.ca_data,
+            ca_file=args.ca_file,
+            tls_server_name=args.tls_server_name,
+            impersonate_user=args.impersonate_user,
+            impersonate_groups=list(args.impersonate_groups or []),
+            namespace=args.namespace,
+            base_dir=state_dir,
+        )
+        out_path = (
+            Path(args.out).expanduser() if args.out else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir)
+        )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(yaml.safe_dump(kc_doc, sort_keys=False), encoding="utf-8")
+        try:
+            out_path.chmod(0o600)
+        except OSError:
+            pass
+        save_cluster_metadata(
+            args.cluster_id,
+            {
+                "clusterId": args.cluster_id,
+                "authMode": "google_oidc",
+                "apiServer": args.api_server,
+                "tlsServerName": args.tls_server_name,
+                "oidcIssuer": args.oidc_issuer,
+                "oidcClientId": args.oidc_client_id,
+                "oidcClientSecretEnv": args.oidc_client_secret_env,
+                "impersonateUser": args.impersonate_user,
+                "impersonateGroups": list(args.impersonate_groups or []),
+                "namespace": args.namespace,
+                "bastion": args.bastion,
+                "bastionUser": args.bastion_user,
+                "apiVip": args.api_vip,
+                "localPort": int(args.local_port),
+                "kubeconfigPath": str(out_path),
+            },
+            base_dir=state_dir,
+        )
+        res_google: dict[str, Any] = {
+            "status": "connected",
+            "clusterId": args.cluster_id,
+            "authMode": "google_oidc",
+            "kubeconfigPath": str(out_path),
+            "contextName": kc_doc["current-context"],
+            "impersonateUser": args.impersonate_user,
+            "exportCommand": f"export KUBECONFIG={shlex.quote(str(out_path))}",
+            "nextCommand": f"forward clusters auth-oidc {shlex.quote(args.cluster_id)}",
+            "tailscaleRequired": False,
+        }
+        if args.merge_kubeconfig:
+            res_google["merge"] = merge_fwdi_context_into_kubeconfig(
+                Path(args.merge_kubeconfig),
+                kc_doc,
+                set_current_context=bool(args.use_context),
+            )
+        return res_google
+
+    if args.command == "clusters" and args.action == "doctor" and getattr(args, "local_only", False):
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        kc_dir = Path(args.kubeconfig_dir).expanduser() if getattr(args, "kubeconfig_dir", None) else None
+        kc_file = (
+            Path(args.kubeconfig).expanduser()
+            if getattr(args, "kubeconfig", None)
+            else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir, kubeconfig_dir=kc_dir)
+        )
+        ref_id = "diag-" + hashlib.sha256(f"{args.cluster_id}:local".encode()).hexdigest()[:12]
+        local_checks: list[dict[str, Any]] = [
+            {
+                "check": "local_kubeconfig_context",
+                "status": "pass" if kc_file.is_file() else "fail",
+                "detail": str(kc_file) if kc_file.is_file() else "Not configured locally",
+                "remediation": (
+                    ""
+                    if kc_file.is_file()
+                    else f"Run `forward clusters connect {args.cluster_id}` to configure kubeconfig."
+                ),
+            }
+        ]
+        local_checks.extend(
+            run_live_cluster_doctor_checks(
+                args.cluster_id,
+                kubeconfig_path=kc_file,
+                base_dir=state_dir,
+            )
+        )
+        return _redact_sensitive_payload(
+            {
+                "clusterId": args.cluster_id,
+                "referenceId": ref_id,
+                "healthy": all(c["status"] != "fail" for c in local_checks),
+                "redacted": True,
+                "tailscaleRequired": False,
+                "checks": local_checks,
+            }
+        )
+
+    if args.command == "clusters" and args.action == "disconnect":
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        kc_dir = Path(args.kubeconfig_dir).expanduser() if getattr(args, "kubeconfig_dir", None) else None
+        target_kc = cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir, kubeconfig_dir=kc_dir)
         removed = False
         if target_kc.is_file():
             target_kc.unlink()
             removed = True
+        merged_removed = False
+        if getattr(args, "merged_kubeconfig", None):
+            merged_removed = remove_fwdi_context_from_kubeconfig(Path(args.merged_kubeconfig), args.cluster_id)
+        creds_purged = False
+        if getattr(args, "purge_credentials", False):
+            for p in (
+                cluster_credential_path(args.cluster_id, base_dir=state_dir),
+                cluster_metadata_path(args.cluster_id, base_dir=state_dir),
+            ):
+                if p.is_file():
+                    p.unlink()
+                    creds_purged = True
         return {
             "status": "disconnected",
             "clusterId": args.cluster_id,
             "kubeconfigPath": str(target_kc),
             "localKubeconfigRemoved": removed,
+            "mergedContextRemoved": merged_removed,
+            "credentialsPurged": creds_purged,
             "scope": "local_only",
             "unrelatedContextsPreserved": True,
             "serverRevocationNote": (
-                "Local FWDI-managed kubeconfig removed; server-side OIDC access is revoked via WorkOS org "
+                "Local FWDI-managed kubeconfig removed; server-side OIDC access is revoked via WorkOS/Workspace org "
                 "membership removal or Console session revocation."
             ),
         }
@@ -1582,10 +2002,19 @@ def _run_parsed_args(
                 kc_res = client.get_cluster_kubeconfig(args.cluster_id, auth_mode=args.auth_mode)
                 kc_yaml = kc_res.get("kubeconfig") or kc_res.get("kubeconfigYaml") or kc_res.get("yaml")
                 out_path_str = args.out
+                state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
                 if args.action == "connect" and not out_path_str:
-                    safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
-                    out_path_str = str(Path.home() / ".forward" / "kubeconfigs" / f"{safe_cid}.yaml")
+                    out_path_str = str(cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir))
                 if out_path_str and isinstance(kc_yaml, str) and kc_yaml.strip():
+                    if args.action == "connect":
+                        kc_yaml = apply_kubeconfig_overrides(
+                            kc_yaml,
+                            impersonate_user=getattr(args, "impersonate_user", None),
+                            impersonate_groups=list(getattr(args, "impersonate_groups", None) or []),
+                            namespace=getattr(args, "namespace", None),
+                            server_override=getattr(args, "api_server", None),
+                            tls_server_name=getattr(args, "tls_server_name", None),
+                        )
                     out_path = Path(out_path_str).expanduser()
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     out_path.write_text(kc_yaml, encoding="utf-8")
@@ -1593,7 +2022,7 @@ def _run_parsed_args(
                         out_path.chmod(0o600)
                     except OSError:
                         pass
-                    return {
+                    conn_out: dict[str, Any] = {
                         "status": "connected",
                         "clusterId": args.cluster_id,
                         "authMode": args.auth_mode,
@@ -1601,6 +2030,17 @@ def _run_parsed_args(
                         "exportCommand": f"export KUBECONFIG={shlex.quote(str(out_path))}",
                         "tailscaleRequired": False,
                     }
+                    if args.action == "connect" and getattr(args, "impersonate_user", None):
+                        conn_out["impersonateUser"] = args.impersonate_user
+                    if args.action == "connect" and getattr(args, "merge_kubeconfig", None):
+                        loaded_kc = yaml.safe_load(kc_yaml)
+                        if isinstance(loaded_kc, dict):
+                            conn_out["merge"] = merge_fwdi_context_into_kubeconfig(
+                                Path(args.merge_kubeconfig),
+                                loaded_kc,
+                                set_current_context=bool(getattr(args, "use_context", False)),
+                            )
+                    return conn_out
                 return kc_res
             if args.action == "ssh":
                 return client.get_cluster_ssh(args.cluster_id)
@@ -1683,13 +2123,13 @@ def _run_parsed_args(
                             "remediation": "Run `forward clusters connect <id>` once vCluster control plane is ready.",
                         }
                     )
-                safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
-                kc_dir = (
-                    Path(args.kubeconfig_dir).expanduser()
-                    if getattr(args, "kubeconfig_dir", None)
-                    else Path.home() / ".forward" / "kubeconfigs"
+                state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+                kc_dir = Path(args.kubeconfig_dir).expanduser() if getattr(args, "kubeconfig_dir", None) else None
+                kc_file = (
+                    Path(args.kubeconfig).expanduser()
+                    if getattr(args, "kubeconfig", None)
+                    else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir, kubeconfig_dir=kc_dir)
                 )
-                kc_file = kc_dir / f"{safe_cid}.yaml"
                 doc_checks.append(
                     {
                         "check": "local_kubeconfig_context",
@@ -1702,6 +2142,14 @@ def _run_parsed_args(
                         ),
                     }
                 )
+                if getattr(args, "live", False) or getattr(args, "kubeconfig", None):
+                    doc_checks.extend(
+                        run_live_cluster_doctor_checks(
+                            args.cluster_id,
+                            kubeconfig_path=kc_file,
+                            base_dir=state_dir,
+                        )
+                    )
                 return _redact_sensitive_payload(
                     {
                         "clusterId": args.cluster_id,
@@ -2403,10 +2851,19 @@ def main(
         return int(err.exit_code)
 
     if not getattr(args, "quiet", False):
-        fmt: OutputFormat = getattr(args, "output_format", "json")
-        raw_fields = getattr(args, "fields", None)
-        fields = [f.strip() for f in raw_fields.split(",") if f.strip()] if isinstance(raw_fields, str) else None
-        print(format_output(result, output_format=fmt, fields=fields))
+        if isinstance(result, dict) and isinstance(result.get("_raw_stdout"), str):
+            sys.stdout.write(result["_raw_stdout"])
+        else:
+            fmt: OutputFormat = getattr(args, "output_format", "json")
+            raw_fields = getattr(args, "fields", None)
+            fields = [f.strip() for f in raw_fields.split(",") if f.strip()] if isinstance(raw_fields, str) else None
+            print(format_output(result, output_format=fmt, fields=fields))
+    if isinstance(result, dict) and result.get("status") in {
+        "blocked_by_preflight",
+        "server_dry_run_failed",
+        "install_failed",
+    }:
+        return int(CLIExitCode.ERROR)
     return int(CLIExitCode.OK)
 
 
