@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+
 from fwdi import ForwardClient, __version__, run_cli
 from fwdi.cli import _resolve_client, build_parser
 
@@ -87,7 +88,7 @@ def test_fwdi_version_and_env_var_compatibility(monkeypatch: pytest.MonkeyPatch,
         assert client._client.headers["X-Forward-Org-Id"] == "org_env_42"
     finally:
         client.close()
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.5.0a1"
 
 
 def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:

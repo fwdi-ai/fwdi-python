@@ -1,0 +1,128 @@
+name: Publish PyPI Packages (OIDC)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to build and publish"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - fwdi
+          - fwdi-cli
+      target:
+        description: "PyPI target registry"
+        required: true
+        default: "testpypi"
+        type: choice
+        options:
+          - testpypi
+          - pypi
+      dry_run:
+        description: "Build & verify wheels only (skip upload)"
+        required: false
+        default: true
+        type: boolean
+      attestations:
+        description: "Emit PEP 740 Sigstore attestations (enable once repository is public)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-pypi-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    name: Build & Verify (${{ matrix.pkg }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.package != 'all') && format('["{0}"]', inputs.package) || '["fwdi", "fwdi-cli"]') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Build sdist and wheel
+        run: |
+          mkdir -p dist/${{ matrix.pkg }}
+          uv build --package ${{ matrix.pkg }} --out-dir dist/${{ matrix.pkg }}
+
+      - name: Verify distribution metadata (twine check --strict)
+        run: uvx twine check --strict dist/${{ matrix.pkg }}/*
+
+      - name: Smoke-test built wheel in isolated environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          WHL=$(ls dist/${{ matrix.pkg }}/*.whl)
+          case "${{ matrix.pkg }}" in
+            fwdi)
+              uv run --no-project --with "$WHL" python -c "import fwdi; assert fwdi.__version__; print('fwdi ok', fwdi.__version__)"
+              uv run --no-project --with "$WHL" fwdi --version
+              uv run --no-project --with "$WHL" forward --version
+              ;;
+            fwdi-cli)
+              uv build --package fwdi --out-dir dist/fwdi-dep
+              uv run --no-project --with dist/fwdi-dep/*.whl --with "$WHL" python -c "import fwdi_cli; print('fwdi-cli ok', fwdi_cli.__version__)"
+              uv run --no-project --with dist/fwdi-dep/*.whl --with "$WHL" fwdi --version
+              uv run --no-project --with dist/fwdi-dep/*.whl --with "$WHL" forward --version
+              ;;
+          esac
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-${{ matrix.pkg }}
+          path: dist/${{ matrix.pkg }}/*
+
+  publish-pypi:
+    name: Publish ${{ matrix.pkg }} via PyPI Trusted Publishing (OIDC)
+    needs: build-and-verify
+    if: github.event_name == 'push' || inputs.dry_run == false
+    runs-on: ubuntu-latest
+    strategy:
+      # Publish sequentially so `fwdi` is live on PyPI before `fwdi-cli` (which depends on `fwdi`).
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        pkg: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.package != 'all') && format('["{0}"]', inputs.package) || '["fwdi", "fwdi-cli"]') }}
+    environment:
+      name: ${{ (github.event_name == 'push' || inputs.target == 'pypi') && format('pypi-{0}', matrix.pkg) || format('testpypi-{0}', matrix.pkg) }}
+      url: ${{ (github.event_name == 'push' || inputs.target == 'pypi') && format('https://pypi.org/p/{0}/', matrix.pkg) || format('https://test.pypi.org/p/{0}/', matrix.pkg) }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-${{ matrix.pkg }}
+          path: dist/${{ matrix.pkg }}
+
+      - name: Publish ${{ matrix.pkg }} to PyPI / TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: ${{ (github.event_name == 'push' || inputs.target == 'pypi') && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
+          packages-dir: dist/${{ matrix.pkg }}/
+          skip-existing: true
+          # Private incubation: keep attestations disabled until the repo flips public.
+          attestations: ${{ github.event_name == 'workflow_dispatch' && inputs.attestations || false }}

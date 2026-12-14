@@ -1,11 +1,16 @@
 # fwdi-cli
 
-PyPI reservation meta-package for the official **Forward Intelligence** CLI.
+Official CLI meta-package for **Forward Intelligence** (`https://fwdi.ai`).
 
-Installing `fwdi-cli` automatically installs [`fwdi`](https://pypi.org/project/fwdi/), which provides both the `fwdi` and `forward` commands. Prefer installing `fwdi` directly:
+Installing `fwdi-cli` automatically installs [`fwdi`](https://pypi.org/project/fwdi/) and exposes both the `fwdi` and `forward` commands:
 
 ```bash
+uv tool install fwdi-cli
+# Or install the canonical package directly:
 uv tool install fwdi
+
+fwdi --version
+forward --version
 ```
 
 ## License

@@ -13,6 +13,8 @@ import stat
 import sys
 import tomllib
 from collections.abc import Callable, Sequence
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +36,10 @@ from fwdi.helm_preflight import (
 )
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, compute_coverage_scorecard
 
-__version__ = "0.4.0"
+try:
+    __version__ = _pkg_version("fwdi")
+except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
+    __version__ = "0.5.0a1"
 
 DEFAULT_BASE_URL = "https://api.fwdi.ai"
 DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai"

@@ -1,7 +1,7 @@
 [project]
 name = "fwdi-cli"
-version = "0.2.0"
-description = "Meta-package for the Forward Intelligence CLI (installs `fwdi`)"
+version = "0.5.0a1"
+description = "Official CLI meta-package for Forward Intelligence (installs `fwdi` and exposes `fwdi` / `forward`)"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 authors = [
     { name = "Forward Intelligence, LLC", email = "engineering@forwardintelligence.ai" },
 ]
-keywords = ["ai", "cli", "fwdi", "forward-intelligence"]
+keywords = ["ai", "cli", "fwdi", "forward-intelligence", "kubernetes", "helm"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -20,13 +20,18 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "fwdi>=0.2.0",
+    "fwdi>=0.5.0a1",
 ]
 
 [project.urls]
 Homepage = "https://fwdi.ai"
 Documentation = "https://fwdi.ai/docs/forward-cli"
-Repository = "https://github.com/forlex-ai/fwdi"
+Repository = "https://github.com/fwdi-ai/fwdi-cli"
+Issues = "https://github.com/fwdi-ai/fwdi-cli/issues"
+
+[project.scripts]
+fwdi = "fwdi.cli:main"
+forward = "fwdi.cli:main"
 
 [build-system]
 requires = ["hatchling>=1.25"]

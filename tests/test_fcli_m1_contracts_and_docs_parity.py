@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
+
 from fwdi import (
     CUSTOMER_WORKFLOW_INVENTORY,
     CLIExitCode,
@@ -23,7 +24,17 @@ from fwdi import (
 from fwdi.cli import build_parser
 from fwdi.contracts import classify_exception, parse_size_gib, redact_text
 
-_FWDI_SITE_DOCS = Path(__file__).resolve().parents[5] / "fwdi.site" / "content" / "docs"
+
+def _find_fwdi_site_docs() -> Path | None:
+    """Locate sibling `fwdi.site/content/docs` when mounted in a parent workspace."""
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "fwdi.site" / "content" / "docs"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+_FWDI_SITE_DOCS = _find_fwdi_site_docs()
 _DOC_FILES = (
     "forward-cli.md",
     "sandboxes.md",
@@ -67,7 +78,7 @@ def _extract_cli_commands_from_markdown(text: str) -> list[str]:
 
 def test_fcli01_published_fwdi_site_docs_commands_100pct_parseable() -> None:
     """FCLI-01: Every bash `forward`/`fwdi` example across published fwdi.site docs parses with zero failures."""
-    if not _FWDI_SITE_DOCS.is_dir():
+    if _FWDI_SITE_DOCS is None or not _FWDI_SITE_DOCS.is_dir():
         pytest.skip("sibling libs/fwdi.site checkout not present")
     parser = build_parser()
     total_checked = 0

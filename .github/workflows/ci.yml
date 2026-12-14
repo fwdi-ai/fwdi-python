@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  pull_request:
+    branches: ["test", "main"]
+  push:
+    branches: ["test", "main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Quality & Tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync workspace
+        run: uv sync --python ${{ matrix.python-version }} --frozen --all-packages
+
+      - name: Ruff format check
+        if: matrix.python-version == '3.13'
+        run: uv run --python ${{ matrix.python-version }} ruff format --check src meta tests
+
+      - name: Ruff lint
+        if: matrix.python-version == '3.13'
+        run: uv run --python ${{ matrix.python-version }} ruff check src meta tests
+
+      - name: Mypy typecheck
+        if: matrix.python-version == '3.13'
+        run: uv run --python ${{ matrix.python-version }} mypy src meta/fwdi-cli/src
+
+      - name: Pyright typecheck
+        if: matrix.python-version == '3.13'
+        run: uv run --python ${{ matrix.python-version }} pyright src meta/fwdi-cli/src tests
+
+      - name: Pytest suite
+        run: uv run --python ${{ matrix.python-version }} pytest -q
+
+  package-smoke:
+    name: Build & Isolated Wheel Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Build fwdi and fwdi-cli distributions
+        run: |
+          mkdir -p dist/fwdi dist/fwdi-cli
+          uv build --package fwdi --out-dir dist/fwdi
+          uv build --package fwdi-cli --out-dir dist/fwdi-cli
+
+      - name: Verify metadata (twine check --strict)
+        run: uvx twine check --strict dist/fwdi/* dist/fwdi-cli/*
+
+      - name: Smoke-test fwdi and fwdi-cli wheels
+        shell: bash
+        run: |
+          set -euo pipefail
+          FWDI_WHL=$(ls dist/fwdi/*.whl)
+          CLI_WHL=$(ls dist/fwdi-cli/*.whl)
+          uv run --no-project --with "$FWDI_WHL" python -c "import fwdi; assert fwdi.__version__; print('fwdi ok', fwdi.__version__)"
+          uv run --no-project --with "$FWDI_WHL" fwdi --version
+          uv run --no-project --with "$FWDI_WHL" forward --version
+          uv run --no-project --with "$FWDI_WHL" --with "$CLI_WHL" python -c "import fwdi_cli; print('fwdi-cli ok', fwdi_cli.__version__)"
+          # Verify fwdi-cli wheel itself declares both console_scripts for `uv tool install fwdi-cli`
+          uv run --no-project python -c "
+          import zipfile, glob
+          whl = glob.glob('dist/fwdi-cli/*.whl')[0]
+          with zipfile.ZipFile(whl) as zf:
+              ep = [n for n in zf.namelist() if n.endswith('entry_points.txt')]
+              assert ep, 'fwdi-cli wheel missing entry_points.txt'
+              text = zf.read(ep[0]).decode()
+              assert 'fwdi = fwdi.cli:main' in text, text
+              assert 'forward = fwdi.cli:main' in text, text
+              print('fwdi-cli entry_points ok')
+          "
+
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Run TruffleHog verified secret scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/trufflehog.tar.gz"
+          curl -fsSL https://github.com/trufflesecurity/trufflehog/releases/download/v3.99.2/trufflehog_3.99.2_linux_amd64.tar.gz -o "$ARCHIVE"
+          echo "3c7b0d1dc4278294269bfdd7594bca8bb28c78da0a4a06ad202ded37b48deca4  $ARCHIVE" | sha256sum -c -
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP" trufflehog
+          "$RUNNER_TEMP/trufflehog" git file://. --results=verified --fail
