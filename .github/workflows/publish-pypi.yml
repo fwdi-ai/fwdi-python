@@ -3,7 +3,7 @@ name: Publish PyPI Packages (OIDC)
 on:
   push:
     tags:
-      - "v*"
+      - "pypi-v*"
   workflow_dispatch:
     inputs:
       package:
