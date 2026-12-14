@@ -225,7 +225,21 @@ def test_fcli07_08_09_11_12_training_eval_gate_templates_apps_and_sandboxes() ->
 def test_fcli13_dac15_offline_helm_preflight_and_addons_catalog(tmp_path: Path) -> None:
     """FCLI-13 / DAC-15 / DAC-18: Offline helm preflight and addons list require zero credentials."""
     addons = run_cli(["clusters", "addons", "list"])
-    assert {"kuberay-crds", "jobset", "kueue", "external-secrets"} <= {a["addonId"] for a in addons["addons"]}
+    by_id = {a["addonId"]: a for a in addons["addons"]}
+    assert {"kuberay-crds", "jobset", "kueue", "external-secrets"} <= set(by_id)
+    assert by_id["kuberay-crds"]["version"] == "1.7.2"
+    assert by_id["jobset"]["version"] == "0.13.0"
+    assert by_id["kueue"]["version"] == "0.20.5"
+    assert by_id["external-secrets"]["version"] == "0.16.1"
+    for addon_id in ("kuberay-crds", "jobset", "kueue", "external-secrets"):
+        assert (
+            by_id[addon_id]["chartRef"] == f"oci://us-central1-docker.pkg.dev/fwdi-grid-test/managed-addons/{addon_id}"
+        )
+        assert by_id[addon_id]["chartSha256"].startswith("sha256:")
+        assert len(by_id[addon_id]["chartSha256"]) == 71
+        assert by_id[addon_id]["imageDigest"].startswith("sha256:")
+        assert len(by_id[addon_id]["imageDigest"]) == 71
+        assert by_id[addon_id]["verifiedEnvironments"] == ["test"]
 
     safe_file = tmp_path / "safe.yaml"
     safe_file.write_text(
