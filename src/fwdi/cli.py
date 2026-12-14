@@ -1,4 +1,4 @@
-"""Unified `fwdi` / `forward` CLI for Inference, Sandboxes, Environments, Evals, Traces, Training, Compute & Yield."""
+"""Unified `fwdi` / `forward` CLI for Inference, Agents, Model Factory, Compute, Clusters, and Elastic Yield."""
 
 from __future__ import annotations
 
@@ -8,38 +8,101 @@ import json
 import os
 import re
 import shlex
+import shutil
+import stat
 import sys
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from fwdi.client import ForwardClient
+from fwdi.contracts import (
+    CLIExitCode,
+    OutputFormat,
+    classify_exception,
+    format_output,
+    mask_secret,
+    parse_size_gib,
+    poll_until_terminal,
+    redact_mapping,
+)
+from fwdi.helm_preflight import (
+    MANAGED_ADDON_SUMMARY,
+    NodeAccessLevel,
+    analyze_rendered_helm_text,
+)
+from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, compute_coverage_scorecard
 
 __version__ = "0.4.0"
 
 DEFAULT_BASE_URL = "https://api.fwdi.ai"
 DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai"
+DEFAULT_PROFILE_NAME = "default"
 CONFIG_PATH = Path.home() / ".forward" / "config.json"
 
-_REWARD_FILTER_RE = re.compile(r"^\s*reward\s*<=?\s*([0-9]+(?:\.[0-9]+)?)\s*$", re.IGNORECASE)
+_REWARD_FILTER_RE = re.compile(r"reward\s*<=?\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_TERMINAL_STATUSES: frozenset[str] = frozenset(
+    {
+        "completed",
+        "complete",
+        "succeeded",
+        "passed",
+        "failed",
+        "cancelled",
+        "canceled",
+        "expired",
+        "error",
+        "terminated",
+    }
+)
+_AGENT_STOP_STATUSES: frozenset[str] = _TERMINAL_STATUSES | frozenset({"interrupted", "awaiting_approval"})
 
 
-def _load_config(config_path: Path | None = None) -> dict[str, str]:
+def _load_raw_config(config_path: Path | None = None) -> dict[str, Any]:
     path = config_path or CONFIG_PATH
     if not path.is_file():
         return {}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        return raw if isinstance(raw, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
 
 
-def _save_config(data: dict[str, str], config_path: Path | None = None) -> Path:
+def _load_profiles_state(config_path: Path | None = None) -> tuple[str, dict[str, dict[str, str]]]:
+    raw = _load_raw_config(config_path=config_path)
+    if isinstance(raw.get("profiles"), dict):
+        active = str(raw.get("active_profile") or DEFAULT_PROFILE_NAME)
+        profiles: dict[str, dict[str, str]] = {}
+        for pname, pval in raw["profiles"].items():
+            if isinstance(pval, dict):
+                profiles[str(pname)] = {str(k): str(v) for k, v in pval.items() if v is not None}
+        return active, profiles
+    flat = {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
+    if flat:
+        return DEFAULT_PROFILE_NAME, {DEFAULT_PROFILE_NAME: flat}
+    return DEFAULT_PROFILE_NAME, {}
+
+
+def _save_profiles_state(
+    active_profile: str,
+    profiles: dict[str, dict[str, str]],
+    *,
+    config_path: Path | None = None,
+) -> Path:
     path = config_path or CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    active_cfg = profiles.get(active_profile, {})
+    doc: dict[str, Any] = {
+        "active_profile": active_profile,
+        "profiles": profiles,
+    }
+    # Preserve flat top-level keys of the active profile for v1 config readers.
+    for key in ("api_key", "base_url", "grid_base_url", "grid_token", "org_id"):
+        if key in active_cfg:
+            doc[key] = active_cfg[key]
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     try:
         path.chmod(0o600)
     except OSError:
@@ -47,15 +110,33 @@ def _save_config(data: dict[str, str], config_path: Path | None = None) -> Path:
     return path
 
 
-def _resolve_client(
+def _load_config(config_path: Path | None = None, *, profile: str | None = None) -> dict[str, str]:
+    active, profiles = _load_profiles_state(config_path=config_path)
+    selected = profile or os.getenv("FORWARD_PROFILE") or active
+    return dict(profiles.get(selected, {}))
+
+
+def _save_config(
+    data: dict[str, str],
+    config_path: Path | None = None,
+    *,
+    profile: str | None = None,
+) -> Path:
+    active, profiles = _load_profiles_state(config_path=config_path)
+    target = profile or os.getenv("FORWARD_PROFILE") or active or DEFAULT_PROFILE_NAME
+    profiles[target] = dict(data)
+    return _save_profiles_state(target, profiles, config_path=config_path)
+
+
+def _resolve_credentials_info(
     args: argparse.Namespace,
     *,
-    client_override: ForwardClient | None = None,
     config_path: Path | None = None,
-) -> ForwardClient:
-    if client_override is not None:
-        return client_override
-    cfg = _load_config(config_path=config_path)
+) -> dict[str, Any]:
+    active, profiles = _load_profiles_state(config_path=config_path)
+    selected_profile = getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active
+    cfg = dict(profiles.get(selected_profile, {}))
+
     base_url = (
         getattr(args, "base_url", None)
         or os.getenv("FORWARD_BASE_URL")
@@ -69,21 +150,49 @@ def _resolve_client(
         or cfg.get("grid_base_url")
         or DEFAULT_GRID_BASE_URL
     )
-    api_key = (
-        getattr(args, "api_key", None)
-        or os.getenv("FORWARD_API_KEY")
-        or os.getenv("FORLEX_API_KEY")
-        or cfg.get("api_key")
-        or ""
-    )
+    api_key_source = "none"
+    api_key = ""
+    if getattr(args, "api_key", None):
+        api_key = str(args.api_key)
+        api_key_source = "flag:--api-key"
+    elif os.getenv("FORWARD_API_KEY"):
+        api_key = str(os.getenv("FORWARD_API_KEY"))
+        api_key_source = "env:FORWARD_API_KEY"
+    elif os.getenv("FORLEX_API_KEY"):
+        api_key = str(os.getenv("FORLEX_API_KEY"))
+        api_key_source = "env:FORLEX_API_KEY"
+    elif cfg.get("api_key"):
+        api_key = cfg["api_key"]
+        api_key_source = f"config:{selected_profile}"
+
     grid_token = getattr(args, "grid_token", None) or os.getenv("FORWARD_GRID_TOKEN") or cfg.get("grid_token") or None
     org_id = getattr(args, "org_id", None) or os.getenv("FORWARD_ORG_ID") or cfg.get("org_id") or None
+    return {
+        "profile": selected_profile,
+        "base_url": base_url,
+        "grid_base_url": grid_base_url,
+        "api_key": api_key,
+        "api_key_source": api_key_source,
+        "grid_token": grid_token,
+        "org_id": org_id,
+    }
+
+
+def _resolve_client(
+    args: argparse.Namespace,
+    *,
+    client_override: ForwardClient | None = None,
+    config_path: Path | None = None,
+) -> ForwardClient:
+    if client_override is not None:
+        return client_override
+    info = _resolve_credentials_info(args, config_path=config_path)
     return ForwardClient(
-        base_url=base_url,
-        grid_base_url=grid_base_url,
-        api_key=api_key,
-        grid_token=grid_token,
-        org_id=org_id,
+        base_url=info["base_url"],
+        grid_base_url=info["grid_base_url"],
+        api_key=info["api_key"],
+        grid_token=info["grid_token"],
+        org_id=info["org_id"],
     )
 
 
@@ -161,7 +270,6 @@ def _normalize_promoted_example(item: dict[str, Any], idx: int) -> dict[str, Any
         "familyId": str(item.get("familyId") or item.get("family_id") or item.get("slice_tag") or "pushed_bundle"),
         "partition": str(item.get("partition") or "test"),
     }
-    # Only accept explicit gold/reference fields; never promote observed/failed model completions as ground truth.
     raw_completion = item.get("expectedCompletion") or item.get("expected_completion") or item.get("reference")
     if raw_completion is not None and str(raw_completion).strip():
         example["expectedCompletion"] = str(raw_completion)
@@ -216,21 +324,235 @@ def _load_bundle_promoted_examples(bundle_path: Path, meta: dict[str, Any]) -> l
     return examples
 
 
+_REWARD_CLAUSE_RE = re.compile(r"^reward\s*(<=|<)\s*([0-9]+(?:\.[0-9]+)?)$", re.IGNORECASE)
+_STR_CLAUSE_RE = re.compile(r"^(partition|source)\s*=\s*([A-Za-z0-9._-]+)$", re.IGNORECASE)
+
+
+def _parse_trace_filter(raw_filter: str | None) -> tuple[str, list[tuple[str, str, Any]]]:
+    """Strictly parse and validate trace filter expressions (`reward<0.5`, `AND`/`OR` clauses)."""
+    if not raw_filter or not raw_filter.strip():
+        return ("and", [])
+    cleaned = raw_filter.strip()
+    has_or = bool(re.search(r"\bOR\b", cleaned, re.IGNORECASE))
+    has_and = bool(re.search(r"\bAND\b", cleaned, re.IGNORECASE))
+    if has_or and has_and:
+        raise ValueError(f"Unsupported mixed AND/OR trace filter {raw_filter!r}; use a single boolean combinator.")
+    combinator = "or" if has_or else "and"
+    parts = re.split(r"\b(?:OR|AND)\b", cleaned, flags=re.IGNORECASE)
+    predicates: list[tuple[str, str, Any]] = []
+    for raw_part in parts:
+        part = raw_part.strip()
+        if not part:
+            raise ValueError(f"Empty clause in trace filter {raw_filter!r}")
+        m_rew = _REWARD_CLAUSE_RE.fullmatch(part)
+        if m_rew:
+            predicates.append(("reward", m_rew.group(1), float(m_rew.group(2))))
+            continue
+        m_str = _STR_CLAUSE_RE.fullmatch(part)
+        if m_str:
+            predicates.append((m_str.group(1).lower(), "=", m_str.group(2)))
+            continue
+        raise ValueError(
+            f"Unsupported trace filter clause {part!r}; supported predicates: "
+            "'reward<N', 'reward<=N', 'partition=<name>', 'source=<name>'."
+        )
+    return (combinator, predicates)
+
+
+def _trace_matches_filter(
+    item: dict[str, Any],
+    combinator: str,
+    predicates: Sequence[tuple[str, str, Any]],
+) -> bool:
+    if not predicates:
+        return True
+    results: list[bool] = []
+    for field, op, expected in predicates:
+        if field == "reward":
+            val = item.get("reward")
+            if val is None:
+                results.append(False)
+            else:
+                num = float(val)
+                results.append(num <= float(expected) if op == "<=" else num < float(expected))
+        elif field == "partition":
+            results.append(str(item.get("partition") or "") == str(expected))
+        elif field == "source":
+            results.append(str(item.get("source") or "") == str(expected))
+    return any(results) if combinator == "or" else all(results)
+
+
 def _parse_reward_filter(raw_filter: str | None) -> float | None:
-    if not raw_filter:
-        return None
-    m = _REWARD_FILTER_RE.match(raw_filter)
-    if not m:
-        raise ValueError(f"Unsupported trace filter {raw_filter!r}; expected e.g. 'reward<0.5'")
-    return float(m.group(1))
+    combinator, predicates = _parse_trace_filter(raw_filter)
+    # Only push down maxReward to the server when it is a safe upper bound (i.e. AND combinator).
+    if combinator == "and":
+        reward_bounds = [float(val) for field, _op, val in predicates if field == "reward"]
+        if reward_bounds:
+            return min(reward_bounds)
+    return None
+
+
+def _parse_network_rule(raw_rule: str) -> dict[str, Any]:
+    """Parse concise network ACL syntax like `tag:agent->tag:db@5432` into structured rule JSON."""
+    cleaned = raw_rule.strip()
+    m = re.fullmatch(r"^tag:([A-Za-z0-9._-]+)->tag:([A-Za-z0-9._-]+)(?::|@)([0-9]+)$", cleaned)
+    if m:
+        return {
+            "sourceTag": m.group(1),
+            "targetTag": m.group(2),
+            "port": int(m.group(3)),
+            "protocol": "tcp",
+        }
+    return {"expression": cleaned}
+
+
+def _slug_name_from_token(prefix: str, token: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9-]+", "-", token.strip().lower()).strip("-")
+    cleaned = cleaned[:40] or "instance"
+    return f"{prefix}-{cleaned}"
+
+
+def _read_default_ssh_public_key() -> str | None:
+    for candidate in (Path.home() / ".ssh" / "id_ed25519.pub", Path.home() / ".ssh" / "id_rsa.pub"):
+        if candidate.is_file():
+            try:
+                content = candidate.read_text(encoding="utf-8").strip()
+                if content:
+                    return content
+            except OSError:
+                continue
+    return None
+
+
+_SENSITIVE_FIELD_TOKENS: tuple[str, ...] = (
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "apikey",
+    "api_key",
+    "authorization",
+    "connectionstring",
+    "connection_string",
+    "uploadurl",
+    "upload_url",
+    "presigned",
+    "privatekey",
+    "private_key",
+    "credential",
+    "headers",
+)
+
+
+def _redact_sensitive_payload(value: Any) -> Any:
+    """Recursively redact raw secret/credential/connection-string fields before CLI output."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            kl = str(k).lower().replace("-", "")
+            if any(tok in kl for tok in _SENSITIVE_FIELD_TOKENS):
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = _redact_sensitive_payload(v)
+        return out
+    if isinstance(value, list):
+        return [_redact_sensitive_payload(item) for item in value]
+    return value
+
+
+def _is_agent_stop_status(record: dict[str, Any]) -> bool:
+    raw = str(record.get("status") or "").strip().lower()
+    if not raw:
+        return True
+    return raw in _AGENT_STOP_STATUSES
+
+
+def _is_terminal_status(record: dict[str, Any]) -> bool:
+    raw = str(record.get("status") or "").strip().lower()
+    if not raw:
+        return True
+    return raw in _TERMINAL_STATUSES
+
+
+_HOISTABLE_VALUE_FLAGS: frozenset[str] = frozenset({"--output", "--fields", "--idempotency-key"})
+_HOISTABLE_BOOL_FLAGS: frozenset[str] = frozenset({"--quiet", "-q", "--no-color"})
+
+
+def _hoist_global_flags(argv: Sequence[str]) -> list[str]:
+    """Allow universal output and idempotency flags anywhere before `--`."""
+    hoisted: list[str] = []
+    rest: list[str] = []
+    tokens = list(argv)
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            rest.extend(tokens[idx:])
+            break
+        if tok in _HOISTABLE_BOOL_FLAGS:
+            hoisted.append(tok)
+            idx += 1
+            continue
+        if tok in _HOISTABLE_VALUE_FLAGS and idx + 1 < len(tokens):
+            hoisted.extend((tok, tokens[idx + 1]))
+            idx += 2
+            continue
+        if any(tok.startswith(f"{flag}=") for flag in _HOISTABLE_VALUE_FLAGS):
+            hoisted.append(tok)
+            idx += 1
+            continue
+        rest.append(tok)
+        idx += 1
+    return hoisted + rest
+
+
+class _ForwardArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass accepting universal output and idempotency flags in any position."""
+
+    def parse_args(  # type: ignore[override]
+        self,
+        args: Sequence[str] | None = None,
+        namespace: argparse.Namespace | None = None,
+    ) -> argparse.Namespace:
+        normalized = _hoist_global_flags(sys.argv[1:] if args is None else args)
+        if namespace is None:
+            return super().parse_args(normalized)
+        return super().parse_args(normalized, namespace)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ForwardArgumentParser(
         prog="fwdi",
-        description="Forward Intelligence unified CLI (Model Factory, Agents, Inference, Compute, Elastic Yield).",
+        description="Forward Intelligence unified CLI (Model Factory, Agents, Inference, Compute, Clusters, Yield).",
     )
     parser.add_argument("--version", action="version", version=f"fwdi {__version__}")
+    parser.add_argument(
+        "--output",
+        dest="output_format",
+        choices=["json", "jsonl", "table", "text"],
+        default="json",
+        help="Machine-readable or tabular output format (default: json)",
+    )
+    parser.add_argument(
+        "--profile",
+        dest="profile",
+        default=None,
+        help="Named local workspace profile from ~/.forward/config.json (env: FORWARD_PROFILE)",
+    )
+    parser.add_argument(
+        "--idempotency-key",
+        dest="idempotency_key",
+        default=None,
+        help="Optional Idempotency-Key header for safe automated retries on mutating commands",
+    )
+    parser.add_argument(
+        "--fields",
+        dest="fields",
+        default=None,
+        help="Comma-separated top-level keys to include in formatted output",
+    )
+    parser.add_argument("--quiet", "-q", action="store_true", default=False, help="Suppress non-essential output")
+    parser.add_argument("--no-color", action="store_true", default=False, help="Disable ANSI color sequences")
     parser.add_argument(
         "--base-url",
         dest="base_url",
@@ -263,7 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # login
+    # login (top-level convenience alias)
     p_login = sub.add_parser("login", help="Save Forward API key and base URLs to ~/.forward/config.json")
     p_login.add_argument(
         "--key",
@@ -279,6 +601,280 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional Console session token for organization admin mutations",
     )
     p_login.add_argument("--org-id", dest="login_org_id", default=None, help="Optional organization ID")
+
+    # auth (FCLI-04)
+    p_auth = sub.add_parser("auth", help="Manage local authentication profiles and inspect active identity")
+    auth_sub = p_auth.add_subparsers(dest="action", required=True)
+    p_auth_login = auth_sub.add_parser("login", help="Authenticate and store credentials under a named profile")
+    p_auth_login.add_argument("--key", default=None, help="Forward API key (or FORWARD_API_KEY / FORLEX_API_KEY)")
+    p_auth_login.add_argument("--url", default=DEFAULT_BASE_URL, help="Forward Inference API base URL")
+    p_auth_login.add_argument("--grid-url", dest="login_grid_url", default=DEFAULT_GRID_BASE_URL)
+    p_auth_login.add_argument("--grid-token", dest="login_grid_token", default=None)
+    p_auth_login.add_argument("--org-id", dest="login_org_id", default=None)
+    p_auth_logout = auth_sub.add_parser("logout", help="Remove stored credentials for the active or named profile")
+    p_auth_logout.add_argument("--profile", dest="logout_profile", default=None)
+    auth_sub.add_parser("status", help="Show masked credential status and active profile without secrets")
+    auth_sub.add_parser("whoami", help="Verify active credentials and inspect granted workspace organization")
+
+    # context (FCLI-04)
+    p_ctx = sub.add_parser("context", help="Manage named Forward workspace contexts and active organization")
+    ctx_sub = p_ctx.add_subparsers(dest="action", required=True)
+    ctx_sub.add_parser("list", help="List configured local profiles")
+    ctx_sub.add_parser("current", help="Show the currently active profile and endpoints")
+    p_ctx_use = ctx_sub.add_parser("use", help="Switch the active local profile")
+    p_ctx_use.add_argument("profile_name")
+    p_ctx_set = ctx_sub.add_parser("set", help="Update org-id or base URLs on the active profile")
+    p_ctx_set.add_argument("--org-id", dest="ctx_org_id", default=None)
+    p_ctx_set.add_argument("--base-url", dest="ctx_base_url", default=None)
+    p_ctx_set.add_argument("--grid-url", dest="ctx_grid_url", default=None)
+
+    # capabilities (FCLI-02 / FCLI-04)
+    p_cap = sub.add_parser("capabilities", help="Inspect enabled entitlements and the 30-workflow automation catalog")
+    p_cap.add_argument("--scorecard", action="store_true", default=False, help="Include 30-workflow coverage scorecard")
+    p_cap.add_argument("--offline", action="store_true", default=False, help="Skip remote entitlement lookup")
+
+    # doctor (FCLI-04)
+    p_doc = sub.add_parser("doctor", help="Run local credential, config permission, binary, and API health checks")
+    p_doc.add_argument("--offline", action="store_true", default=False, help="Skip remote API /health probes")
+
+    # usage (FCLI-05)
+    p_usg = sub.add_parser("usage", help="Inspect Forward workspace usage summaries and quota alerts")
+    usg_sub = p_usg.add_subparsers(dest="action", required=True)
+    p_usg_sum = usg_sub.add_parser("summary", help="Show usage summary for the active workspace")
+    p_usg_sum.add_argument("--from", dest="from_ts", default=None, help="Optional start Unix timestamp")
+    p_usg_sum.add_argument("--to", dest="to_ts", default=None, help="Optional end Unix timestamp")
+    usg_sub.add_parser("alerts", help="Show active workspace quota and spend alerts")
+
+    # agent (FCLI-05 / FCLI-10)
+    p_agt = sub.add_parser("agent", help="Estimate, delegate, inspect receipts, cancel, and resume Forward Agent runs")
+    agt_sub = p_agt.add_subparsers(dest="action", required=True)
+    agt_sub.add_parser("catalog", help="List available Forward Managed Agents and signed tool packs")
+    p_agt_est = agt_sub.add_parser("estimate", help="Estimate ACU cost for an agent run before delegating")
+    p_agt_est.add_argument("--goal", required=True)
+    p_agt_est.add_argument("--tool", dest="tools", action="append", default=[])
+    p_agt_est.add_argument("--tier-policy", default="flash-first")
+    p_agt_run = agt_sub.add_parser("run", help="Delegate an autonomous agent run with explicit budget guardrails")
+    p_agt_run.add_argument("--goal", default=None, help="Goal prompt (or supply via --input JSON file/stdin)")
+    p_agt_run.add_argument(
+        "--input", dest="input_path", default=None, help="Structured JSON input file or '-' for stdin"
+    )
+    p_agt_run.add_argument("--agent-id", default=None)
+    p_agt_run.add_argument("--tool", dest="tools", action="append", default=[])
+    p_agt_run.add_argument("--max-acu", type=float, default=None)
+    p_agt_run.add_argument("--deadline-seconds", type=int, default=None)
+    p_agt_run.add_argument("--grounding", default=None)
+    p_agt_run.add_argument("--latency-class", default=None)
+    p_agt_run.add_argument("--follow", action="store_true", default=False)
+    p_agt_run.add_argument("--poll-interval", type=float, default=2.0)
+    p_agt_run.add_argument("--timeout", type=float, default=600.0)
+    p_agt_runs = agt_sub.add_parser("runs", help="List, inspect, or look up delegated agent runs")
+    agt_runs_sub = p_agt_runs.add_subparsers(dest="runs_action", required=True)
+    p_agt_runs_ls = agt_runs_sub.add_parser("list", help="List recent delegated agent runs for this workspace")
+    p_agt_runs_ls.add_argument("--limit", type=int, default=20)
+    p_agt_runs_get = agt_runs_sub.add_parser("get", help="Inspect an agent run by ID")
+    p_agt_runs_get.add_argument("run_id")
+    p_agt_runs_lk = agt_runs_sub.add_parser("lookup", help="Look up an agent run by Idempotency-Key")
+    p_agt_runs_lk.add_argument("key")
+    p_agt_st = agt_sub.add_parser("status", help="Inspect agent run status")
+    p_agt_st.add_argument("run_id")
+    p_agt_rc = agt_sub.add_parser("receipt", help="Inspect verifiable receipt for an agent run")
+    p_agt_rc.add_argument("run_id")
+    p_agt_res = agt_sub.add_parser("resume", help="Approve or reject a paused HITL agent run")
+    p_agt_res.add_argument("run_id")
+    p_agt_res.add_argument("--decision", choices=["approve", "reject"], required=True)
+    p_agt_res.add_argument("--note", default=None)
+    p_agt_can = agt_sub.add_parser("cancel", help="Cancel an active or paused agent run")
+    p_agt_can.add_argument("run_id")
+
+    # mcp & vault (FCLI-10)
+    p_mcp = sub.add_parser("mcp", help="Inspect, verify, and disconnect scoped MCP tool connections")
+    mcp_sub = p_mcp.add_subparsers(dest="action", required=True)
+    mcp_sub.add_parser("list", help="List authorized MCP connections (credentials redacted)")
+    p_mcp_ver = mcp_sub.add_parser("verify", help="Verify an MCP connection via SSRF-safe initialize/tools probe")
+    p_mcp_ver.add_argument("server_id")
+    p_mcp_dis = mcp_sub.add_parser("disconnect", help="Disconnect and detach an MCP server from agent deployments")
+    p_mcp_dis.add_argument("server_id")
+
+    p_vlt = sub.add_parser("vault", help="Inspect scoped Agent Vault metadata and manage bounded file uploads")
+    vlt_sub = p_vlt.add_subparsers(dest="action", required=True)
+    vlt_sub.add_parser("list", help="List authorized Agent Vaults (credentials redacted)")
+    p_vlt_get = vlt_sub.add_parser("get", help="Inspect Agent Vault metadata (credentials redacted)")
+    p_vlt_get.add_argument("vault_id")
+    p_vlt_files = vlt_sub.add_parser("files", help="List file references inside an Agent Vault")
+    p_vlt_files.add_argument("vault_id")
+    p_vlt_up = vlt_sub.add_parser("upload", help="Upload a bounded local file into a writable Agent Vault")
+    p_vlt_up.add_argument("vault_id")
+    p_vlt_up.add_argument("path")
+    p_vlt_up.add_argument("--content-type", default="application/octet-stream")
+    p_vlt_up.add_argument("--max-mb", type=int, default=50)
+    p_vlt_del = vlt_sub.add_parser("delete-file", help="Delete a file reference from an Agent Vault")
+    p_vlt_del.add_argument("vault_id")
+    p_vlt_del.add_argument("file_id")
+
+    # clusters (DAC-17 / FCLI-05)
+    p_clu = sub.add_parser("clusters", help="Inspect Dedicated AI Clusters and connect via SSO/OIDC kubeconfig")
+    clu_sub = p_clu.add_subparsers(dest="action", required=True)
+    clu_sub.add_parser("list", help="List dedicated clusters for the active organization")
+    p_clu_get = clu_sub.add_parser("get", help="Inspect a dedicated cluster record and contract metadata")
+    p_clu_get.add_argument("cluster_id")
+    p_clu_kc = clu_sub.add_parser("kubeconfig", help="Fetch a cluster kubeconfig (defaults to WorkOS OIDC SSO)")
+    p_clu_kc.add_argument("cluster_id")
+    p_clu_kc.add_argument("--auth-mode", choices=["workos_oidc", "bearer"], default="workos_oidc")
+    p_clu_kc.add_argument("--out", default=None, help="Optional file path to write kubeconfig (0600)")
+    p_clu_conn = clu_sub.add_parser(
+        "connect",
+        help="Configure local kubectl access via included FWDI Connect SSO/OIDC (no Tailscale required)",
+    )
+    p_clu_conn.add_argument("cluster_id")
+    p_clu_conn.add_argument("--auth-mode", choices=["workos_oidc", "bearer"], default="workos_oidc")
+    p_clu_conn.add_argument(
+        "--out",
+        default=None,
+        help="Kubeconfig output path (default: ~/.forward/kubeconfigs/<cluster_id>.yaml)",
+    )
+    p_clu_disc = clu_sub.add_parser(
+        "disconnect",
+        help="Remove ONLY FWDI-managed local kubeconfig entry for a cluster (preserves unrelated contexts)",
+    )
+    p_clu_disc.add_argument("cluster_id")
+    p_clu_disc.add_argument("--kubeconfig-dir", default=None, help="Override FWDI managed kubeconfigs directory")
+    p_clu_doc = clu_sub.add_parser(
+        "doctor",
+        help="Diagnose cluster readiness, endpoint/OIDC auth state, and local kubeconfig context (secrets redacted)",
+    )
+    p_clu_doc.add_argument("cluster_id")
+    p_clu_doc.add_argument("--kubeconfig-dir", default=None)
+    p_clu_ssh = clu_sub.add_parser("ssh", help="Inspect Private Node SSH connection metadata for a cluster")
+    p_clu_ssh.add_argument("cluster_id")
+    p_clu_quote = clu_sub.add_parser("quote", help="Request a Dedicated AI Cluster pricing quote")
+    p_clu_quote.add_argument("--gpu", dest="accelerator_type", required=True)
+    p_clu_quote.add_argument("--gpus", dest="xpu_count", type=int, required=True)
+    p_clu_quote.add_argument("--term-months", type=int, default=12)
+    p_clu_quote.add_argument("--region", default="us-central1")
+    p_clu_quote.add_argument(
+        "--isolation-tier",
+        choices=["shared_kueue", "dedicated_cluster", "isolated_sovereign_psc_cmek"],
+        default="dedicated_cluster",
+    )
+    p_clu_val = clu_sub.add_parser("validation", help="Inspect cluster validation runs")
+    clu_val_sub = p_clu_val.add_subparsers(dest="validation_action", required=True)
+    p_clu_val_ls = clu_val_sub.add_parser("list", help="List validation runs for a cluster")
+    p_clu_val_ls.add_argument("cluster_id")
+    p_clu_logs = clu_sub.add_parser("logs", help="Inspect cluster control-plane provisioning logs")
+    p_clu_logs.add_argument("cluster_id")
+    p_clu_helm = clu_sub.add_parser("helm", help="Offline Helm chart compatibility preflight for Plane 2B clusters")
+    clu_helm_sub = p_clu_helm.add_subparsers(dest="helm_action", required=True)
+    for helm_verb in ("preflight", "check"):
+        p_clu_helm_pre = clu_helm_sub.add_parser(
+            helm_verb,
+            help="Analyze rendered YAML/JSON manifests (`helm template`) against Plane 2B tenant boundaries",
+        )
+        p_clu_helm_pre.add_argument("manifest_path", help="Path to rendered manifests file, or '-' for stdin")
+        p_clu_helm_pre.add_argument(
+            "--node-access-level",
+            choices=["managed_no_ssh", "unprivileged_ssh", "node_admin_root"],
+            default="managed_no_ssh",
+        )
+        p_clu_helm_pre.add_argument(
+            "--require-approved-shape",
+            action="store_true",
+            default=False,
+            help="Require explicit node-restriction.kubernetes.io/approved-shape selector (when MAP is disabled)",
+        )
+        p_clu_helm_pre.add_argument(
+            "--strict",
+            action="store_true",
+            default=False,
+            help="Return non-zero exit status if verdict is not 'compatible'",
+        )
+    p_clu_addons = clu_sub.add_parser("addons", help="Inspect platform-managed Plane 2B add-ons & CRD prerequisites")
+    clu_addons_sub = p_clu_addons.add_subparsers(dest="addons_action", required=True)
+    clu_addons_sub.add_parser("list", help="List digest-pinned platform-managed add-ons and CRD prerequisites")
+
+    # files (FCLI-06)
+    p_files = sub.add_parser("files", help="Manage scoped files for batch inference and training inputs")
+    files_sub = p_files.add_subparsers(dest="action", required=True)
+    p_files_up = files_sub.add_parser("upload", help="Upload a local file (e.g. JSONL batch input)")
+    p_files_up.add_argument("path")
+    p_files_up.add_argument("--purpose", default="batch")
+    p_files_ls = files_sub.add_parser("list", help="List uploaded files")
+    p_files_ls.add_argument("--purpose", default=None)
+    p_files_get = files_sub.add_parser("get", help="Inspect file metadata")
+    p_files_get.add_argument("file_id")
+    p_files_dl = files_sub.add_parser("download", help="Download file bytes to a deterministic local path")
+    p_files_dl.add_argument("file_id")
+    p_files_dl.add_argument("--out", required=True)
+    p_files_del = files_sub.add_parser("delete", help="Delete an uploaded file")
+    p_files_del.add_argument("file_id")
+
+    # batch (FCLI-06)
+    p_batch = sub.add_parser("batch", help="Submit, monitor, cancel, and retrieve file-backed batch inference jobs")
+    batch_sub = p_batch.add_subparsers(dest="action", required=True)
+    p_batch_sub = batch_sub.add_parser("submit", help="Submit a file-backed batch inference job")
+    p_batch_sub.add_argument("--input-file", required=True)
+    p_batch_sub.add_argument("--endpoint", default="/v1/chat/completions")
+    p_batch_sub.add_argument("--completion-window", default="24h")
+    p_batch_sub.add_argument("--follow", action="store_true", default=False)
+    p_batch_sub.add_argument("--poll-interval", type=float, default=2.0)
+    p_batch_sub.add_argument("--timeout", type=float, default=600.0)
+    batch_sub.add_parser("list", help="List batch inference jobs")
+    p_batch_get = batch_sub.add_parser("get", help="Inspect a batch inference job")
+    p_batch_get.add_argument("batch_id")
+    p_batch_wait = batch_sub.add_parser("wait", help="Poll a batch inference job until terminal completion")
+    p_batch_wait.add_argument("batch_id")
+    p_batch_wait.add_argument("--poll-interval", type=float, default=2.0)
+    p_batch_wait.add_argument("--timeout", type=float, default=600.0)
+    p_batch_can = batch_sub.add_parser("cancel", help="Cancel a running batch inference job")
+    p_batch_can.add_argument("batch_id")
+
+    # deployments (FCLI-06)
+    p_dep = sub.add_parser("deployments", help="Manage dedicated inference deployments")
+    dep_sub = p_dep.add_subparsers(dest="action", required=True)
+    dep_sub.add_parser("list", help="List dedicated inference deployments")
+    p_dep_get = dep_sub.add_parser("get", help="Inspect a dedicated inference deployment")
+    p_dep_get.add_argument("deployment_id")
+    p_dep_cr = dep_sub.add_parser("create", help="Create a dedicated inference deployment")
+    p_dep_cr.add_argument("--name", required=True)
+    p_dep_cr.add_argument("--model", required=True)
+    p_dep_cr.add_argument(
+        "--tier",
+        choices=["serverless", "reserved", "private"],
+        default="reserved",
+        help="Deployment tier required by Grid API (default: reserved)",
+    )
+    p_dep_cr.add_argument("--gpu-count", type=int, default=1)
+    p_dep_cr.add_argument(
+        "--replicas", type=int, default=None, help="Fixed replica count (sets minReplicas=maxReplicas)"
+    )
+    p_dep_cr.add_argument("--min-replicas", type=int, default=None)
+    p_dep_cr.add_argument("--max-replicas", type=int, default=None)
+    p_dep_cr.add_argument("--node-pool", default=None, help="Required when --tier=private")
+    p_dep_cr.add_argument("--cluster-id", default=None)
+    p_dep_cr.add_argument("--region", default="us-central1")
+    p_dep_rec = dep_sub.add_parser("reconcile", help="Trigger reconciliation for a dedicated inference deployment")
+    p_dep_rec.add_argument("deployment_id")
+    p_dep_del = dep_sub.add_parser("delete", help="Delete a dedicated inference deployment")
+    p_dep_del.add_argument("deployment_id")
+
+    # templates & apps (FCLI-11)
+    p_tpl = sub.add_parser("templates", help="Discover and dry-run versioned Agent templates")
+    tpl_sub = p_tpl.add_subparsers(dest="action", required=True)
+    tpl_sub.add_parser("list", help="List available Agent templates")
+    p_tpl_dry = tpl_sub.add_parser("dry-run", help="Dry-run an Agent template before installation")
+    p_tpl_dry.add_argument("template_id")
+
+    p_apps = sub.add_parser("apps", help="Operate hosted Agent applications and HITL approval queues")
+    apps_sub = p_apps.add_subparsers(dest="action", required=True)
+    apps_sub.add_parser("list", help="List hosted Agent applications")
+    p_apps_get = apps_sub.add_parser("get", help="Inspect a hosted Agent application")
+    p_apps_get.add_argument("slug")
+    p_apps_apr = apps_sub.add_parser("approvals", help="List pending HITL approvals for a hosted app")
+    p_apps_apr.add_argument("slug")
+    p_apps_dec = apps_sub.add_parser("decide", help="Approve or reject a hosted app HITL approval")
+    p_apps_dec.add_argument("slug")
+    p_apps_dec.add_argument("approval_id")
+    p_apps_dec.add_argument("--decision", choices=["approve", "reject"], required=True)
+    p_apps_dec.add_argument("--note", default=None)
 
     # models
     p_models = sub.add_parser("models", help="Inspect Forward Hosted and Gateway models")
@@ -298,29 +894,35 @@ def build_parser() -> argparse.ArgumentParser:
     sbx_sub = p_sbx.add_subparsers(dest="action", required=True)
     sbx_sub.add_parser("list", help="List sandboxes")
     p_sbx_create = sbx_sub.add_parser("create", help="Create a sandbox")
-    p_sbx_create.add_argument("--name", required=True)
-    p_sbx_create.add_argument("--image", default="forward/sandbox-python:3.13")
+    p_sbx_create.add_argument("image_pos", nargs="?", default=None, help="Optional positional OCI image reference")
+    p_sbx_create.add_argument("--name", default=None)
+    p_sbx_create.add_argument("--image", dest="image_opt", default=None)
     p_sbx_create.add_argument("--vcpus", "--cpu", dest="vcpus", type=int, default=2)
-    p_sbx_create.add_argument("--memory-gib", "--mem", dest="memory_gib", type=float, default=4.0)
-    p_sbx_create.add_argument("--disk-gib", "--disk", dest="disk_gib", type=int, default=20)
+    p_sbx_create.add_argument("--memory-gib", "--mem", dest="memory_gib", default="4")
+    p_sbx_create.add_argument("--disk-gib", "--disk", dest="disk_gib", default="20")
+    p_sbx_create.add_argument("--tag", dest="tags", action="append", default=[])
     p_sbx_create.add_argument("--gpu-type", default=None)
     p_sbx_create.add_argument("--gpu-count", type=int, default=0)
     p_sbx_exec = sbx_sub.add_parser("exec", help="Execute a command inside a sandbox")
     p_sbx_exec.add_argument("sandbox_id")
-    p_sbx_exec.add_argument("cmd")
+    p_sbx_exec.add_argument("cmd", nargs="+", help="Command to execute (optionally after --)")
     p_sbx_exec.add_argument("--workdir", default="/workspace")
     p_sbx_ssh = sbx_sub.add_parser("ssh", help="Retrieve SSH connection details or run a remote command on a sandbox")
     p_sbx_ssh.add_argument("sandbox_id")
     p_sbx_ssh.add_argument("--cmd", default=None, help="Optional command to execute over the sandbox control channel")
-    for op in ("pause", "resume", "checkpoint", "snapshot", "terminate"):
+    for op in ("pause", "resume", "checkpoint", "terminate"):
         p_op = sbx_sub.add_parser(op, help=f"{op.capitalize()} a sandbox")
         p_op.add_argument("sandbox_id")
+    p_sbx_snap = sbx_sub.add_parser("snapshot", help="Snapshot a sandbox disk state")
+    p_sbx_snap.add_argument("sandbox_id")
+    p_sbx_snap.add_argument("--name", default=None, help="Optional snapshot label")
     p_sbx_fork = sbx_sub.add_parser("fork", help="Live-fork a sandbox (copy-on-write memory)")
     p_sbx_fork.add_argument("sandbox_id")
     p_sbx_fork.add_argument("--count", type=int, default=1)
     p_sbx_fork.add_argument("--with-memory", action="store_true", default=True)
     p_sbx_fork.add_argument("--no-memory", action="store_true")
     p_sbx_fork.add_argument("--name", default=None)
+    p_sbx_fork.add_argument("--prefix", default=None, help="Prefix for forked sandbox names")
     p_sbx_upg = sbx_sub.add_parser("upgrade-openshell", help="Upgrade sandbox to Dedicated OpenShell")
     p_sbx_upg.add_argument("sandbox_id")
     p_sbx_upg.add_argument(
@@ -328,8 +930,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["dedicated_openshell_c4", "dedicated_openshell_c4a", "dedicated_openshell_n4a"],
         default="dedicated_openshell_c4a",
     )
+    p_sbx_net_grp = sbx_sub.add_parser("network", help="Manage Private Sandbox Networks (.sandbox.internal)")
+    sbx_net_sub = p_sbx_net_grp.add_subparsers(dest="network_action", required=True)
+    sbx_net_sub.add_parser("list", help="List Private Sandbox Networks")
+    p_sbx_net_create = sbx_net_sub.add_parser("create", help="Create a Private Sandbox Network")
+    p_sbx_net_create.add_argument("name_pos", nargs="?", default=None)
+    p_sbx_net_create.add_argument("--name", dest="name_opt", default=None)
+    p_sbx_net_create.add_argument("--rule", dest="rules", action="append", default=[])
     p_sbx_net = sbx_sub.add_parser("network-create", help="Create a Private Sandbox Network (.sandbox.internal)")
     p_sbx_net.add_argument("--name", required=True)
+    p_sbx_net.add_argument("--rule", dest="rules", action="append", default=[])
     p_sbx_tun = sbx_sub.add_parser("tunnel-create", help="Expose a sandbox port over Forward Tunnel")
     p_sbx_tun.add_argument("sandbox_id")
     p_sbx_tun.add_argument("--port", type=int, required=True)
@@ -340,7 +950,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_tun_start = tun_sub.add_parser("start", help="Expose a sandbox port over Forward Tunnel")
     p_tun_start.add_argument("--sandbox", required=True, dest="sandbox_id")
     p_tun_start.add_argument("--port", type=int, required=True)
+    p_tun_start.add_argument("--auth", choices=["org", "bearer", "none"], default="org")
     p_tun_start.add_argument("--no-auth", action="store_true")
+    p_tun_ls = tun_sub.add_parser("list", help="List active tunnels for a sandbox")
+    p_tun_ls.add_argument("--sandbox", required=True, dest="sandbox_id")
 
     # env
     p_env = sub.add_parser("env", help="Forward Environments & Verifiers Hub")
@@ -384,6 +997,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval_run.add_argument("--baseline", default=None)
     p_eval_run.add_argument("--hosted", action="store_true", default=True)
     p_eval_run.add_argument("--follow", action="store_true", default=False)
+    p_eval_run.add_argument("--poll-interval", type=float, default=2.0)
+    p_eval_run.add_argument("--timeout", type=float, default=600.0)
+    p_eval_run.add_argument(
+        "--min-score",
+        type=float,
+        default=None,
+        help="Optional CI release gate threshold; fail closed if final score < min-score",
+    )
     p_eval_run.add_argument("--provider", choices=["forward_hosted", "external"], default="forward_hosted")
     p_eval_run.add_argument(
         "--external-api-base-url",
@@ -407,15 +1028,35 @@ def build_parser() -> argparse.ArgumentParser:
     trc_sub = p_trc.add_subparsers(dest="action", required=True)
     p_trc_ls = trc_sub.add_parser("list", help="List traces")
     p_trc_ls.add_argument("--source", default=None)
+    p_trc_ls.add_argument("--project", default=None)
+    p_trc_ls.add_argument("--filter", dest="reward_filter", default=None)
     p_trc_ls.add_argument("--max-reward", type=float, default=None)
+    p_trc_ls.add_argument("--limit", type=int, default=None)
+    p_trc_ing = trc_sub.add_parser("ingest", help="Ingest a redacted trace record")
+    p_trc_ing.add_argument(
+        "--source",
+        choices=["agentic_os", "managed_agents", "inference", "hosted_eval", "rl_rollout"],
+        default="inference",
+    )
+    p_trc_ing.add_argument("--episode-id", required=True, help="Episode identifier (required by Grid API)")
+    p_trc_ing.add_argument("--run-id", required=True, help="Run identifier (required by Grid API)")
+    p_trc_ing.add_argument("--prompt", required=True)
+    p_trc_ing.add_argument("--completion", required=True)
+    p_trc_ing.add_argument("--model", required=True)
+    p_trc_ing.add_argument("--reward", type=float, default=None)
+    p_trc_ing.add_argument("--family-id", default=None)
+    p_trc_ing.add_argument("--partition", choices=["train", "dev", "test"], default="train")
+    p_trc_ing.add_argument("--training-opt-in", action="store_true", default=False)
     p_trc_prom = trc_sub.add_parser("promote", help="Promote trace to an eval taskset or RL dataset")
     p_trc_prom.add_argument("trace_id")
     p_trc_prom.add_argument("--target-kind", choices=["eval_taskset", "rl_dataset"], required=True)
     p_trc_prom.add_argument("--target-name", required=True)
     p_trc_exp = trc_sub.add_parser("export-env", help="Export filtered traces as a local fwdi-verifiers Taskset bundle")
     p_trc_exp.add_argument("--source", default=None)
+    p_trc_exp.add_argument("--project", default=None)
     p_trc_exp.add_argument("--filter", dest="reward_filter", default=None, help="Filter expression e.g. 'reward<0.5'")
     p_trc_exp.add_argument("--max-reward", type=float, default=None)
+    p_trc_exp.add_argument("--split", default=None, help="Optional target partition label (overrides trace partition)")
     p_trc_exp.add_argument("--out", required=True, help="Output directory for exported Taskset files")
 
     # volumes
@@ -437,6 +1078,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_trn_submit.add_argument("--volume", default=None, help=argparse.SUPPRESS)
     p_trn_status = trn_sub.add_parser("status", help="Inspect training job status")
     p_trn_status.add_argument("job_id")
+    p_trn_status.add_argument("--follow", action="store_true", default=False, help="Poll until terminal status")
+    p_trn_status.add_argument("--poll-interval", type=float, default=2.0)
+    p_trn_status.add_argument("--timeout", type=float, default=3600.0)
     p_trn_pause = trn_sub.add_parser("pause", help="Pause a training job cleanly ($0 GPU billing)")
     p_trn_pause.add_argument("job_id")
     p_trn_pause.add_argument("--reason", default=None)
@@ -447,18 +1091,51 @@ def build_parser() -> argparse.ArgumentParser:
     p_trn_deploy.add_argument("--step", type=int, required=True)
     p_trn_deploy.add_argument("--mode", choices=["multi_lora", "dedicated"], default="multi_lora")
     p_trn_deploy.add_argument("--adapter-name", default=None)
+    trn_sub.add_parser("list", help="List hosted training jobs")
+    p_trn_can = trn_sub.add_parser("cancel", help="Cancel a running hosted training job")
+    p_trn_can.add_argument("job_id")
+    p_trn_rep = trn_sub.add_parser("report", help="Fetch structured training evaluation report")
+    p_trn_rep.add_argument("job_id")
+    p_trn_evt = trn_sub.add_parser("events", help="Fetch training job lifecycle events")
+    p_trn_evt.add_argument("job_id")
+    p_trn_chk = trn_sub.add_parser("checkpoints", help="List checkpoints emitted by a training job")
+    p_trn_chk.add_argument("job_id")
+    p_trn_ds = trn_sub.add_parser("datasets", help="Inspect governed training datasets")
+    trn_ds_sub = p_trn_ds.add_subparsers(dest="datasets_action", required=True)
+    trn_ds_sub.add_parser("list", help="List authorized datasets")
+    p_trn_ds_get = trn_ds_sub.add_parser("get", help="Inspect dataset metadata and policy hash")
+    p_trn_ds_get.add_argument("dataset_id")
+    p_trn_pl = trn_sub.add_parser("plans", help="Manage Auto-Training plans and approvals")
+    trn_pl_sub = p_trn_pl.add_subparsers(dest="plans_action", required=True)
+    trn_pl_sub.add_parser("list", help="List Auto-Training plans")
+    p_trn_pl_get = trn_pl_sub.add_parser("get", help="Inspect an Auto-Training plan")
+    p_trn_pl_get.add_argument("plan_id")
+    p_trn_pl_apr = trn_pl_sub.add_parser("approve", help="Approve an Auto-Training plan for execution")
+    p_trn_pl_apr.add_argument("plan_id")
+    p_trn_pl_sub = trn_pl_sub.add_parser("submit", help="Submit an approved Auto-Training plan")
+    p_trn_pl_sub.add_argument("plan_id")
+    p_trn_ses = trn_sub.add_parser("sessions", help="Manage native training primitive sessions and futures")
+    trn_ses_sub = p_trn_ses.add_subparsers(dest="sessions_action", required=True)
+    trn_ses_sub.add_parser("capabilities", help="Inspect native training primitive capabilities")
+    trn_ses_sub.add_parser("list", help="List native training primitive sessions")
+    for s_op in ("get", "futures", "checkpoints", "park", "resume", "close"):
+        p_s_op = trn_ses_sub.add_parser(s_op, help=f"{s_op.capitalize()} a native training primitive session")
+        p_s_op.add_argument("session_id")
 
     # compute
     p_cmp = sub.add_parser("compute", help="Self-serve Multi-XPU On-Demand Compute")
     cmp_sub = p_cmp.add_subparsers(dest="action", required=True)
     cmp_sub.add_parser("skus", help="List available On-Demand GPU/TPU SKUs")
-    cmp_sub.add_parser("list", help="List active On-Demand allocations")
+    p_cmp_ls = cmp_sub.add_parser("list", help="List active On-Demand allocations")
+    p_cmp_ls.add_argument("--gpu", dest="gpu_filter", default=None, help="Filter allocations by SKU / GPU family")
     p_cmp_launch = cmp_sub.add_parser("launch", help="Launch On-Demand GPUs or TPU slices")
-    p_cmp_launch.add_argument("--name", required=True)
-    p_cmp_launch.add_argument("--sku", required=True)
-    p_cmp_launch.add_argument("--gpus", type=int, required=True)
+    p_cmp_launch.add_argument("--name", default=None)
+    p_cmp_launch.add_argument("--sku", "--gpu", dest="sku", required=True)
+    p_cmp_launch.add_argument("--gpus", "--count", dest="gpus", type=int, required=True)
     p_cmp_launch.add_argument("--region", default="us-central1")
+    p_cmp_launch.add_argument("--ssh", action="store_true", default=False, help="Attach default local SSH public key")
     p_cmp_launch.add_argument("--ssh-public-key", default=None)
+    p_cmp_launch.add_argument("--volume", default=None, help=argparse.SUPPRESS)
     p_cmp_exec = cmp_sub.add_parser("exec", help="Execute an authenticated command on a ready On-Demand allocation")
     p_cmp_exec.add_argument("allocation_id")
     p_cmp_exec.add_argument("--node-index", type=int, default=0)
@@ -471,7 +1148,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_yld = sub.add_parser("yield", help="Forward Elastic Yield (Mode 1 P0a lending & Mode 2 Partner Supply)")
     yld_sub = p_yld.add_subparsers(dest="action", required=True)
     p_yld_st = yld_sub.add_parser("status", help="Get Elastic Yield policy for a cluster")
-    p_yld_st.add_argument("cluster_id")
+    p_yld_st.add_argument("cluster_id_pos", nargs="?", default=None)
+    p_yld_st.add_argument("--cluster", dest="cluster_id_opt", default=None)
     p_yld_en = yld_sub.add_parser("enable", help="Enable Mode 1 P0a Elastic Yield lending")
     p_yld_en.add_argument("cluster_id")
     p_yld_en.add_argument("--lending-limit", type=int, required=True)
@@ -486,43 +1164,671 @@ def build_parser() -> argparse.ArgumentParser:
     p_yld_part.add_argument("--gpu-type", required=True)
     p_yld_part.add_argument("--gpus", type=int, required=True)
     p_yld_part.add_argument("--floor-price", type=float, required=True)
+    p_yld_cert = yld_sub.add_parser("cert-report", help="Inspect Mode 2 Forward Verified 4-Gate certification report")
+    p_yld_cert.add_argument("pool_pos", nargs="?", default=None)
+    p_yld_cert.add_argument("--pool", dest="pool_opt", default=None)
 
     return parser
 
 
-def run_cli(
-    argv: Sequence[str] | None = None,
+def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict[str, Any]:
+    resolved_key = args.key or os.getenv("FORWARD_API_KEY") or os.getenv("FORLEX_API_KEY")
+    if not resolved_key:
+        raise ValueError(
+            "API key required: pass --key fwk_... or export FORWARD_API_KEY / FORLEX_API_KEY "
+            "(generate scoped keys at https://console.fwdi.ai/keys)."
+        )
+    cfg_data: dict[str, str] = {"api_key": resolved_key, "base_url": args.url, "grid_base_url": args.login_grid_url}
+    if args.login_grid_token:
+        cfg_data["grid_token"] = args.login_grid_token
+    if args.login_org_id:
+        cfg_data["org_id"] = args.login_org_id
+    active_profile, _ = _load_profiles_state(config_path=config_path)
+    profile_name = (
+        getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active_profile or DEFAULT_PROFILE_NAME
+    )
+    saved = _save_config(cfg_data, config_path=config_path, profile=profile_name)
+    return {
+        "status": "authenticated",
+        "profile": profile_name,
+        "configPath": str(saved),
+        "apiKeyMasked": mask_secret(resolved_key),
+        "baseUrl": args.url,
+        "gridBaseUrl": args.login_grid_url,
+        "orgId": args.login_org_id,
+        "hasGridToken": bool(args.login_grid_token),
+    }
+
+
+def _run_parsed_args(
+    args: argparse.Namespace,
     *,
     client_override: ForwardClient | None = None,
     config_path: Path | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
-    parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
-
     if args.command == "login":
-        resolved_key = args.key or os.getenv("FORWARD_API_KEY") or os.getenv("FORLEX_API_KEY")
-        if not resolved_key:
-            raise ValueError(
-                "API key required: pass --key fwk_... or export FORWARD_API_KEY / FORLEX_API_KEY "
-                "(generate scoped keys at https://console.fwdi.ai/keys)."
-            )
-        cfg_data: dict[str, str] = {"api_key": resolved_key, "base_url": args.url, "grid_base_url": args.login_grid_url}
-        if args.login_grid_token:
-            cfg_data["grid_token"] = args.login_grid_token
-        if args.login_org_id:
-            cfg_data["org_id"] = args.login_org_id
-        saved = _save_config(cfg_data, config_path=config_path)
-        return {
-            "status": "authenticated",
-            "configPath": str(saved),
-            "baseUrl": args.url,
-            "gridBaseUrl": args.login_grid_url,
-            "hasGridToken": bool(args.login_grid_token),
+        return _handle_login(args, config_path=config_path)
+
+    if args.command == "auth":
+        if args.action == "login":
+            return _handle_login(args, config_path=config_path)
+        if args.action == "logout":
+            active, profiles = _load_profiles_state(config_path=config_path)
+            target = args.logout_profile or getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active
+            removed = profiles.pop(target, None) is not None
+            next_active = active if active in profiles else next(iter(profiles), DEFAULT_PROFILE_NAME)
+            _save_profiles_state(next_active, profiles, config_path=config_path)
+            return {"status": "logged_out", "profile": target, "removed": removed, "activeProfile": next_active}
+        if args.action == "status":
+            info = _resolve_credentials_info(args, config_path=config_path)
+            path = config_path or CONFIG_PATH
+            return {
+                "authenticated": bool(info["api_key"]),
+                "profile": info["profile"],
+                "apiKeyMasked": mask_secret(info["api_key"]),
+                "apiKeySource": info["api_key_source"],
+                "hasGridToken": bool(info["grid_token"]),
+                "orgId": info["org_id"],
+                "baseUrl": info["base_url"],
+                "gridBaseUrl": info["grid_base_url"],
+                "configPath": str(path),
+                "configExists": path.is_file(),
+            }
+
+    if args.command == "context":
+        active, profiles = _load_profiles_state(config_path=config_path)
+        if args.action == "list":
+            return {
+                "activeProfile": active,
+                "profiles": [
+                    {
+                        "name": name,
+                        "active": name == active,
+                        "baseUrl": cfg.get("base_url", DEFAULT_BASE_URL),
+                        "gridBaseUrl": cfg.get("grid_base_url", DEFAULT_GRID_BASE_URL),
+                        "orgId": cfg.get("org_id"),
+                        "authenticated": bool(cfg.get("api_key")),
+                    }
+                    for name, cfg in sorted(profiles.items())
+                ],
+            }
+        if args.action == "current":
+            effective = getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active
+            cur = profiles.get(effective, {})
+            return {
+                "activeProfile": effective,
+                "storedActiveProfile": active,
+                "baseUrl": cur.get("base_url", DEFAULT_BASE_URL),
+                "gridBaseUrl": cur.get("grid_base_url", DEFAULT_GRID_BASE_URL),
+                "orgId": cur.get("org_id"),
+                "authenticated": bool(cur.get("api_key")),
+            }
+        if args.action == "use":
+            if args.profile_name not in profiles:
+                raise ValueError(f"Unknown profile {args.profile_name!r}; available: {sorted(profiles)}")
+            _save_profiles_state(args.profile_name, profiles, config_path=config_path)
+            return {"status": "switched", "activeProfile": args.profile_name}
+        if args.action == "set":
+            target = getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active or DEFAULT_PROFILE_NAME
+            cur = dict(profiles.get(target, {}))
+            if args.ctx_org_id is not None:
+                cur["org_id"] = args.ctx_org_id
+            if args.ctx_base_url is not None:
+                cur["base_url"] = args.ctx_base_url
+            if args.ctx_grid_url is not None:
+                cur["grid_base_url"] = args.ctx_grid_url
+            profiles[target] = cur
+            saved = _save_profiles_state(target, profiles, config_path=config_path)
+            return {
+                "status": "updated",
+                "profile": target,
+                "configPath": str(saved),
+                "orgId": cur.get("org_id"),
+                "baseUrl": cur.get("base_url", DEFAULT_BASE_URL),
+                "gridBaseUrl": cur.get("grid_base_url", DEFAULT_GRID_BASE_URL),
+            }
+
+    if args.command == "capabilities" and args.offline:
+        out_cap: dict[str, Any] = {
+            "mode": "offline",
+            "workflows": [wf.to_dict() for wf in CUSTOMER_WORKFLOW_INVENTORY],
         }
+        if args.scorecard:
+            out_cap["scorecard"] = compute_coverage_scorecard()
+        return out_cap
+
+    if args.command == "clusters" and args.action == "helm" and args.helm_action in {"preflight", "check"}:
+        if args.manifest_path == "-":
+            raw_text = sys.stdin.read()
+        else:
+            mpath = Path(args.manifest_path)
+            if not mpath.is_file():
+                raise FileNotFoundError(f"Rendered manifest file not found: {mpath}")
+            raw_text = mpath.read_text(encoding="utf-8")
+        level: NodeAccessLevel = args.node_access_level
+        report = analyze_rendered_helm_text(
+            raw_text,
+            node_access_level=level,
+            require_explicit_approved_shape_selector=bool(getattr(args, "require_approved_shape", False)),
+        )
+        if args.strict and report.verdict != "compatible":
+            raise ValueError(
+                f"HELM_PREFLIGHT_FAILED: verdict={report.verdict!r} with {len(report.findings)} policy finding(s)."
+            )
+        return report.to_dict()
+
+    if args.command == "clusters" and args.action == "disconnect":
+        safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
+        kc_dir = (
+            Path(args.kubeconfig_dir).expanduser()
+            if getattr(args, "kubeconfig_dir", None)
+            else Path.home() / ".forward" / "kubeconfigs"
+        )
+        target_kc = kc_dir / f"{safe_cid}.yaml"
+        removed = False
+        if target_kc.is_file():
+            target_kc.unlink()
+            removed = True
+        return {
+            "status": "disconnected",
+            "clusterId": args.cluster_id,
+            "kubeconfigPath": str(target_kc),
+            "localKubeconfigRemoved": removed,
+            "scope": "local_only",
+            "unrelatedContextsPreserved": True,
+            "serverRevocationNote": (
+                "Local FWDI-managed kubeconfig removed; server-side OIDC access is revoked via WorkOS org "
+                "membership removal or Console session revocation."
+            ),
+        }
+
+    if args.command == "clusters" and args.action == "addons" and args.addons_action == "list":
+        return {"addons": list(MANAGED_ADDON_SUMMARY)}
 
     client = _resolve_client(args, client_override=client_override, config_path=config_path)
     should_close = client_override is None
+    idem_key: str | None = getattr(args, "idempotency_key", None)
     try:
+        if args.command == "auth" and args.action == "whoami":
+            info = _resolve_credentials_info(args, config_path=config_path)
+            entitlements: dict[str, Any] | None = None
+            ent_error: str | None = None
+            try:
+                entitlements = client.get_entitlements_summary()
+            except Exception as exc:
+                ent_error = str(exc)
+            return redact_mapping(
+                {
+                    "profile": info["profile"],
+                    "apiKeyMasked": mask_secret(info["api_key"]),
+                    "apiKeySource": info["api_key_source"],
+                    "orgId": (entitlements or {}).get("organizationId") or info["org_id"],
+                    "grantedKeys": (entitlements or {}).get("grantedKeys", []),
+                    "entitlementLookupWarning": ent_error,
+                    "baseUrl": client.base_url,
+                    "gridBaseUrl": client.grid_base_url,
+                }
+            )
+
+        if args.command == "capabilities":
+            granted_keys: list[str] | None = None
+            entitlements_payload: dict[str, Any] | None = None
+            warning: str | None = None
+            try:
+                entitlements_payload = client.get_entitlements_summary()
+                raw_keys = entitlements_payload.get("grantedKeys")
+                if isinstance(raw_keys, list):
+                    granted_keys = [str(k) for k in raw_keys]
+            except Exception as exc:
+                warning = str(exc)
+            result_cap: dict[str, Any] = {
+                "organizationId": (entitlements_payload or {}).get("organizationId"),
+                "grantedKeys": granted_keys,
+                "workflows": [wf.to_dict() for wf in CUSTOMER_WORKFLOW_INVENTORY],
+            }
+            if warning:
+                result_cap["entitlementLookupWarning"] = warning
+            if args.scorecard:
+                result_cap["scorecard"] = compute_coverage_scorecard(granted_keys)
+            return result_cap
+
+        if args.command == "doctor":
+            info = _resolve_credentials_info(args, config_path=config_path)
+            cfg_path = config_path or CONFIG_PATH
+            checks: list[dict[str, Any]] = []
+            if cfg_path.is_file():
+                mode = stat.S_IMODE(cfg_path.stat().st_mode)
+                perms_ok = (mode & 0o077) == 0
+                checks.append(
+                    {
+                        "name": "config_permissions",
+                        "status": "pass" if perms_ok else "warn",
+                        "detail": f"{cfg_path} mode={oct(mode)}" + ("" if perms_ok else " (recommend chmod 600)"),
+                    }
+                )
+            else:
+                checks.append({"name": "config_file", "status": "info", "detail": f"Not present at {cfg_path}"})
+            checks.append(
+                {
+                    "name": "credentials",
+                    "status": "pass" if info["api_key"] else "warn",
+                    "detail": (
+                        f"source={info['api_key_source']} key={mask_secret(info['api_key'])}"
+                        if info["api_key"]
+                        else "No API key configured; set FORWARD_API_KEY or run `forward auth login`"
+                    ),
+                }
+            )
+            for tool_bin in ("kubectl", "helm"):
+                resolved_bin = shutil.which(tool_bin)
+                checks.append(
+                    {
+                        "name": f"binary:{tool_bin}",
+                        "status": "pass" if resolved_bin else "info",
+                        "detail": resolved_bin or f"{tool_bin} not found in PATH (optional for cluster ops)",
+                    }
+                )
+            if not args.offline:
+                try:
+                    health_res = client.health()
+                    checks.append({"name": "inference_api_health", "status": "pass", "detail": str(health_res)})
+                except Exception as exc:
+                    checks.append({"name": "inference_api_health", "status": "fail", "detail": str(exc)})
+            overall_ok = all(c["status"] != "fail" for c in checks)
+            return {
+                "ok": overall_ok,
+                "version": __version__,
+                "profile": info["profile"],
+                "baseUrl": client.base_url,
+                "gridBaseUrl": client.grid_base_url,
+                "checks": checks,
+            }
+
+        if args.command == "usage":
+            if args.action == "summary":
+                return client.get_usage_summary(from_ts=args.from_ts, to_ts=args.to_ts)
+            if args.action == "alerts":
+                return client.get_usage_alerts()
+
+        if args.command == "agent":
+            if args.action == "catalog":
+                return client.get_agent_catalog()
+            if args.action == "estimate":
+                return client.estimate_agent_run(
+                    goal=args.goal,
+                    tools=args.tools,
+                    tier_policy=args.tier_policy,
+                )
+            if args.action == "run":
+                structured: dict[str, Any] = {}
+                if getattr(args, "input_path", None):
+                    if args.input_path == "-":
+                        raw_in = sys.stdin.read()
+                    else:
+                        in_path = Path(args.input_path)
+                        if not in_path.is_file():
+                            raise FileNotFoundError(f"Agent input JSON file not found: {in_path}")
+                        raw_in = in_path.read_text(encoding="utf-8")
+                    loaded_in = json.loads(raw_in)
+                    if not isinstance(loaded_in, dict):
+                        raise ValueError("INVALID_AGENT_INPUT: --input payload must be a JSON object.")
+                    structured = loaded_in
+                goal_text = args.goal or str(structured.get("goal") or "").strip()
+                if not goal_text:
+                    raise ValueError(
+                        "MISSING_AGENT_GOAL: supply --goal or a JSON object containing 'goal' via --input."
+                    )
+                merged_tools = list(args.tools or structured.get("tools") or [])
+                merged_budget: dict[str, Any] | None = (
+                    dict(structured["budget"]) if isinstance(structured.get("budget"), dict) else None
+                )
+                if getattr(args, "deadline_seconds", None) is not None:
+                    merged_budget = dict(merged_budget or {})
+                    merged_budget["max_wall_clock_s"] = int(args.deadline_seconds)
+                merged_max_acu = args.max_acu if args.max_acu is not None else structured.get("maxAcu")
+                if merged_max_acu is not None and merged_budget is not None:
+                    merged_budget = dict(merged_budget)
+                    merged_budget["max_acu"] = float(merged_max_acu)
+                    merged_budget.pop("max_credits", None)
+                merged_context = structured.get("context") if isinstance(structured.get("context"), dict) else None
+                run_res = client.delegate_agent_run(
+                    goal=goal_text,
+                    agent_id=str(args.agent_id or structured.get("agentId") or "forward_triage"),
+                    tools=merged_tools,
+                    budget=merged_budget,
+                    max_acu=float(merged_max_acu) if merged_max_acu is not None else None,
+                    grounding=str(args.grounding or structured.get("grounding") or "strict"),
+                    latency_class=str(args.latency_class or structured.get("latencyClass") or "standard"),
+                    context=merged_context,
+                    idempotency_key=idem_key,
+                )
+                run_id = str(run_res.get("runId") or run_res.get("run_id") or run_res.get("id") or "")
+                final_run = run_res
+                if args.follow and run_id and not _is_agent_stop_status(run_res):
+                    poll_kwargs: dict[str, Any] = {
+                        "interval_seconds": args.poll_interval,
+                        "timeout_seconds": args.timeout,
+                    }
+                    if sleep_fn is not None:
+                        poll_kwargs["sleep_fn"] = sleep_fn
+                    final_run = poll_until_terminal(
+                        lambda: client.get_agent_run(run_id),
+                        is_terminal=_is_agent_stop_status,
+                        **poll_kwargs,
+                    )
+                st_lower = str(final_run.get("status") or "").strip().lower()
+                if st_lower in {"interrupted", "awaiting_approval"} and run_id:
+                    final_run = {
+                        **final_run,
+                        "approvalRequired": True,
+                        "resumeCommand": f"forward agent resume {run_id} --decision approve",
+                    }
+                return final_run
+            if args.action == "runs":
+                if args.runs_action == "list":
+                    return client.list_agent_runs(limit=args.limit)
+                if args.runs_action == "get":
+                    return client.get_agent_run(args.run_id)
+                if args.runs_action == "lookup":
+                    return client.get_agent_run_by_idempotency_key(args.key)
+            if args.action == "status":
+                return client.get_agent_run(args.run_id)
+            if args.action == "receipt":
+                return client.get_agent_receipt(args.run_id)
+            if args.action == "resume":
+                return client.resume_agent_run(args.run_id, decision=args.decision, note=args.note)
+            if args.action == "cancel":
+                return client.cancel_agent_run(args.run_id)
+
+        if args.command == "mcp":
+            if args.action == "list":
+                return _redact_sensitive_payload(client.list_mcp_servers())
+            if args.action == "verify":
+                return _redact_sensitive_payload(client.verify_mcp_server(args.server_id))
+            if args.action == "disconnect":
+                return _redact_sensitive_payload(client.disconnect_mcp_server(args.server_id))
+
+        if args.command == "vault":
+            if args.action == "list":
+                return _redact_sensitive_payload(client.list_vaults())
+            if args.action == "get":
+                return _redact_sensitive_payload(client.get_vault(args.vault_id))
+            if args.action == "files":
+                return _redact_sensitive_payload(client.list_vault_files(args.vault_id))
+            if args.action == "upload":
+                return _redact_sensitive_payload(
+                    client.upload_vault_file(
+                        args.vault_id,
+                        args.path,
+                        content_type=args.content_type,
+                        max_bytes=max(1, int(args.max_mb)) * 1024 * 1024,
+                    )
+                )
+            if args.action == "delete-file":
+                return _redact_sensitive_payload(client.delete_vault_file(args.vault_id, args.file_id))
+
+        if args.command == "clusters":
+            if args.action == "list":
+                return client.list_clusters()
+            if args.action == "get":
+                return client.get_cluster(args.cluster_id)
+            if args.action in {"kubeconfig", "connect"}:
+                kc_res = client.get_cluster_kubeconfig(args.cluster_id, auth_mode=args.auth_mode)
+                kc_yaml = kc_res.get("kubeconfig") or kc_res.get("kubeconfigYaml") or kc_res.get("yaml")
+                out_path_str = args.out
+                if args.action == "connect" and not out_path_str:
+                    safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
+                    out_path_str = str(Path.home() / ".forward" / "kubeconfigs" / f"{safe_cid}.yaml")
+                if out_path_str and isinstance(kc_yaml, str) and kc_yaml.strip():
+                    out_path = Path(out_path_str).expanduser()
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_text(kc_yaml, encoding="utf-8")
+                    try:
+                        out_path.chmod(0o600)
+                    except OSError:
+                        pass
+                    return {
+                        "status": "connected",
+                        "clusterId": args.cluster_id,
+                        "authMode": args.auth_mode,
+                        "kubeconfigPath": str(out_path),
+                        "exportCommand": f"export KUBECONFIG={shlex.quote(str(out_path))}",
+                        "tailscaleRequired": False,
+                    }
+                return kc_res
+            if args.action == "ssh":
+                return client.get_cluster_ssh(args.cluster_id)
+            if args.action == "quote":
+                return client.quote_cluster(
+                    {
+                        "acceleratorType": args.accelerator_type,
+                        "xpuCount": args.xpu_count,
+                        "termMonths": args.term_months,
+                        "region": args.region,
+                        "isolationTier": args.isolation_tier,
+                    }
+                )
+            if args.action == "validation" and args.validation_action == "list":
+                return client.list_cluster_validation_runs(args.cluster_id)
+            if args.action == "logs":
+                return client.get_cluster_logs(args.cluster_id)
+            if args.action == "doctor":
+                ref_id = "diag-" + hashlib.sha256(f"{args.cluster_id}:{client.grid_base_url}".encode()).hexdigest()[:12]
+                doc_checks: list[dict[str, Any]] = []
+                try:
+                    c_rec = client.get_cluster(args.cluster_id)
+                    c_status = str(c_rec.get("status") or "unknown").strip().lower()
+                    c_ok = c_status in {"active", "ready", "running", "healthy"}
+                    doc_checks.append(
+                        {
+                            "check": "cluster_readiness",
+                            "status": "pass" if c_ok else "warn",
+                            "detail": f"cluster status={c_status}",
+                            "remediation": (
+                                ""
+                                if c_ok
+                                else "Wait for provisioning to reach active/ready or inspect `forward clusters logs`."
+                            ),
+                        }
+                    )
+                except Exception as exc:
+                    doc_checks.append(
+                        {
+                            "check": "cluster_readiness",
+                            "status": "fail",
+                            "detail": f"Unable to inspect cluster ({type(exc).__name__})",
+                            "remediation": (
+                                "Verify org membership, RBAC scope, and cluster ID via `forward auth whoami`."
+                            ),
+                        }
+                    )
+                try:
+                    vc_rec = client.get_cluster_vcluster(args.cluster_id)
+                    endpoint = str(vc_rec.get("apiEndpoint") or vc_rec.get("endpoint") or "")
+                    workos_oidc = vc_rec.get("workosOidc")
+                    if isinstance(workos_oidc, dict):
+                        oidc_ok = bool(workos_oidc.get("enabled", False))
+                    else:
+                        oidc_ok = bool(vc_rec.get("oidcEnabled", False))
+                    api_and_oidc_ok = bool(endpoint) and oidc_ok
+                    if not endpoint:
+                        api_remediation = "Tenant vCluster API endpoint is not yet ready; check provisioning status."
+                    elif not oidc_ok:
+                        api_remediation = (
+                            "WorkOS OIDC SSO is disabled on this cluster; enable WorkOS OIDC or request "
+                            "org-admin access reconfiguration before using `forward clusters connect`."
+                        )
+                    else:
+                        api_remediation = ""
+                    doc_checks.append(
+                        {
+                            "check": "tenant_api_and_oidc",
+                            "status": "pass" if api_and_oidc_ok else "warn",
+                            "detail": f"endpoint_present={bool(endpoint)} oidc_enabled={oidc_ok}",
+                            "remediation": api_remediation,
+                        }
+                    )
+                except Exception as exc:
+                    doc_checks.append(
+                        {
+                            "check": "tenant_api_and_oidc",
+                            "status": "warn",
+                            "detail": f"vCluster status unavailable ({type(exc).__name__})",
+                            "remediation": "Run `forward clusters connect <id>` once vCluster control plane is ready.",
+                        }
+                    )
+                safe_cid = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.cluster_id)
+                kc_dir = (
+                    Path(args.kubeconfig_dir).expanduser()
+                    if getattr(args, "kubeconfig_dir", None)
+                    else Path.home() / ".forward" / "kubeconfigs"
+                )
+                kc_file = kc_dir / f"{safe_cid}.yaml"
+                doc_checks.append(
+                    {
+                        "check": "local_kubeconfig_context",
+                        "status": "pass" if kc_file.is_file() else "info",
+                        "detail": str(kc_file) if kc_file.is_file() else "Not configured locally",
+                        "remediation": (
+                            ""
+                            if kc_file.is_file()
+                            else f"Run `forward clusters connect {args.cluster_id}` to configure SSO kubeconfig."
+                        ),
+                    }
+                )
+                return _redact_sensitive_payload(
+                    {
+                        "clusterId": args.cluster_id,
+                        "referenceId": ref_id,
+                        "healthy": all(c["status"] != "fail" for c in doc_checks),
+                        "redacted": True,
+                        "tailscaleRequired": False,
+                        "checks": doc_checks,
+                    }
+                )
+
+        if args.command == "files":
+            if args.action == "upload":
+                fpath = Path(args.path)
+                if not fpath.is_file():
+                    raise FileNotFoundError(f"File not found: {fpath}")
+                content = fpath.read_bytes()
+                res_file = client.upload_file(fpath.name, content, purpose=args.purpose)
+                if isinstance(res_file, dict) and "sha256" not in res_file:
+                    res_file = {**res_file, "localSha256": hashlib.sha256(content).hexdigest()}
+                return res_file
+            if args.action == "list":
+                return client.list_files(purpose=args.purpose)
+            if args.action == "get":
+                return client.get_file(args.file_id)
+            if args.action == "download":
+                raw_bytes = client.download_file_bytes(args.file_id)
+                out_file = Path(args.out).expanduser()
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(raw_bytes)
+                return {
+                    "status": "downloaded",
+                    "fileId": args.file_id,
+                    "outPath": str(out_file),
+                    "bytes": len(raw_bytes),
+                    "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                }
+            if args.action == "delete":
+                return client.delete_file(args.file_id)
+
+        if args.command == "batch":
+            if args.action == "submit":
+                created_batch = client.create_batch(
+                    input_file_id=args.input_file,
+                    endpoint=args.endpoint,
+                    completion_window=args.completion_window,
+                    idempotency_key=idem_key,
+                )
+                bid = str(created_batch.get("id") or "")
+                if args.follow and bid and not _is_terminal_status(created_batch):
+                    poll_kwargs = {
+                        "interval_seconds": args.poll_interval,
+                        "timeout_seconds": args.timeout,
+                    }
+                    if sleep_fn is not None:
+                        poll_kwargs["sleep_fn"] = sleep_fn
+                    return poll_until_terminal(
+                        lambda: client.get_batch(bid),
+                        is_terminal=_is_terminal_status,
+                        **poll_kwargs,
+                    )
+                return created_batch
+            if args.action == "list":
+                return client.list_batches()
+            if args.action == "get":
+                return client.get_batch(args.batch_id)
+            if args.action == "wait":
+                poll_kwargs = {
+                    "interval_seconds": args.poll_interval,
+                    "timeout_seconds": args.timeout,
+                }
+                if sleep_fn is not None:
+                    poll_kwargs["sleep_fn"] = sleep_fn
+                return poll_until_terminal(
+                    lambda: client.get_batch(args.batch_id),
+                    is_terminal=_is_terminal_status,
+                    **poll_kwargs,
+                )
+            if args.action == "cancel":
+                return client.cancel_batch(args.batch_id)
+
+        if args.command == "deployments":
+            if args.action == "list":
+                return client.list_deployments()
+            if args.action == "get":
+                return client.get_deployment(args.deployment_id)
+            if args.action == "create":
+                dep_payload: dict[str, Any] = {
+                    "name": args.name,
+                    "modelId": args.model,
+                    "tier": args.tier,
+                    "gpuCount": args.gpu_count,
+                }
+                min_rep = args.min_replicas if args.min_replicas is not None else args.replicas
+                max_rep = args.max_replicas if args.max_replicas is not None else args.replicas
+                if args.tier == "serverless" and min_rep is None and args.replicas is None:
+                    min_rep = 0
+                if min_rep is not None:
+                    dep_payload["minReplicas"] = min_rep
+                if max_rep is not None:
+                    dep_payload["maxReplicas"] = max_rep
+                if args.node_pool:
+                    dep_payload["nodePool"] = args.node_pool
+                if args.cluster_id:
+                    dep_payload["clusterId"] = args.cluster_id
+                return client.create_deployment(dep_payload, idempotency_key=idem_key)
+            if args.action == "reconcile":
+                return client.reconcile_deployment(args.deployment_id)
+            if args.action == "delete":
+                return client.delete_deployment(args.deployment_id)
+
+        if args.command == "templates":
+            if args.action == "list":
+                return client.list_templates()
+            if args.action == "dry-run":
+                return client.dry_run_template(args.template_id)
+
+        if args.command == "apps":
+            if args.action == "list":
+                return client.list_hosted_apps()
+            if args.action == "get":
+                return client.get_hosted_app(args.slug)
+            if args.action == "approvals":
+                return client.list_hosted_app_approvals(args.slug)
+            if args.action == "decide":
+                return client.decide_hosted_app_approval(
+                    args.slug,
+                    args.approval_id,
+                    decision=args.decision,
+                    note=args.note,
+                )
+
         if args.command == "models" and args.action == "list":
             return client.list_models(hosting_provider=args.hosting)
         if args.command == "inference" and args.action == "test":
@@ -531,19 +1837,31 @@ def run_cli(
             if args.action == "list":
                 return client.list_sandboxes()
             if args.action == "create":
+                resolved_image = args.image_opt or args.image_pos or "forward/sandbox-python:3.13"
+                resolved_name = args.name or _slug_name_from_token("sbx", resolved_image)
+                mem_gib = parse_size_gib(args.memory_gib)
+                disk_gib = max(1, int(round(parse_size_gib(args.disk_gib))))
                 payload: dict[str, Any] = {
-                    "name": args.name,
-                    "image": args.image,
+                    "name": resolved_name,
+                    "image": resolved_image,
                     "vcpus": args.vcpus,
-                    "memoryGib": args.memory_gib,
-                    "diskGib": args.disk_gib,
+                    "memoryGib": int(mem_gib) if mem_gib.is_integer() else mem_gib,
+                    "diskGib": disk_gib,
                     "gpuCount": args.gpu_count,
                 }
+                if args.tags:
+                    payload["networkTags"] = list(args.tags)
                 if args.gpu_type:
                     payload["gpuType"] = args.gpu_type
-                return client.create_sandbox(payload)
+                return client.create_sandbox(payload, idempotency_key=idem_key)
             if args.action == "exec":
-                return client.exec_sandbox(args.sandbox_id, args.cmd, workdir=args.workdir)
+                cmd_tokens = list(args.cmd)
+                if cmd_tokens and cmd_tokens[0] == "--":
+                    cmd_tokens = cmd_tokens[1:]
+                if not cmd_tokens:
+                    raise ValueError("A non-empty command is required for `fwdi sandbox exec`")
+                cmd_str = cmd_tokens[0] if len(cmd_tokens) == 1 else shlex.join(cmd_tokens)
+                return client.exec_sandbox(args.sandbox_id, cmd_str, workdir=args.workdir)
             if args.action == "ssh":
                 if args.cmd:
                     return client.exec_sandbox(args.sandbox_id, args.cmd)
@@ -560,7 +1878,7 @@ def run_cli(
             if args.action == "checkpoint":
                 return client.checkpoint_sandbox(args.sandbox_id)
             if args.action == "snapshot":
-                return client.snapshot_sandbox(args.sandbox_id)
+                return client.snapshot_sandbox(args.sandbox_id, name=args.name)
             if args.action == "terminate":
                 return client.terminate_sandbox(args.sandbox_id)
             if args.action == "fork":
@@ -569,15 +1887,32 @@ def run_cli(
                     count=args.count,
                     with_memory=not args.no_memory,
                     name=args.name,
+                    prefix=args.prefix,
                 )
             if args.action == "upgrade-openshell":
                 return client.upgrade_sandbox_openshell(args.sandbox_id, target_tier=args.tier)
+            if args.action == "network" and args.network_action == "list":
+                return client.list_sandbox_networks()
+            if args.action == "network" and args.network_action == "create":
+                net_name = args.name_opt or args.name_pos
+                if not net_name:
+                    raise ValueError("Network name is required (`forward sandbox network create <name>`)")
+                parsed_rules = [_parse_network_rule(r) for r in args.rules]
+                return client.create_sandbox_network(net_name, rules=parsed_rules)
             if args.action == "network-create":
-                return client.create_sandbox_network(args.name)
+                parsed_rules = [_parse_network_rule(r) for r in args.rules]
+                return client.create_sandbox_network(args.name, rules=parsed_rules)
             if args.action == "tunnel-create":
                 return client.create_sandbox_tunnel(args.sandbox_id, args.port)
+        if args.command == "tunnel" and args.action == "list":
+            return client.list_sandbox_tunnels(args.sandbox_id)
         if args.command == "tunnel" and args.action == "start":
-            return client.create_sandbox_tunnel(args.sandbox_id, args.port, require_auth=not args.no_auth)
+            req_auth = (not args.no_auth) and (args.auth != "none")
+            return client.create_sandbox_tunnel(
+                args.sandbox_id,
+                args.port,
+                require_auth=req_auth,
+            )
         if args.command == "env":
             if args.action == "list":
                 return client.list_environments()
@@ -699,7 +2034,36 @@ def run_cli(
                     eval_payload["externalApiBaseUrl"] = args.external_api_base_url
                 elif args.external_api_base_url:
                     eval_payload["externalApiBaseUrl"] = args.external_api_base_url
-                return client.run_hosted_eval(eval_payload)
+                created_eval = client.run_hosted_eval(eval_payload, idempotency_key=idem_key)
+                eval_id = str(created_eval.get("id") or created_eval.get("runId") or "")
+                final_eval = created_eval
+                if args.follow and eval_id and not _is_terminal_status(created_eval):
+                    poll_kwargs = {
+                        "interval_seconds": args.poll_interval,
+                        "timeout_seconds": args.timeout,
+                    }
+                    if sleep_fn is not None:
+                        poll_kwargs["sleep_fn"] = sleep_fn
+                    final_eval = poll_until_terminal(
+                        lambda: client.get_hosted_eval(eval_id),
+                        is_terminal=_is_terminal_status,
+                        **poll_kwargs,
+                    )
+                if args.min_score is not None:
+                    raw_score = next(
+                        (
+                            final_eval[k]
+                            for k in ("meanReward", "mean_reward", "score", "meanScore", "passRate")
+                            if final_eval.get(k) is not None
+                        ),
+                        None,
+                    )
+                    if raw_score is None or float(raw_score) < float(args.min_score):
+                        raise ValueError(
+                            f"EVAL_GATE_FAILED: evaluation score {raw_score!r} is below required "
+                            f"--min-score={args.min_score}"
+                        )
+                return final_eval
             if args.action == "score":
                 return client.score_non_generative(
                     {
@@ -711,18 +2075,62 @@ def run_cli(
                 )
         if args.command == "traces":
             if args.action == "list":
-                return client.list_traces(source=args.source, max_reward=args.max_reward)
+                combinator, predicates = _parse_trace_filter(args.reward_filter)
+                parsed_max = args.max_reward
+                if parsed_max is None and args.reward_filter:
+                    parsed_max = _parse_reward_filter(args.reward_filter)
+                resolved_source = args.source or args.project
+                resp_trc = client.list_traces(
+                    source=resolved_source,
+                    max_reward=parsed_max,
+                    limit=None if predicates else args.limit,
+                )
+                if predicates and isinstance(resp_trc, dict):
+                    key = "traces" if isinstance(resp_trc.get("traces"), list) else "items"
+                    raw_rows = resp_trc.get(key)
+                    if isinstance(raw_rows, list):
+                        filtered_rows = [
+                            r
+                            for r in raw_rows
+                            if isinstance(r, dict) and _trace_matches_filter(r, combinator, predicates)
+                        ]
+                        if args.limit is not None:
+                            filtered_rows = filtered_rows[: args.limit]
+                        return {**resp_trc, key: filtered_rows}
+                return resp_trc
+            if args.action == "ingest":
+                ing_payload: dict[str, Any] = {
+                    "source": args.source,
+                    "episodeId": args.episode_id,
+                    "runId": args.run_id,
+                    "prompt": args.prompt,
+                    "completion": args.completion,
+                    "modelId": args.model,
+                    "partition": args.partition,
+                    "trainingOptIn": bool(args.training_opt_in),
+                }
+                if args.family_id:
+                    ing_payload["familyId"] = args.family_id
+                if args.reward is not None:
+                    ing_payload["reward"] = args.reward
+                return client.ingest_trace(ing_payload)
             if args.action == "promote":
                 return client.promote_trace(
                     args.trace_id,
                     {"targetKind": args.target_kind, "targetName": args.target_name},
                 )
             if args.action == "export-env":
+                combinator, predicates = _parse_trace_filter(args.reward_filter)
                 parsed_max = args.max_reward
                 if parsed_max is None and args.reward_filter:
                     parsed_max = _parse_reward_filter(args.reward_filter)
-                traces_resp = client.list_traces(source=args.source, max_reward=parsed_max)
+                resolved_source = args.source or args.project
+                traces_resp = client.list_traces(source=resolved_source, max_reward=parsed_max)
                 items = traces_resp.get("traces", traces_resp.get("items", []))
+                if predicates and isinstance(items, list):
+                    items = [
+                        r for r in items if isinstance(r, dict) and _trace_matches_filter(r, combinator, predicates)
+                    ]
                 out_dir = Path(args.out)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 tasks_path = out_dir / "tasks.jsonl"
@@ -748,7 +2156,7 @@ def run_cli(
                             "task_id": str(item.get("id") or f"trace-{idx:04d}"),
                             "prompt": str(prompt_text),
                             "slice_tag": str(item.get("source") or "traces"),
-                            "partition": str(item.get("partition") or "test"),
+                            "partition": str(args.split or item.get("partition") or "test"),
                             "family_id": item.get("familyId") or item.get("family_id"),
                             "metadata": {
                                 "reward": item.get("reward"),
@@ -788,8 +2196,20 @@ def run_cli(
                     raise FileNotFoundError(f"Training config file not found: {cfg_path}")
                 parsed_cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
                 envelope = _normalize_training_submit_payload(parsed_cfg, volume=args.volume)
-                return client.submit_training_job(envelope)
+                return client.submit_training_job(envelope, idempotency_key=idem_key)
             if args.action == "status":
+                if getattr(args, "follow", False):
+                    poll_kwargs = {
+                        "interval_seconds": args.poll_interval,
+                        "timeout_seconds": args.timeout,
+                    }
+                    if sleep_fn is not None:
+                        poll_kwargs["sleep_fn"] = sleep_fn
+                    return poll_until_terminal(
+                        lambda: client.get_training_job(args.job_id),
+                        is_terminal=_is_terminal_status,
+                        **poll_kwargs,
+                    )
                 return client.get_training_job(args.job_id)
             if args.action == "pause":
                 return client.pause_training_job(args.job_id, reason=args.reason)
@@ -802,21 +2222,79 @@ def run_cli(
                     mode=args.mode,
                     adapter_name=args.adapter_name,
                 )
+            if args.action == "list":
+                return client.list_training_jobs()
+            if args.action == "cancel":
+                return client.cancel_training_job(args.job_id)
+            if args.action == "report":
+                return client.get_training_report(args.job_id)
+            if args.action == "events":
+                return client.get_training_events(args.job_id)
+            if args.action == "checkpoints":
+                return client.get_training_checkpoints(args.job_id)
+            if args.action == "datasets":
+                if args.datasets_action == "list":
+                    return client.list_datasets()
+                if args.datasets_action == "get":
+                    return client.get_dataset(args.dataset_id)
+            if args.action == "plans":
+                if args.plans_action == "list":
+                    return client.list_training_plans()
+                if args.plans_action == "get":
+                    return client.get_training_plan(args.plan_id)
+                if args.plans_action == "approve":
+                    return client.approve_training_plan(args.plan_id)
+                if args.plans_action == "submit":
+                    return client.submit_training_plan(args.plan_id)
+            if args.action == "sessions":
+                if args.sessions_action == "capabilities":
+                    return client.get_training_primitive_capabilities()
+                if args.sessions_action == "list":
+                    return client.list_training_sessions()
+                if args.sessions_action == "get":
+                    return client.get_training_session(args.session_id)
+                if args.sessions_action == "futures":
+                    return client.list_training_session_futures(args.session_id)
+                if args.sessions_action == "checkpoints":
+                    return client.list_training_session_checkpoints(args.session_id)
+                if args.sessions_action == "park":
+                    return client.park_training_session(args.session_id)
+                if args.sessions_action == "resume":
+                    return client.resume_training_session(args.session_id)
+                if args.sessions_action == "close":
+                    return client.close_training_session(args.session_id)
         if args.command == "compute":
             if args.action == "skus":
                 return client.list_on_demand_skus()
             if args.action == "list":
-                return client.list_on_demand_allocations()
+                resp = client.list_on_demand_allocations()
+                if args.gpu_filter and isinstance(resp, dict) and isinstance(resp.get("allocations"), list):
+                    needle = str(args.gpu_filter).strip().lower()
+                    filtered = [
+                        a
+                        for a in resp["allocations"]
+                        if isinstance(a, dict)
+                        and needle in str(a.get("skuId") or a.get("sku_id") or a.get("gpuType") or "").lower()
+                    ]
+                    return {**resp, "allocations": filtered, "gpuFilter": args.gpu_filter}
+                return resp
             if args.action == "launch":
+                if args.volume:
+                    raise ValueError(
+                        "Persistent volume attachment (--volume) is not supported on on-demand launch yet; "
+                        "omit --volume and mount object storage inside the workload."
+                    )
+                resolved_name = args.name or _slug_name_from_token("od", args.sku)
                 launch_payload: dict[str, Any] = {
-                    "name": args.name,
+                    "name": resolved_name,
                     "skuId": args.sku,
                     "gpuCount": args.gpus,
                     "region": args.region,
                 }
-                if args.ssh_public_key:
-                    launch_payload["sshPublicKey"] = args.ssh_public_key
-                return client.launch_on_demand(launch_payload)
+                ssh_key = args.ssh_public_key or (_read_default_ssh_public_key() if args.ssh else None)
+                if ssh_key:
+                    launch_payload["sshPublicKey"] = ssh_key
+                return client.launch_on_demand(launch_payload, idempotency_key=idem_key)
             if args.action == "exec":
                 cmd_tokens = list(args.cmd)
                 if cmd_tokens and cmd_tokens[0] == "--":
@@ -834,7 +2312,10 @@ def run_cli(
                 return client.terminate_on_demand(args.allocation_id)
         if args.command == "yield":
             if args.action == "status":
-                return client.get_elastic_yield_policy(args.cluster_id)
+                cid = args.cluster_id_opt or args.cluster_id_pos
+                if not cid:
+                    raise ValueError("Cluster ID is required (`forward yield status <cluster_id>` or `--cluster <id>`)")
+                return client.get_elastic_yield_policy(cid)
             if args.action == "enable":
                 return client.update_elastic_yield_policy(
                     args.cluster_id,
@@ -861,20 +2342,67 @@ def run_cli(
                         "floorPriceUsdPerGpuHour": args.floor_price,
                     }
                 )
+            if args.action == "cert-report":
+                pool_id = args.pool_opt or args.pool_pos
+                partner_resp = client.list_partner_nodes()
+                nodes = partner_resp.get("partnerNodes", partner_resp.get("nodes", []))
+                if pool_id and isinstance(nodes, list):
+                    matched = [
+                        n
+                        for n in nodes
+                        if isinstance(n, dict)
+                        and pool_id in {str(n.get("id") or ""), str(n.get("poolId") or ""), str(n.get("name") or "")}
+                    ]
+                    return {"poolId": pool_id, "partnerNodes": matched, "matchedCount": len(matched)}
+                return partner_resp
         raise ValueError(f"Unhandled command: {args.command}")
     finally:
         if should_close:
             client.close()
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def run_cli(
+    argv: Sequence[str] | None = None,
+    *,
+    client_override: ForwardClient | None = None,
+    config_path: Path | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> dict[str, Any]:
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    return _run_parsed_args(
+        args,
+        client_override=client_override,
+        config_path=config_path,
+        sleep_fn=sleep_fn,
+    )
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    client_override: ForwardClient | None = None,
+    config_path: Path | None = None,
+) -> int:
+    parser = build_parser()
     try:
-        result = run_cli(argv)
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else int(CLIExitCode.USAGE)
+
+    try:
+        result = _run_parsed_args(args, client_override=client_override, config_path=config_path)
     except Exception as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
-    print(json.dumps(result, indent=2))
-    return 0
+        err = classify_exception(exc)
+        print(json.dumps(err.to_dict(), indent=2), file=sys.stderr)
+        return int(err.exit_code)
+
+    if not getattr(args, "quiet", False):
+        fmt: OutputFormat = getattr(args, "output_format", "json")
+        raw_fields = getattr(args, "fields", None)
+        fields = [f.strip() for f in raw_fields.split(",") if f.strip()] if isinstance(raw_fields, str) else None
+        print(format_output(result, output_format=fmt, fields=fields))
+    return int(CLIExitCode.OK)
 
 
 if __name__ == "__main__":

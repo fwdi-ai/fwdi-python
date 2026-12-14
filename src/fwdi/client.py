@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -42,7 +43,11 @@ def _build_agent_payload(
         "latency_class": latency_class,
     }
     if budget is not None:
-        payload["budget"] = dict(budget)
+        merged_budget = dict(budget)
+        if max_acu is not None:
+            merged_budget["max_acu"] = float(max_acu)
+            merged_budget.pop("max_credits", None)
+        payload["budget"] = merged_budget
     elif max_acu is not None:
         payload["budget"] = {"max_acu": float(max_acu)}
     if context is not None:
@@ -151,8 +156,14 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def submit_training_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/training/jobs", json=spec)
+    def submit_training_job(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/training/jobs", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
 
@@ -231,6 +242,164 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    def get_agent_catalog(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/catalog")
+        r.raise_for_status()
+        return r.json()
+
+    def list_agent_runs(self, *, limit: int = 20) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/runs", params={"limit": limit})
+        r.raise_for_status()
+        return r.json()
+
+    def get_agent_run_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any]:
+        r = self._client.get(f"/v1/agent/runs/by-idempotency/{idempotency_key}")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_agent_run(self, run_id: str) -> dict[str, Any]:
+        r = self._client.post(f"/v1/agent/runs/{run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    # --- MCP Connections & Agent Vaults (FCLI-10) ---
+
+    def list_mcp_servers(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/mcp-servers")
+        r.raise_for_status()
+        return r.json()
+
+    def verify_mcp_server(self, server_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/mcp-servers/{server_id}:verify")
+        r.raise_for_status()
+        return r.json()
+
+    def disconnect_mcp_server(self, server_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/mcp-servers/{server_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_vaults(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/vaults")
+        r.raise_for_status()
+        return r.json()
+
+    def get_vault(self, vault_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/vaults/{vault_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_vault_files(self, vault_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/vaults/{vault_id}/files")
+        r.raise_for_status()
+        return r.json()
+
+    def presign_vault_upload(
+        self,
+        vault_id: str,
+        *,
+        filename: str,
+        content_type: str = "application/octet-stream",
+        ttl_seconds: int = 900,
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/agents/vaults/{vault_id}/presign-upload",
+            json={"filename": filename, "contentType": content_type, "ttlSeconds": ttl_seconds},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def upload_vault_file(
+        self,
+        vault_id: str,
+        file_path: str | Path,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int = 50 * 1024 * 1024,
+    ) -> dict[str, Any]:
+        import base64
+        import hashlib
+
+        path = Path(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Vault upload file not found: {path}")
+        size = path.stat().st_size
+        if size > max_bytes:
+            raise ValueError(
+                f"VAULT_UPLOAD_TOO_LARGE: file {path.name!r} is {size} bytes, "
+                f"exceeding bounded limit {max_bytes} bytes."
+            )
+        content = path.read_bytes()
+        sha256_hex = hashlib.sha256(content).hexdigest()
+        # Use TUS 1.0.0 creation-with-upload so the server persists the file into vault metadata
+        # (visible in `vault files` and removable via `vault delete-file`) without exposing presigned URLs.
+        tus_payload = {
+            "filename": path.name,
+            "contentType": content_type,
+            "sizeBytes": len(content),
+            "contentBase64": base64.b64encode(content).decode("ascii"),
+        }
+        try:
+            r = self._grid_client.post(
+                f"/v1/agents/vaults/{vault_id}/tus",
+                json=tus_payload,
+                headers={"Tus-Resumable": "1.0.0"},
+            )
+            r.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            raise RuntimeError(
+                f"VAULT_UPLOAD_FAILED: vault upload rejected with HTTP {status_code} (details redacted)."
+            ) from None
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"VAULT_UPLOAD_FAILED: transport error ({type(exc).__name__}).") from None
+
+        data = r.json()
+        file_rec = data.get("file") if isinstance(data, dict) else None
+        upload_id = str(data.get("uploadId") or "") if isinstance(data, dict) else ""
+        if file_rec is None and upload_id and not bool(data.get("completed")):
+            # Finalize zero-byte or unfinalized TUS sessions cleanly so vault metadata is persisted.
+            try:
+                p_resp = self._grid_client.patch(
+                    f"/v1/agents/vaults/{vault_id}/tus/{upload_id}",
+                    json={"offset": int(data.get("offset") or 0), "chunkBase64": ""},
+                    headers={"Tus-Resumable": "1.0.0", "Upload-Offset": str(int(data.get("offset") or 0))},
+                )
+                p_resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise RuntimeError(
+                    f"VAULT_UPLOAD_FAILED: vault finalization rejected with HTTP {exc.response.status_code} "
+                    "(details redacted)."
+                ) from None
+            except httpx.HTTPError as exc:
+                raise RuntimeError(f"VAULT_UPLOAD_FAILED: transport error ({type(exc).__name__}).") from None
+            if p_resp.content:
+                p_data = p_resp.json()
+                if isinstance(p_data, dict):
+                    file_rec = p_data.get("file") or file_rec
+
+        file_id = (
+            str(file_rec.get("fileId") or file_rec.get("id") or "")
+            if isinstance(file_rec, dict)
+            else str(r.headers.get("X-Vault-File-Id") or "")
+        )
+        return {
+            "status": "uploaded",
+            "vaultId": str(data.get("vaultId") or vault_id) if isinstance(data, dict) else vault_id,
+            "uploadId": upload_id,
+            "fileId": file_id or None,
+            "filename": path.name,
+            "objectKey": (file_rec.get("s3Key") or file_rec.get("objectKey")) if isinstance(file_rec, dict) else None,
+            "uri": (file_rec.get("s3Uri") or file_rec.get("uri")) if isinstance(file_rec, dict) else None,
+            "bytes": len(content),
+            "sha256": sha256_hex,
+        }
+
+    def delete_vault_file(self, vault_id: str, file_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/vaults/{vault_id}/files/{file_id}")
+        r.raise_for_status()
+        return r.json()
+
     # --- Forward 2.0 Sandboxes (Control Plane) ---
 
     def list_sandboxes(self) -> dict[str, Any]:
@@ -243,8 +412,14 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def create_sandbox(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/sandboxes", json=spec)
+    def create_sandbox(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/sandboxes", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
 
@@ -268,8 +443,9 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def snapshot_sandbox(self, sandbox_id: str) -> dict[str, Any]:
-        r = self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/snapshot")
+    def snapshot_sandbox(self, sandbox_id: str, *, name: str | None = None) -> dict[str, Any]:
+        body = {"name": name} if name else None
+        r = self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/snapshot", json=body)
         r.raise_for_status()
         return r.json()
 
@@ -280,10 +456,14 @@ class ForwardClient:
         count: int = 1,
         with_memory: bool = True,
         name: str | None = None,
+        prefix: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"count": count, "withMemory": with_memory}
-        if name:
-            body["name"] = name
+        resolved_name = name or prefix
+        if resolved_name:
+            body["name"] = resolved_name
+        if prefix:
+            body["prefix"] = prefix
         r = self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/fork", json=body)
         r.raise_for_status()
         return r.json()
@@ -300,10 +480,17 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def create_sandbox_tunnel(self, sandbox_id: str, target_port: int, *, require_auth: bool = True) -> dict[str, Any]:
+    def create_sandbox_tunnel(
+        self,
+        sandbox_id: str,
+        target_port: int,
+        *,
+        require_auth: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"targetPort": target_port, "requireAuth": require_auth}
         r = self._grid_client.post(
             f"/v1/sandboxes/{sandbox_id}/tunnels",
-            json={"targetPort": target_port, "requireAuth": require_auth},
+            json=body,
         )
         r.raise_for_status()
         return r.json()
@@ -344,10 +531,26 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def run_hosted_eval(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/evaluations/hosted", json=spec)
+    def run_hosted_eval(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/evaluations/hosted", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
+
+    def get_hosted_eval(self, run_id: str) -> dict[str, Any]:
+        """Look up a hosted evaluation run status from `GET /v1/evaluations/hosted`."""
+        listing = self.list_hosted_evals()
+        runs = listing.get("runs", listing.get("items", []))
+        if isinstance(runs, list):
+            for item in runs:
+                if isinstance(item, dict) and str(item.get("id") or item.get("runId") or "") == run_id:
+                    return item
+        raise KeyError(f"Hosted evaluation run '{run_id}' not found")
 
     def get_eval_leaderboard(self, *, environment_slug: str | None = None) -> dict[str, Any]:
         params = {"environmentSlug": environment_slug} if environment_slug else None
@@ -357,15 +560,29 @@ class ForwardClient:
 
     # --- Forward 2.0 Traces ---
 
-    def list_traces(self, *, source: str | None = None, max_reward: float | None = None) -> dict[str, Any]:
+    def list_traces(
+        self,
+        *,
+        source: str | None = None,
+        max_reward: float | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if source is not None:
             params["source"] = source
         if max_reward is not None:
             params["maxReward"] = max_reward
+        if limit is not None:
+            params["limit"] = int(limit)
         r = self._grid_client.get("/v1/traces", params=params or None)
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        if limit is not None and isinstance(data, dict):
+            if isinstance(data.get("traces"), list):
+                data = {**data, "traces": data["traces"][: int(limit)]}
+            elif isinstance(data.get("items"), list):
+                data = {**data, "items": data["items"][: int(limit)]}
+        return data
 
     def ingest_trace(self, spec: dict[str, Any]) -> dict[str, Any]:
         r = self._grid_client.post("/v1/traces", json=spec)
@@ -431,8 +648,14 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def launch_on_demand(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.post("/v1/clusters/on-demand/launch", json=spec)
+    def launch_on_demand(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/clusters/on-demand/launch", json=spec, headers=headers)
         r.raise_for_status()
         return r.json()
 
@@ -492,6 +715,335 @@ class ForwardClient:
 
     def heartbeat_partner_node(self, node_id: str, spec: dict[str, Any]) -> dict[str, Any]:
         r = self._grid_client.post(f"/v1/exchange/partner-nodes/{node_id}/heartbeat", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    # --- Workspace Entitlements, Usage & Dedicated AI Clusters (ENG-9105 / DAC-17) ---
+
+    def get_entitlements_summary(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/access-control/entitlements/summary")
+        r.raise_for_status()
+        return r.json()
+
+    def get_usage_summary(
+        self,
+        *,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {}
+        if from_ts:
+            params["from"] = from_ts
+        if to_ts:
+            params["to"] = to_ts
+        r = self._grid_client.get("/v1/usage", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def get_usage_alerts(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/usage/alerts")
+        r.raise_for_status()
+        return r.json()
+
+    def list_clusters(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/clusters")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_kubeconfig(
+        self,
+        cluster_id: str,
+        *,
+        auth_mode: str = "workos_oidc",
+    ) -> dict[str, Any]:
+        api_auth_mode = "token" if auth_mode == "bearer" else auth_mode
+        params = {"authMode": api_auth_mode} if api_auth_mode else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/kubeconfig", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_ssh(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/ssh")
+        r.raise_for_status()
+        return r.json()
+
+    def quote_cluster(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/clusters/quote", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_validation_runs(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_logs(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/logs")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_vcluster(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/vcluster")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_provisioning_status(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/provisioning-status")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Files, File-Backed Batches & Dedicated Inference Deployments (FCLI-06) ---
+
+    def upload_file(self, filename: str, content: bytes, *, purpose: str = "batch") -> dict[str, Any]:
+        r = self._grid_client.post(
+            "/v1/files",
+            files={"file": (filename, content)},
+            data={"purpose": purpose},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def list_files(self, *, purpose: str | None = None) -> dict[str, Any]:
+        params = {"purpose": purpose} if purpose else None
+        r = self._grid_client.get("/v1/files", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_file(self, file_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/files/{file_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def download_file_bytes(self, file_id: str) -> bytes:
+        r = self._grid_client.get(f"/v1/files/{file_id}/content")
+        r.raise_for_status()
+        return bytes(r.content)
+
+    def delete_file(self, file_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/files/{file_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def create_batch(
+        self,
+        *,
+        input_file_id: str,
+        endpoint: str = "/v1/chat/completions",
+        completion_window: str = "24h",
+        metadata: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "input_file_id": input_file_id,
+            "endpoint": endpoint,
+            "completion_window": completion_window,
+        }
+        if metadata:
+            payload["metadata"] = dict(metadata)
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/batches", json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def list_batches(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/batches")
+        r.raise_for_status()
+        return r.json()
+
+    def get_batch(self, batch_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/batches/{batch_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_batch(self, batch_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/batches/{batch_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    def list_deployments(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/deployments")
+        r.raise_for_status()
+        return r.json()
+
+    def get_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/deployments/{deployment_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def create_deployment(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/deployments", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def reconcile_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/deployments/{deployment_id}/reconcile")
+        r.raise_for_status()
+        return r.json()
+
+    def delete_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/deployments/{deployment_id}")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Training Lifecycle, Datasets, Auto-Training Plans & Native Sessions (FCLI-07 / FCLI-08) ---
+
+    def list_training_jobs(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/jobs")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_training_job(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/jobs/{job_id}:cancel")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_report(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/report")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_events(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/events")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_checkpoints(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/checkpoints")
+        r.raise_for_status()
+        return r.json()
+
+    def list_datasets(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/datasets")
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset(self, dataset_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/datasets/{dataset_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_plans(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/plans")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/plans/{plan_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def approve_training_plan(self, plan_id: str, *, notes: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"notes": notes} if notes is not None else {}
+        r = self._grid_client.post(f"/v1/training/plans/{plan_id}:approve", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def submit_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/plans/{plan_id}:submit")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_primitive_capabilities(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/primitives/capabilities")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_sessions(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/primitives/sessions")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_session_futures(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}/futures")
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_session_checkpoints(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}/checkpoints")
+        r.raise_for_status()
+        return r.json()
+
+    def park_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/primitives/sessions/{session_id}:park")
+        r.raise_for_status()
+        return r.json()
+
+    def resume_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/primitives/sessions/{session_id}:resume")
+        r.raise_for_status()
+        return r.json()
+
+    def close_training_session(self, session_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/training/primitives/sessions/{session_id}")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Agent Templates, Hosted Apps & Sandbox Networks/Tunnels (FCLI-11 / FCLI-12) ---
+
+    def list_sandbox_networks(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/sandboxes/networks")
+        r.raise_for_status()
+        return r.json()
+
+    def list_sandbox_tunnels(self, sandbox_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/sandboxes/{sandbox_id}/tunnels")
+        r.raise_for_status()
+        return r.json()
+
+    def list_templates(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/templates")
+        r.raise_for_status()
+        return r.json()
+
+    def dry_run_template(self, template_id: str, spec: dict[str, Any] | None = None) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        r = self._grid_client.post(f"/v1/templates/{cleaned}:dry-run", json=spec or {})
+        r.raise_for_status()
+        return r.json()
+
+    def list_hosted_apps(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/apps")
+        r.raise_for_status()
+        return r.json()
+
+    def get_hosted_app(self, slug: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/apps/{slug}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_hosted_app_approvals(self, slug: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/apps/{slug}/approvals")
+        r.raise_for_status()
+        return r.json()
+
+    def decide_hosted_app_approval(
+        self,
+        slug: str,
+        approval_id: str,
+        *,
+        decision: str,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"decision": decision}
+        if note is not None:
+            body["notes"] = note
+        r = self._grid_client.post(f"/v1/agents/apps/{slug}/approvals/{approval_id}/decide", json=body)
         r.raise_for_status()
         return r.json()
 

@@ -34,6 +34,7 @@ classifiers = [
 dependencies = [
     "httpx>=0.28",
     "pydantic>=2.10",
+    "pyyaml>=6.0",
 ]
 
 [project.urls]
