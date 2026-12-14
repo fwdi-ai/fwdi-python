@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -42,7 +43,11 @@ def _build_agent_payload(
         "latency_class": latency_class,
     }
     if budget is not None:
-        payload["budget"] = dict(budget)
+        merged_budget = dict(budget)
+        if max_acu is not None:
+            merged_budget["max_acu"] = float(max_acu)
+            merged_budget.pop("max_credits", None)
+        payload["budget"] = merged_budget
     elif max_acu is not None:
         payload["budget"] = {"max_acu": float(max_acu)}
     if context is not None:
@@ -234,6 +239,164 @@ class ForwardClient:
         if note is not None:
             body["note"] = note
         r = self._client.post(f"/v1/agent/runs/{run_id}/resume", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def get_agent_catalog(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/catalog")
+        r.raise_for_status()
+        return r.json()
+
+    def list_agent_runs(self, *, limit: int = 20) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/runs", params={"limit": limit})
+        r.raise_for_status()
+        return r.json()
+
+    def get_agent_run_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any]:
+        r = self._client.get(f"/v1/agent/runs/by-idempotency/{idempotency_key}")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_agent_run(self, run_id: str) -> dict[str, Any]:
+        r = self._client.post(f"/v1/agent/runs/{run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    # --- MCP Connections & Agent Vaults (FCLI-10) ---
+
+    def list_mcp_servers(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/mcp-servers")
+        r.raise_for_status()
+        return r.json()
+
+    def verify_mcp_server(self, server_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/mcp-servers/{server_id}:verify")
+        r.raise_for_status()
+        return r.json()
+
+    def disconnect_mcp_server(self, server_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/mcp-servers/{server_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_vaults(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/vaults")
+        r.raise_for_status()
+        return r.json()
+
+    def get_vault(self, vault_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/vaults/{vault_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def list_vault_files(self, vault_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/vaults/{vault_id}/files")
+        r.raise_for_status()
+        return r.json()
+
+    def presign_vault_upload(
+        self,
+        vault_id: str,
+        *,
+        filename: str,
+        content_type: str = "application/octet-stream",
+        ttl_seconds: int = 900,
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/agents/vaults/{vault_id}/presign-upload",
+            json={"filename": filename, "contentType": content_type, "ttlSeconds": ttl_seconds},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def upload_vault_file(
+        self,
+        vault_id: str,
+        file_path: str | Path,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int = 50 * 1024 * 1024,
+    ) -> dict[str, Any]:
+        import base64
+        import hashlib
+
+        path = Path(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Vault upload file not found: {path}")
+        size = path.stat().st_size
+        if size > max_bytes:
+            raise ValueError(
+                f"VAULT_UPLOAD_TOO_LARGE: file {path.name!r} is {size} bytes, "
+                f"exceeding bounded limit {max_bytes} bytes."
+            )
+        content = path.read_bytes()
+        sha256_hex = hashlib.sha256(content).hexdigest()
+        # Use TUS 1.0.0 creation-with-upload so the server persists the file into vault metadata
+        # (visible in `vault files` and removable via `vault delete-file`) without exposing presigned URLs.
+        tus_payload = {
+            "filename": path.name,
+            "contentType": content_type,
+            "sizeBytes": len(content),
+            "contentBase64": base64.b64encode(content).decode("ascii"),
+        }
+        try:
+            r = self._grid_client.post(
+                f"/v1/agents/vaults/{vault_id}/tus",
+                json=tus_payload,
+                headers={"Tus-Resumable": "1.0.0"},
+            )
+            r.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            raise RuntimeError(
+                f"VAULT_UPLOAD_FAILED: vault upload rejected with HTTP {status_code} (details redacted)."
+            ) from None
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"VAULT_UPLOAD_FAILED: transport error ({type(exc).__name__}).") from None
+
+        data = r.json()
+        file_rec = data.get("file") if isinstance(data, dict) else None
+        upload_id = str(data.get("uploadId") or "") if isinstance(data, dict) else ""
+        if file_rec is None and upload_id and not bool(data.get("completed")):
+            # Finalize zero-byte or unfinalized TUS sessions cleanly so vault metadata is persisted.
+            try:
+                p_resp = self._grid_client.patch(
+                    f"/v1/agents/vaults/{vault_id}/tus/{upload_id}",
+                    json={"offset": int(data.get("offset") or 0), "chunkBase64": ""},
+                    headers={"Tus-Resumable": "1.0.0", "Upload-Offset": str(int(data.get("offset") or 0))},
+                )
+                p_resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise RuntimeError(
+                    f"VAULT_UPLOAD_FAILED: vault finalization rejected with HTTP {exc.response.status_code} "
+                    "(details redacted)."
+                ) from None
+            except httpx.HTTPError as exc:
+                raise RuntimeError(f"VAULT_UPLOAD_FAILED: transport error ({type(exc).__name__}).") from None
+            if p_resp.content:
+                p_data = p_resp.json()
+                if isinstance(p_data, dict):
+                    file_rec = p_data.get("file") or file_rec
+
+        file_id = (
+            str(file_rec.get("fileId") or file_rec.get("id") or "")
+            if isinstance(file_rec, dict)
+            else str(r.headers.get("X-Vault-File-Id") or "")
+        )
+        return {
+            "status": "uploaded",
+            "vaultId": str(data.get("vaultId") or vault_id) if isinstance(data, dict) else vault_id,
+            "uploadId": upload_id,
+            "fileId": file_id or None,
+            "filename": path.name,
+            "objectKey": (file_rec.get("s3Key") or file_rec.get("objectKey")) if isinstance(file_rec, dict) else None,
+            "uri": (file_rec.get("s3Uri") or file_rec.get("uri")) if isinstance(file_rec, dict) else None,
+            "bytes": len(content),
+            "sha256": sha256_hex,
+        }
+
+    def delete_vault_file(self, vault_id: str, file_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/vaults/{vault_id}/files/{file_id}")
         r.raise_for_status()
         return r.json()
 
@@ -621,6 +784,16 @@ class ForwardClient:
 
     def get_cluster_logs(self, cluster_id: str) -> dict[str, Any]:
         r = self._grid_client.get(f"/v1/clusters/{cluster_id}/logs")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_vcluster(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/vcluster")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_provisioning_status(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/provisioning-status")
         r.raise_for_status()
         return r.json()
 
