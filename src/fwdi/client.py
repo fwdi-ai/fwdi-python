@@ -88,9 +88,13 @@ class ForwardClient:
     ) -> None:
         self.base_url = _normalize_api_base(base_url)
         self.grid_base_url = _normalize_api_base(grid_base_url or _default_grid_base_url(self.base_url))
-        headers: dict[str, str] = {"Authorization": f"Bearer {api_key}"}
+        headers: dict[str, str] = {}
+        if api_key and api_key.strip():
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
         grid_credential = grid_token if grid_token is not None else api_key
-        grid_headers: dict[str, str] = {"Authorization": f"Bearer {grid_credential}"}
+        grid_headers: dict[str, str] = {}
+        if grid_credential and grid_credential.strip():
+            grid_headers["Authorization"] = f"Bearer {grid_credential.strip()}"
         if org_id:
             headers["X-Organization-Id"] = org_id
             headers["X-Forward-Org-Id"] = org_id
@@ -1434,7 +1438,9 @@ class AsyncForwardClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = _normalize_api_base(base_url)
-        headers: dict[str, str] = {"Authorization": f"Bearer {api_key}"}
+        headers: dict[str, str] = {}
+        if api_key and api_key.strip():
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
         if org_id:
             headers["X-Organization-Id"] = org_id
             headers["X-Forward-Org-Id"] = org_id
