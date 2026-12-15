@@ -15,6 +15,11 @@ from fwdi.cluster_ops import (
     run_managed_helm_install,
 )
 from fwdi.contracts import CLIExitCode, OutputFormat, StructuredCliError, format_output, mask_secret
+from fwdi.docs_parity import (
+    extract_cli_commands_from_markdown,
+    extract_cli_commands_from_shell_script,
+    verify_docs_parity,
+)
 from fwdi.helm_preflight import (
     MANAGED_ADDON_SUMMARY,
     HelmPreflightFinding,
@@ -23,6 +28,7 @@ from fwdi.helm_preflight import (
     analyze_rendered_helm_text,
 )
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, WorkflowSpec, compute_coverage_scorecard
+from fwdi.qualification import evaluate_release_qualification, render_scorecard_markdown
 from fwdi.training import (
     APIFuture,
     AsyncAPIFuture,
@@ -33,8 +39,23 @@ from fwdi.training import (
     ServiceClient,
     TrainingClient,
 )
+from fwdi.workspace_ops import (
+    ALLOWED_NAMESPACE_ROLES,
+    build_addon_lifecycle_plan,
+    build_cluster_namespace_delegation,
+    build_support_bundle,
+    compute_policy_diff,
+    compute_yield_policy_diff,
+    list_cluster_namespace_delegations,
+    parse_usage_export,
+    revoke_cluster_namespace_delegation,
+    rotate_workspace_key,
+    sanitize_support_text,
+    suggest_helm_values_diff,
+)
 
 __all__ = [
+    "ALLOWED_NAMESPACE_ROLES",
     "APIFuture",
     "AsyncAPIFuture",
     "AsyncForwardClient",
@@ -60,14 +81,30 @@ __all__ = [
     "adapt_rendered_helm_manifests",
     "analyze_rendered_helm_manifests",
     "analyze_rendered_helm_text",
+    "build_addon_lifecycle_plan",
+    "build_cluster_namespace_delegation",
     "build_exec_kubeconfig",
+    "build_support_bundle",
     "cli_main",
     "compute_coverage_scorecard",
+    "compute_policy_diff",
+    "compute_yield_policy_diff",
+    "evaluate_release_qualification",
     "explain_policy_error",
+    "extract_cli_commands_from_markdown",
+    "extract_cli_commands_from_shell_script",
     "format_output",
+    "list_cluster_namespace_delegations",
     "mask_secret",
+    "parse_usage_export",
+    "render_scorecard_markdown",
     "resolve_exec_credential",
+    "revoke_cluster_namespace_delegation",
+    "rotate_workspace_key",
     "run_cli",
     "run_live_cluster_doctor_checks",
     "run_managed_helm_install",
+    "sanitize_support_text",
+    "suggest_helm_values_diff",
+    "verify_docs_parity",
 ]

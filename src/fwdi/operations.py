@@ -293,11 +293,21 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
     WorkflowSpec(
         workflow_id="C5",
         scope="compute",
-        name="Run offline Helm compatibility preflight and inspect managed add-ons for semi-managed clusters",
+        name=(
+            "Run Helm compatibility preflight/values diff, managed add-on lifecycle, and cluster health/SLA/maintenance"
+        ),
         critical=False,
-        cli_command="forward clusters helm preflight <manifests.yaml> / forward clusters addons list",
+        cli_command=(
+            "forward clusters helm check|post-renderer|install / "
+            "forward clusters addons|health|events|sla|maintenance|access"
+        ),
         sdk_method="fwdi.helm_preflight.analyze_rendered_helm_text",
-        api_endpoints=(),
+        api_endpoints=(
+            "GET /v1/clusters/{id}/observability",
+            "GET /v1/clusters/{id}/contract-delivery/snapshot",
+            "GET /v1/clusters/{id}/upgrade-paths",
+            "PUT /v1/clusters/{id}/maintenance-policy",
+        ),
         required_entitlement_keys=("ent_fwdi_ai_cluster_custom_stack",),
         status="implemented",
     ),
@@ -305,22 +315,43 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
     WorkflowSpec(
         workflow_id="W1",
         scope="workspace",
-        name="Authenticate, manage profiles, and inspect masked credential status",
+        name="Authenticate, manage profiles, rotate scoped API keys, and inspect onboarding/settings",
         critical=True,
-        cli_command="forward auth login|logout|status|whoami",
-        sdk_method="ForwardClient.health",
-        api_endpoints=("GET /health", "GET /v1/access-control/entitlements/summary"),
+        cli_command=(
+            "forward auth login|logout|status|whoami / "
+            "forward keys list|create|rotate|revoke / forward onboarding|settings"
+        ),
+        sdk_method="ForwardClient.list_keys",
+        api_endpoints=(
+            "GET /health",
+            "GET /v1/access-control/entitlements/summary",
+            "GET /v1/keys",
+            "POST /v1/keys",
+            "DELETE /v1/keys/{id}",
+            "GET /v1/onboarding/status",
+            "GET /v1/settings/organization",
+        ),
         required_entitlement_keys=(),
         status="implemented",
     ),
     WorkflowSpec(
         workflow_id="W2",
         scope="workspace",
-        name="Manage named workspace contexts (profile, org ID, base URLs)",
+        name="Manage named workspace contexts, governance/routing policies, audit export, and quota webhooks",
         critical=True,
-        cli_command="forward context list|current|use|set",
-        sdk_method="ForwardClient",
-        api_endpoints=(),
+        cli_command=(
+            "forward context list|current|use|set / forward policy governance|routing / "
+            "forward audit export / forward webhooks quota"
+        ),
+        sdk_method="ForwardClient.get_governance_policy",
+        api_endpoints=(
+            "GET /v1/governance/policy",
+            "PUT /v1/governance/policy",
+            "GET /v1/policies/routing",
+            "PUT /v1/policies/routing",
+            "GET /v1/audit/export",
+            "POST /v1/webhooks/quota",
+        ),
         required_entitlement_keys=(),
         status="implemented",
     ),
@@ -329,7 +360,7 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
         scope="workspace",
         name="Discover enabled account capabilities and CLI automation coverage",
         critical=True,
-        cli_command="forward capabilities [--scorecard]",
+        cli_command="forward capabilities [--scorecard] / forward qualify scorecard|docs-parity",
         sdk_method="ForwardClient.get_entitlements_summary",
         api_endpoints=("GET /v1/access-control/entitlements/summary",),
         required_entitlement_keys=(),
@@ -338,32 +369,42 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
     WorkflowSpec(
         workflow_id="W4",
         scope="workspace",
-        name="Run end-to-end local and API preflight diagnostics",
+        name="Run end-to-end local/API diagnostics, public service status, and redacted support bundles",
         critical=True,
-        cli_command="forward doctor",
-        sdk_method="ForwardClient.health",
-        api_endpoints=("GET /health",),
+        cli_command="forward doctor / forward status / forward support bundle --request-id <id>",
+        sdk_method="ForwardClient.get_public_status",
+        api_endpoints=("GET /health", "GET /v1/status/public"),
         required_entitlement_keys=(),
         status="implemented",
     ),
     WorkflowSpec(
         workflow_id="W5",
         scope="workspace",
-        name="Inspect workspace usage summaries and quota alerts",
+        name=(
+            "Inspect workspace usage summaries, quota ledger, per-run receipts, alerts, "
+            "and decimal-exact CSV/JSON exports"
+        ),
         critical=True,
-        cli_command="forward usage summary|alerts",
+        cli_command="forward usage summary|alerts|quota|run|export|check",
         sdk_method="ForwardClient.get_usage_summary",
-        api_endpoints=("GET /v1/usage", "GET /v1/usage/alerts"),
+        api_endpoints=(
+            "GET /v1/usage",
+            "GET /v1/usage/alerts",
+            "GET /v1/usage/quota",
+            "GET /v1/usage/runs/{id}",
+            "GET /v1/usage/export",
+            "POST /v1/usage/authorization-check",
+        ),
         required_entitlement_keys=(),
         status="implemented",
     ),
-    # --- Elastic Yield & Partner Supply (E1..E5) ---
+    # --- Elastic Yield, Marketplace, Reseller & Partner Supply (E1..E5) ---
     WorkflowSpec(
         workflow_id="E1",
         scope="elastic_yield",
-        name="Inspect Mode 1 P0a Elastic Yield lending status for a cluster",
+        name="Inspect & diff Mode 1 P0a Elastic Yield lending status and sovereign/root-access eligibility",
         critical=True,
-        cli_command="forward yield status <cluster_id>",
+        cli_command="forward yield status|diff <cluster_id>",
         sdk_method="ForwardClient.get_elastic_yield_policy",
         api_endpoints=("GET /v1/exchange/elastic-yield/clusters/{id}",),
         required_entitlement_keys=("ent_fwdi_ai_cluster_gke_slurm",),
@@ -383,33 +424,55 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
     WorkflowSpec(
         workflow_id="E3",
         scope="elastic_yield",
-        name="Trigger <5s P0 priority capacity reclaim",
+        name="Trigger <5s P0 priority capacity reclaim and operate Exchange marketplace listings/leases & AWS grants",
         critical=True,
-        cli_command="forward yield reclaim <cluster_id>",
+        cli_command=(
+            "forward yield reclaim <cluster_id> / "
+            "forward marketplace listings|access-requests|servers|lease / forward grants aws"
+        ),
         sdk_method="ForwardClient.reclaim_elastic_yield_cluster",
-        api_endpoints=("POST /v1/exchange/elastic-yield/clusters/{id}/reclaim",),
+        api_endpoints=(
+            "POST /v1/exchange/elastic-yield/clusters/{id}/reclaim",
+            "GET /v1/exchange/listings",
+            "POST /v1/exchange/access-requests",
+            "GET /v1/marketplace/servers",
+            "POST /v1/marketplace/servers/{id}/lease",
+            "POST /v1/aws-connections/grants",
+        ),
         required_entitlement_keys=("ent_fwdi_ai_cluster_gke_slurm",),
         status="implemented",
     ),
     WorkflowSpec(
         workflow_id="E4",
         scope="elastic_yield",
-        name="Enroll Mode 2 external partner supply for 4-Gate certification",
+        name="Enroll and operate Mode 2 external partner supply for 4-Gate certification",
         critical=False,
-        cli_command="forward yield enroll-partner",
+        cli_command="forward yield enroll-partner / forward yield partner list|heartbeat|certify",
         sdk_method="ForwardClient.enroll_partner_node",
-        api_endpoints=("POST /v1/exchange/partner-nodes",),
+        api_endpoints=(
+            "POST /v1/exchange/partner-nodes",
+            "POST /v1/exchange/partner-nodes/{id}/heartbeat",
+            "POST /v1/exchange/partner-nodes/{id}/certify",
+        ),
         required_entitlement_keys=("ent_fwdi_partner_capacity_lease",),
         status="implemented",
     ),
     WorkflowSpec(
         workflow_id="E5",
         scope="elastic_yield",
-        name="Inspect Mode 2 Forward Verified 4-Gate certification reports",
+        name="Inspect 4-Gate certification reports and operate authorized Mode 2B reseller child delegations",
         critical=False,
-        cli_command="forward yield cert-report [--pool <pool_id>]",
-        sdk_method="ForwardClient.list_partner_nodes",
-        api_endpoints=("GET /v1/exchange/partner-nodes",),
+        cli_command=(
+            "forward yield cert-report / forward reseller sub-orgs|allocations|suspend / forward clusters access"
+        ),
+        sdk_method="ForwardClient.list_reseller_allocations",
+        api_endpoints=(
+            "GET /v1/exchange/partner-nodes",
+            "POST /v1/reseller/sub-organizations",
+            "GET /v1/reseller/allocations",
+            "POST /v1/reseller/sub-organizations/{id}/allocations",
+            "POST /v1/reseller/sub-organizations/{id}/suspend",
+        ),
         required_entitlement_keys=("ent_fwdi_partner_capacity_lease",),
         status="implemented",
     ),
