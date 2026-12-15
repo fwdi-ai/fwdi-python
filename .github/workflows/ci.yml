@@ -57,6 +57,10 @@ jobs:
       - name: Pytest suite
         run: uv run --python ${{ matrix.python-version }} pytest -q
 
+      - name: Docs & recipe executable parity gate (FCLI-17)
+        if: matrix.python-version == '3.13'
+        run: uv run --python ${{ matrix.python-version }} python scripts/check_docs_parity.py
+
   package-smoke:
     name: Build & Isolated Wheel Smoke
     runs-on: ubuntu-latest

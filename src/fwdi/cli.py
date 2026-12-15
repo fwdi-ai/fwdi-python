@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Sequence
@@ -55,12 +56,29 @@ from fwdi.contracts import (
     poll_until_terminal,
     redact_mapping,
 )
+from fwdi.docs_parity import verify_docs_parity
 from fwdi.helm_preflight import (
     MANAGED_ADDON_SUMMARY,
     NodeAccessLevel,
     analyze_rendered_helm_text,
 )
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, compute_coverage_scorecard
+from fwdi.qualification import evaluate_release_qualification, render_scorecard_markdown
+from fwdi.workspace_ops import (
+    ALLOWED_NAMESPACE_ROLES,
+    build_addon_lifecycle_plan,
+    build_cluster_namespace_delegation,
+    build_support_bundle,
+    compute_policy_diff,
+    compute_yield_policy_diff,
+    list_cluster_namespace_delegations,
+    parse_usage_export,
+    revoke_cluster_namespace_delegation,
+    rotate_workspace_key,
+    sanitize_support_text,
+    suggest_helm_values_diff,
+    write_one_time_secret_file,
+)
 
 try:
     __version__ = _pkg_version("fwdi")
@@ -668,13 +686,105 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Run local credential, config permission, binary, and API health checks")
     p_doc.add_argument("--offline", action="store_true", default=False, help="Skip remote API /health probes")
 
-    # usage (FCLI-05)
-    p_usg = sub.add_parser("usage", help="Inspect Forward workspace usage summaries and quota alerts")
+    # usage (FCLI-05 / FCLI-15)
+    p_usg = sub.add_parser("usage", help="Inspect Forward workspace usage, quota, run receipts, and CSV/JSON exports")
     usg_sub = p_usg.add_subparsers(dest="action", required=True)
     p_usg_sum = usg_sub.add_parser("summary", help="Show usage summary for the active workspace")
-    p_usg_sum.add_argument("--from", dest="from_ts", default=None, help="Optional start Unix timestamp")
-    p_usg_sum.add_argument("--to", dest="to_ts", default=None, help="Optional end Unix timestamp")
+    p_usg_sum.add_argument("--from", dest="from_ts", default=None, help="Optional start Unix timestamp or ISO-8601 UTC")
+    p_usg_sum.add_argument("--to", dest="to_ts", default=None, help="Optional end Unix timestamp or ISO-8601 UTC")
     usg_sub.add_parser("alerts", help="Show active workspace quota and spend alerts")
+    usg_sub.add_parser("quota", help="Show authoritative workspace quota ledger and spend headroom")
+    p_usg_run = usg_sub.add_parser("run", help="Look up per-run aggregated ACU usage receipt")
+    p_usg_run.add_argument("run_id")
+    p_usg_exp = usg_sub.add_parser("export", help="Export metered usage with decimal-exact UTC totals (CSV or JSON)")
+    p_usg_exp.add_argument("--from", dest="from_ts", default=None)
+    p_usg_exp.add_argument("--to", dest="to_ts", default=None)
+    p_usg_exp.add_argument("--export-format", choices=["json", "csv"], default="json")
+    p_usg_exp.add_argument("--out", dest="output_path", default=None, help="Optional local file path to save export")
+    p_usg_chk = usg_sub.add_parser("check", help="Pre-flight quota authorization check for estimated ACU spend")
+    p_usg_chk.add_argument("--estimated-acu", type=float, default=1.0)
+    p_usg_chk.add_argument("--estimated-credits", type=int, default=None)
+
+    # keys (FCLI-15)
+    p_keys = sub.add_parser("keys", help="Manage scoped workspace API keys (list, create, rotate, revoke)")
+    keys_sub = p_keys.add_subparsers(dest="action", required=True)
+    keys_sub.add_parser("list", help="List workspace API key metadata (secrets redacted)")
+    p_keys_cr = keys_sub.add_parser("create", help="Create a least-privilege workspace API key")
+    p_keys_cr.add_argument("--name", required=True)
+    p_keys_cr.add_argument(
+        "--purpose",
+        choices=["inference", "agent", "agent_run", "agent_read", "reimaginer_approve"],
+        default="inference",
+    )
+    p_keys_cr.add_argument(
+        "--secret-out",
+        default=None,
+        help="Write the one-time API secret to a 0600 file instead of masking it",
+    )
+    p_keys_rot = keys_sub.add_parser("rotate", help="Rotate an API key safely (create -> verify -> revoke old)")
+    p_keys_rot.add_argument("old_key_id", help="Existing API key ID to revoke only after new key verification passes")
+    p_keys_rot.add_argument("--name", required=True, help="Display name for the replacement key")
+    p_keys_rot.add_argument(
+        "--purpose",
+        choices=["inference", "agent", "agent_run", "agent_read", "reimaginer_approve"],
+        default="inference",
+    )
+    p_keys_rot.add_argument("--secret-out", default=None, help="Write replacement secret to a protected 0600 file")
+    p_keys_rev = keys_sub.add_parser("revoke", help="Revoke a workspace API key by ID")
+    p_keys_rev.add_argument("key_id")
+
+    # onboarding & settings (FCLI-15)
+    p_onb = sub.add_parser("onboarding", help="Inspect or complete workspace onboarding status")
+    onb_sub = p_onb.add_subparsers(dest="action", required=True)
+    onb_sub.add_parser("status", help="Show workspace onboarding readiness and eligibility")
+    p_onb_done = onb_sub.add_parser("complete", help="Complete workspace onboarding with optional invite code")
+    p_onb_done.add_argument("--invite-code", default=None)
+
+    p_set = sub.add_parser("settings", help="Inspect or update permitted organization workspace settings")
+    set_sub = p_set.add_subparsers(dest="action", required=True)
+    set_sub.add_parser("get", help="Show organization settings and regional copy profile")
+    p_set_up = set_sub.add_parser("set", help="Update organization display name")
+    p_set_up.add_argument("--name", required=True)
+
+    # policy (governance & routing) (FCLI-15)
+    p_pol = sub.add_parser("policy", help="Inspect, diff, and update permitted governance and routing policies")
+    pol_sub = p_pol.add_subparsers(dest="policy_domain", required=True)
+    for dom in ("governance", "routing"):
+        p_dom = pol_sub.add_parser(dom, help=f"Manage organization {dom} policy")
+        dom_sub = p_dom.add_subparsers(dest="policy_action", required=True)
+        dom_sub.add_parser("get", help=f"Fetch active {dom} policy")
+        p_dom_diff = dom_sub.add_parser("diff", help=f"Preview versioned diff against active {dom} policy")
+        p_dom_diff.add_argument("--file", dest="policy_file", required=True, help="Candidate JSON or YAML policy file")
+        p_dom_set = dom_sub.add_parser("set", help=f"Update active {dom} policy from a reviewed JSON or YAML file")
+        p_dom_set.add_argument("--file", dest="policy_file", required=True)
+        p_dom_set.add_argument("--dry-run", action="store_true", default=False)
+
+    # audit (FCLI-15)
+    p_aud = sub.add_parser("audit", help="Export organization audit evidence")
+    aud_sub = p_aud.add_subparsers(dest="action", required=True)
+    p_aud_exp = aud_sub.add_parser("export", help="Export organization audit log in CSV or JSONL format")
+    p_aud_exp.add_argument("--export-format", choices=["csv", "jsonl"], default="jsonl")
+    p_aud_exp.add_argument("--out", dest="output_path", default=None)
+
+    # webhooks (customer quota webhooks only; internal hardware intake never exposed) (FCLI-15)
+    p_wh = sub.add_parser("webhooks", help="Configure and test customer quota alert webhooks")
+    wh_sub = p_wh.add_subparsers(dest="webhook_domain", required=True)
+    p_wh_q = wh_sub.add_parser("quota", help="Manage customer quota alert webhook destination")
+    wh_q_sub = p_wh_q.add_subparsers(dest="webhook_action", required=True)
+    p_wh_set = wh_q_sub.add_parser("set", help="Register an SSRF-validated customer HTTPS quota webhook URL")
+    p_wh_set.add_argument("url")
+    wh_q_sub.add_parser("test", help="Send a test alert event to the registered customer quota webhook")
+
+    # status & support (FCLI-15)
+    sub.add_parser("status", help="Inspect public Forward service health status")
+    p_sup = sub.add_parser("support", help="Generate default-deny redacted diagnostic support bundles")
+    sup_sub = p_sup.add_subparsers(dest="action", required=True)
+    p_sup_bun = sup_sub.add_parser("bundle", help="Preview or save a redacted diagnostic bundle for a request ID")
+    p_sup_bun.add_argument("--request-id", required=True, help="Request or tracking ID to diagnose")
+    p_sup_bun.add_argument("--route-class", default="control_plane")
+    p_sup_bun.add_argument("--reason", default=None, help="Optional redacted failure symptom note")
+    p_sup_bun.add_argument("--offline", action="store_true", default=False)
+    p_sup_bun.add_argument("--out", dest="output_path", default=None, help="Write 0600 bundle JSON after preview")
 
     # agent (FCLI-05 / FCLI-10)
     p_agt = sub.add_parser("agent", help="Estimate, delegate, inspect receipts, cancel, and resume Forward Agent runs")
@@ -937,6 +1047,19 @@ def build_parser() -> argparse.ArgumentParser:
         )
         p_clu_helm_pre.add_argument("manifest_path", help="Path to rendered manifests file, or '-' for stdin")
         p_clu_helm_pre.add_argument(
+            "--cluster", dest="cluster_id", default=None, help="Optional cluster ID for live CRD discovery"
+        )
+        p_clu_helm_pre.add_argument("--kubeconfig", default=None, help="Optional kubeconfig path for live CRD check")
+        p_clu_helm_pre.add_argument(
+            "--suggest-values",
+            action="store_true",
+            default=False,
+            help="Synthesize a safe Plane 2B values YAML override diff for any detected findings",
+        )
+        p_clu_helm_pre.add_argument(
+            "--namespace", default="workloads", help="Target tenant namespace for values suggestions"
+        )
+        p_clu_helm_pre.add_argument(
             "--node-access-level",
             choices=["managed_no_ssh", "unprivileged_ssh", "node_admin_root"],
             default="managed_no_ssh",
@@ -998,9 +1121,125 @@ def build_parser() -> argparse.ArgumentParser:
         p_clu_helm_live.add_argument("--skip-server-dry-run", action="store_true", default=False)
         p_clu_helm_live.add_argument("--wait", action="store_true", default=False)
         p_clu_helm_live.add_argument("--timeout", default=None)
-    p_clu_addons = clu_sub.add_parser("addons", help="Inspect platform-managed Plane 2B add-ons & CRD prerequisites")
+    p_clu_addons = clu_sub.add_parser(
+        "addons", help="Inspect & plan platform-managed Plane 2B add-ons & CRD prerequisites"
+    )
     clu_addons_sub = p_clu_addons.add_subparsers(dest="addons_action", required=True)
     clu_addons_sub.add_parser("list", help="List digest-pinned platform-managed add-ons and CRD prerequisites")
+    for addon_verb in ("preview", "enable", "upgrade", "rollback", "disable"):
+        p_ad_v = clu_addons_sub.add_parser(
+            addon_verb,
+            help=f"{addon_verb.capitalize()} a digest-pinned Plane 2B managed add-on (DAC-22)",
+        )
+        p_ad_v.add_argument("addon_name", help="Managed add-on name (kuberay, jobset, kueue, external-secrets)")
+        p_ad_v.add_argument("--cluster", dest="cluster_id", default=None)
+        p_ad_v.add_argument("--version", dest="target_version", default=None)
+        p_ad_v.add_argument("--kubeconfig", default=None)
+
+    p_clu_health = clu_sub.add_parser(
+        "health", help="Inspect cluster control-plane observability, provisioning, and live health"
+    )
+    p_clu_health.add_argument("cluster_id")
+    p_clu_health.add_argument("--live", action="store_true", default=False)
+    p_clu_health.add_argument("--kubeconfig", default=None)
+    p_clu_health.add_argument("--state-dir", default=None)
+    p_clu_health.add_argument("--kubeconfig-dir", default=None)
+
+    p_clu_evt = clu_sub.add_parser(
+        "events", help="Inspect redacted cluster provisioning logs and live Warning/admission events"
+    )
+    p_clu_evt.add_argument("cluster_id")
+    p_clu_evt.add_argument("--live", action="store_true", default=False)
+    p_clu_evt.add_argument("--namespace", default=None)
+    p_clu_evt.add_argument("--kubeconfig", default=None)
+
+    p_clu_sla = clu_sub.add_parser(
+        "sla", help="Inspect cluster contract-delivery snapshot and SLA drift reconciliation (DAC-08)"
+    )
+    p_clu_sla.add_argument("cluster_id")
+    p_clu_sla.add_argument("--environment", default=None)
+
+    p_clu_mnt = clu_sub.add_parser(
+        "maintenance", help="Inspect upgrade paths, maintenance policy, and schedule approvals (DAC-07)"
+    )
+    clu_mnt_sub = p_clu_mnt.add_subparsers(dest="maintenance_action", required=True)
+    p_mnt_ls = clu_mnt_sub.add_parser("list", help="List available Kubernetes/vCluster upgrade paths for a cluster")
+    p_mnt_ls.add_argument("cluster_id")
+    p_mnt_ls.add_argument("--track", choices=["lts", "latest"], default=None)
+    p_mnt_ls.add_argument("--disruption-mode", default=None)
+    p_mnt_show = clu_mnt_sub.add_parser("show", help="Inspect status of a cluster upgrade/maintenance operation")
+    p_mnt_show.add_argument("cluster_id")
+    p_mnt_show.add_argument("operation_id")
+    p_mnt_app = clu_mnt_sub.add_parser("approve", help="Approve and trigger an eligible cluster control-plane upgrade")
+    p_mnt_app.add_argument("cluster_id")
+    p_mnt_app.add_argument("--track", choices=["lts", "latest"], default=None)
+    p_mnt_app.add_argument("--target-k8s-version", default=None)
+    p_mnt_app.add_argument("--target-vcluster-version", default=None)
+    p_mnt_app.add_argument("--disruption-mode", default=None)
+    p_mnt_app.add_argument(
+        "--confirm", action="store_true", default=False, help="Confirm human approval before dispatching upgrade"
+    )
+    p_mnt_res = clu_mnt_sub.add_parser(
+        "reschedule", help="Update recurring UTC maintenance window or GPU upgrade freeze"
+    )
+    p_mnt_res.add_argument("cluster_id")
+    p_mnt_res.add_argument("--freeze-days", type=int, default=None)
+    p_mnt_res.add_argument(
+        "--exclusion-scope", choices=["NO_MINOR_OR_NODE_UPGRADES", "NO_MINOR_UPGRADES", "NO_UPGRADES"], default=None
+    )
+    p_mnt_res.add_argument("--window-start", default=None, help="UTC recurring window start (e.g. 02:00Z)")
+    p_mnt_res.add_argument("--window-end", default=None, help="UTC recurring window end (e.g. 06:00Z)")
+    p_mnt_res.add_argument("--recurrence", default=None)
+    p_mnt_res.add_argument("--reason", default=None)
+    p_mnt_rb = clu_mnt_sub.add_parser(
+        "rollback", help="Roll back a cluster vCluster upgrade to its pre-upgrade snapshot"
+    )
+    p_mnt_rb.add_argument("cluster_id")
+    p_mnt_rb.add_argument("upgrade_id")
+    p_mnt_rb.add_argument("--confirm", action="store_true", default=False)
+
+    p_clu_acc = clu_sub.add_parser(
+        "access", help="Two-tier reseller & namespace-scoped OIDC cluster delegation (FCLI-16 / DAC-07)"
+    )
+    clu_acc_sub = p_clu_acc.add_subparsers(dest="access_action", required=True)
+    p_acc_inv = clu_acc_sub.add_parser(
+        "invite", help="Delegate namespace-scoped OIDC access without org-admin or static kubeconfigs"
+    )
+    p_acc_inv.add_argument("cluster_id")
+    p_acc_inv.add_argument("--subject", required=True, help="OIDC user email or group claim")
+    p_acc_inv.add_argument("--subject-kind", choices=["User", "Group"], default="User")
+    p_acc_inv.add_argument("-n", "--namespace", required=True, help="Non-system tenant namespace")
+    p_acc_inv.add_argument(
+        "--role", default="developer", help=f"Namespace role ({', '.join(sorted(ALLOWED_NAMESPACE_ROLES))})"
+    )
+    p_acc_inv.add_argument(
+        "--tier", choices=["direct_customer", "reseller_managed", "end_customer_scoped"], default="direct_customer"
+    )
+    p_acc_inv.add_argument("--child-org-id", default=None)
+    p_acc_inv.add_argument("--apply", dest="apply_live", action="store_true", default=False)
+    p_acc_inv.add_argument("--kubeconfig", default=None)
+    p_acc_inv.add_argument("--state-dir", default=None)
+    p_acc_ls = clu_acc_sub.add_parser("list", help="List namespace-scoped cluster delegations")
+    p_acc_ls.add_argument("cluster_id")
+    p_acc_ls.add_argument("--state-dir", default=None)
+    p_acc_rev = clu_acc_sub.add_parser("revoke", help="Revoke a namespace-scoped cluster delegation")
+    p_acc_rev.add_argument("cluster_id")
+    p_acc_rev.add_argument("delegation_id")
+    p_acc_rev.add_argument("--apply", dest="apply_live", action="store_true", default=False)
+    p_acc_rev.add_argument("--kubeconfig", default=None)
+    p_acc_rev.add_argument("--state-dir", default=None)
+    p_acc_vw = clu_acc_sub.add_parser("viewers", help="Manage cluster Grafana observability viewers")
+    acc_vw_sub = p_acc_vw.add_subparsers(dest="viewers_action", required=True)
+    p_vw_ls = acc_vw_sub.add_parser("list", help="List authorized Grafana viewers for a cluster")
+    p_vw_ls.add_argument("cluster_id")
+    p_vw_mem = acc_vw_sub.add_parser("members", help="List eligible organization members for Grafana viewer access")
+    p_vw_mem.add_argument("cluster_id")
+    p_vw_gr = acc_vw_sub.add_parser("grant", help="Grant Grafana viewer access to a user ID")
+    p_vw_gr.add_argument("cluster_id")
+    p_vw_gr.add_argument("viewer_id")
+    p_vw_rv = acc_vw_sub.add_parser("revoke", help="Revoke Grafana viewer access from a user ID")
+    p_vw_rv.add_argument("cluster_id")
+    p_vw_rv.add_argument("viewer_id")
 
     # files (FCLI-06)
     p_files = sub.add_parser("files", help="Manage scoped files for batch inference and training inputs")
@@ -1378,6 +1617,128 @@ def build_parser() -> argparse.ArgumentParser:
     p_yld_cert = yld_sub.add_parser("cert-report", help="Inspect Mode 2 Forward Verified 4-Gate certification report")
     p_yld_cert.add_argument("pool_pos", nargs="?", default=None)
     p_yld_cert.add_argument("--pool", dest="pool_opt", default=None)
+    p_yld_diff = yld_sub.add_parser(
+        "diff", help="Diff proposed Elastic Yield policy and check sovereign/root-access eligibility"
+    )
+    p_yld_diff.add_argument("cluster_id")
+    p_yld_diff.add_argument("--enable", action="store_true", default=False)
+    p_yld_diff.add_argument("--disable", action="store_true", default=False)
+    p_yld_diff.add_argument("--lending-limit", type=int, default=0)
+    p_yld_diff.add_argument("--floor-rate", type=float, default=1.95)
+    p_yld_pn = yld_sub.add_parser("partner", help="Operate Mode 2 external partner supply lifecycle (FCLI-16)")
+    yld_pn_sub = p_yld_pn.add_subparsers(dest="partner_action", required=True)
+    yld_pn_sub.add_parser("list", help="List enrolled partner supply nodes and certification status")
+    p_yld_pn_hb = yld_pn_sub.add_parser("heartbeat", help="Submit partner supply heartbeat telemetry")
+    p_yld_pn_hb.add_argument("node_id")
+    p_yld_pn_hb.add_argument("--healthy", action="store_true", default=True)
+    p_yld_pn_hb.add_argument("--gpu-utilization", type=float, default=0.0)
+    p_yld_pn_hb.add_argument("--available-gpus", type=int, default=None)
+    p_yld_pn_ct = yld_pn_sub.add_parser(
+        "certify",
+        help="Submit 4-Gate certification inputs (provider attestation remains externally verified)",
+    )
+    p_yld_pn_ct.add_argument("node_id")
+    p_yld_pn_ct.add_argument(
+        "--input", dest="input_path", required=True, help="JSON file with 4-Gate certification inputs"
+    )
+
+    # marketplace (FCLI-16)
+    p_mkt = sub.add_parser(
+        "marketplace", help="Discover authorized marketplace listings, access requests, and server leases"
+    )
+    mkt_sub = p_mkt.add_subparsers(dest="action", required=True)
+    mkt_sub.add_parser("listings", help="List public Forward Exchange listings")
+    p_mkt_ar = mkt_sub.add_parser("access-requests", help="Inspect or create Exchange listing access requests")
+    mkt_ar_sub = p_mkt_ar.add_subparsers(dest="ar_action", required=True)
+    mkt_ar_sub.add_parser("list", help="List organization Exchange access requests")
+    p_mkt_ar_cr = mkt_ar_sub.add_parser("create", help="Request access to an Exchange listing")
+    p_mkt_ar_cr.add_argument("listing_id")
+    p_mkt_srv = mkt_sub.add_parser(
+        "servers", help="List Mode 3 Server Marketplace inventory (requires entitlement envelope)"
+    )
+    p_mkt_srv.add_argument("--grant-envelope", default=None)
+    p_mkt_lease = mkt_sub.add_parser("lease", help="Preview or execute an authorized Server Marketplace lease")
+    p_mkt_lease.add_argument("server_unit_id")
+    p_mkt_lease.add_argument("--isolation-driver", default="container_rootless_pquota")
+    p_mkt_lease.add_argument("--gpu-slices", type=int, default=1)
+    p_mkt_lease.add_argument("--gpu-index-mask", type=int, default=1)
+    p_mkt_lease.add_argument("--whole-host", action="store_true", default=False)
+    p_mkt_lease.add_argument("--grant-envelope", default=None)
+    p_mkt_lease.add_argument(
+        "--preview", action="store_true", default=False, help="Preview lease payload without paid execution"
+    )
+    p_mkt_lease.add_argument(
+        "--confirm", action="store_true", default=False, help="Explicitly confirm paid server lease execution"
+    )
+
+    # grants (external AWS cloud grants) (FCLI-16)
+    p_grt = sub.add_parser("grants", help="Manage external cloud grant packages without surrendering account control")
+    grt_sub = p_grt.add_subparsers(dest="grant_provider", required=True)
+    p_grt_aws = grt_sub.add_parser("aws", help="Manage AWS IAM CloudFormation grant packages")
+    grt_aws_sub = p_grt_aws.add_subparsers(dest="grant_action", required=True)
+    p_grt_req = grt_aws_sub.add_parser("request", help="Request a scoped AWS grant package from a JSON spec")
+    p_grt_req.add_argument("--input", dest="input_path", required=True, help="JSON file matching GrantPackageRequest")
+    p_grt_get = grt_aws_sub.add_parser("get", help="Inspect grant manifest summary for a connection ID")
+    p_grt_get.add_argument("connection_id")
+    p_grt_tpl = grt_aws_sub.add_parser("template", help="Download CloudFormation grant template JSON + SHA-256")
+    p_grt_tpl.add_argument("connection_id")
+    p_grt_tpl.add_argument("--out", dest="output_path", default=None)
+    p_grt_reg = grt_aws_sub.add_parser("register", help="Register customer-applied IAM role ARN for an AWS grant")
+    p_grt_reg.add_argument("connection_id")
+    p_grt_reg.add_argument("--role-arn", required=True)
+
+    # reseller (Mode 2B delegated child organizations; never exposes internal Deal Desk) (FCLI-16)
+    p_rsl = sub.add_parser(
+        "reseller", help="Operate authorized Mode 2B reseller child organizations and bounded allocations"
+    )
+    rsl_sub = p_rsl.add_subparsers(dest="reseller_domain", required=True)
+    p_rsl_so = rsl_sub.add_parser("sub-orgs", help="Manage delegated child organizations")
+    rsl_so_sub = p_rsl_so.add_subparsers(dest="reseller_action", required=True)
+    p_rsl_so_cr = rsl_so_sub.add_parser("create", help="Bootstrap an isolated reseller child organization")
+    p_rsl_so_cr.add_argument("--child-org-id", required=True)
+    p_rsl_so_cr.add_argument("--display-name", default="")
+    p_rsl_so_cr.add_argument("--grant-envelope", default=None)
+    p_rsl_so_cr.add_argument("--child-delegation-envelope", default=None)
+    p_rsl_al = rsl_sub.add_parser("allocations", help="List or delegate bounded org_isolated child allocations")
+    rsl_al_sub = p_rsl_al.add_subparsers(dest="reseller_action", required=True)
+    p_rsl_al_ls = rsl_al_sub.add_parser("list", help="List delegated child allocations for this reseller org")
+    p_rsl_al_ls.add_argument("--grant-envelope", default=None)
+    p_rsl_al_cr = rsl_al_sub.add_parser(
+        "create", help="Delegate bounded capacity to a child org (enforces org_isolated storage)"
+    )
+    p_rsl_al_cr.add_argument("child_org_id")
+    p_rsl_al_cr.add_argument("--entitlement-key", required=True)
+    p_rsl_al_cr.add_argument(
+        "--quota-file", required=True, help="JSON file defining quotaEnvelope (storage_bucket_scope=org_isolated)"
+    )
+    p_rsl_al_cr.add_argument("--grant-envelope", default=None)
+    p_rsl_al_cr.add_argument("--child-delegation-envelope", default=None)
+    p_rsl_sus = rsl_sub.add_parser("suspend", help="Suspend a reseller child organization and cordon workloads")
+    p_rsl_sus.add_argument("child_org_id")
+    p_rsl_sus.add_argument("--reason", default="reseller_initiated_suspension")
+    p_rsl_sus.add_argument("--grant-envelope", default=None)
+    p_rsl_sus.add_argument("--confirm", action="store_true", default=False)
+
+    # qualify (FCLI-17 release qualification scorecard & docs parity gate)
+    p_qlf = sub.add_parser(
+        "qualify", help="Evaluate 30-workflow release qualification scorecard and executable docs parity"
+    )
+    qlf_sub = p_qlf.add_subparsers(dest="action", required=True)
+    p_qlf_sc = qlf_sub.add_parser("scorecard", help="Evaluate workflow results JSON against FCLI-17 GA thresholds")
+    p_qlf_sc.add_argument("--results", required=True, help="JSON file with workflow results & negativeControls")
+    p_qlf_sc.add_argument(
+        "--wheel", dest="wheel_path", default=None, help="Optional built wheel path to hash for provenance"
+    )
+    p_qlf_sc.add_argument("--environment", default="test")
+    p_qlf_sc.add_argument("--server-version", default=None)
+    p_qlf_sc.add_argument("--docs-version", default=None)
+    p_qlf_sc.add_argument("--markdown-out", default=None, help="Optional path to write Markdown release scorecard")
+    p_qlf_dp = qlf_sub.add_parser(
+        "docs-parity", help="Verify 100% parser parity across Markdown docs and shell recipes"
+    )
+    p_qlf_dp.add_argument(
+        "--docs", dest="docs_paths", action="append", default=[], help="Markdown or .sh path (repeatable)"
+    )
 
     return parser
 
@@ -1409,6 +1770,37 @@ def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict
         "orgId": args.login_org_id,
         "hasGridToken": bool(args.login_grid_token),
     }
+
+
+def _read_structured_file(path_str: str) -> dict[str, Any]:
+    path = Path(path_str).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"Structured payload file not found: {path}")
+    raw = path.read_text(encoding="utf-8")
+    loaded = yaml.safe_load(raw) if path.suffix.lower() in {".yaml", ".yml"} else json.loads(raw)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Expected a JSON/YAML object in {path}")
+    return dict(loaded)
+
+
+def _discover_live_cluster_crds(kubeconfig_path: Path | None) -> list[str] | None:
+    if kubeconfig_path is None or not kubeconfig_path.is_file():
+        return None
+    if not shutil.which("kubectl"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["kubectl", "--kubeconfig", str(kubeconfig_path), "get", "crd", "-o", "jsonpath={.items[*].metadata.name}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [tok.strip() for tok in proc.stdout.split() if tok.strip()]
 
 
 def _run_parsed_args(
@@ -1509,6 +1901,45 @@ def _run_parsed_args(
             out_cap["scorecard"] = compute_coverage_scorecard()
         return out_cap
 
+    if args.command == "qualify":
+        if args.action == "scorecard":
+            raw_doc = _read_structured_file(args.results)
+            wf_results = raw_doc.get("results", raw_doc.get("workflows", []))
+            if not isinstance(wf_results, list):
+                raise ValueError("INVALID_QUALIFICATION_INPUT: expected 'results' list in JSON file.")
+            neg_controls = raw_doc.get("negativeControls")
+            wheel = Path(args.wheel_path).expanduser() if args.wheel_path else None
+            scorecard = evaluate_release_qualification(
+                wf_results,
+                cli_version=__version__,
+                sdk_version=__version__,
+                server_version=args.server_version or raw_doc.get("serverVersion"),
+                docs_version=args.docs_version or raw_doc.get("docsVersion"),
+                environment=args.environment,
+                wheel_path=wheel,
+                negative_controls=neg_controls if isinstance(neg_controls, dict) else None,
+            )
+            if args.markdown_out:
+                md_path = Path(args.markdown_out).expanduser()
+                md_path.parent.mkdir(parents=True, exist_ok=True)
+                md_path.write_text(render_scorecard_markdown(scorecard), encoding="utf-8")
+                scorecard["markdownPath"] = str(md_path)
+            return scorecard
+        if args.action == "docs-parity":
+            doc_paths = [Path(p).expanduser() for p in (args.docs_paths or [])]
+            if not doc_paths:
+                repo_root = Path(__file__).resolve().parents[2]
+                for candidate in (
+                    repo_root / "README.md",
+                    repo_root / "tests" / "fixtures" / "fwdi_site_forward_cli.md",
+                ):
+                    if candidate.is_file():
+                        doc_paths.append(candidate)
+                recipes_dir = repo_root / "recipes"
+                if recipes_dir.is_dir():
+                    doc_paths.extend(sorted(recipes_dir.glob("*.sh")))
+            return verify_docs_parity(doc_paths, parser_factory=build_parser)
+
     if args.command == "clusters" and args.action == "helm" and args.helm_action in {"preflight", "check"}:
         if args.manifest_path == "-":
             raw_text = sys.stdin.read()
@@ -1518,6 +1949,24 @@ def _run_parsed_args(
                 raise FileNotFoundError(f"Rendered manifest file not found: {mpath}")
             raw_text = mpath.read_text(encoding="utf-8")
         level: NodeAccessLevel = args.node_access_level
+        if getattr(args, "suggest_values", False) or getattr(args, "cluster_id", None):
+            kc_override = Path(args.kubeconfig).expanduser() if getattr(args, "kubeconfig", None) else None
+            if kc_override is None and getattr(args, "cluster_id", None):
+                kc_override = cluster_kubeconfig_path(args.cluster_id)
+            live_crds = _discover_live_cluster_crds(kc_override)
+            suggested = suggest_helm_values_diff(
+                raw_text,
+                cluster_id=getattr(args, "cluster_id", None),
+                installed_crds=live_crds,
+                node_access_level=level,
+                target_namespace=getattr(args, "namespace", "workloads"),
+            )
+            if args.strict and not suggested["compatible"]:
+                raise ValueError(
+                    f"HELM_PREFLIGHT_FAILED: verdict={suggested['verdict']!r} "
+                    f"with {suggested['findingCount']} policy finding(s)."
+                )
+            return suggested
         report = analyze_rendered_helm_text(
             raw_text,
             node_access_level=level,
@@ -1768,8 +2217,50 @@ def _run_parsed_args(
             ),
         }
 
-    if args.command == "clusters" and args.action == "addons" and args.addons_action == "list":
-        return {"addons": list(MANAGED_ADDON_SUMMARY)}
+    if args.command == "clusters" and args.action == "addons":
+        if args.addons_action == "list":
+            return {"addons": list(MANAGED_ADDON_SUMMARY)}
+        kc_addon = Path(args.kubeconfig).expanduser() if getattr(args, "kubeconfig", None) else None
+        if kc_addon is None and getattr(args, "cluster_id", None):
+            kc_addon = cluster_kubeconfig_path(args.cluster_id)
+        live_crds = _discover_live_cluster_crds(kc_addon)
+        return build_addon_lifecycle_plan(
+            action=args.addons_action,
+            addon_name=args.addon_name,
+            cluster_id=getattr(args, "cluster_id", None),
+            target_version=getattr(args, "target_version", None),
+            installed_crds=live_crds,
+        )
+
+    if args.command == "clusters" and args.action == "access" and args.access_action in {"invite", "list", "revoke"}:
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        if args.access_action == "list":
+            return list_cluster_namespace_delegations(args.cluster_id, base_dir=state_dir)
+        kc_acc = (
+            Path(args.kubeconfig).expanduser()
+            if getattr(args, "kubeconfig", None)
+            else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir)
+        )
+        if args.access_action == "invite":
+            return build_cluster_namespace_delegation(
+                cluster_id=args.cluster_id,
+                subject=args.subject,
+                namespace=args.namespace,
+                role=args.role,
+                subject_kind=args.subject_kind,
+                tier=args.tier,
+                child_org_id=args.child_org_id,
+                apply_live=bool(args.apply_live),
+                kubeconfig_path=kc_acc,
+                base_dir=state_dir,
+            )
+        return revoke_cluster_namespace_delegation(
+            args.cluster_id,
+            args.delegation_id,
+            apply_live=bool(args.apply_live),
+            kubeconfig_path=kc_acc,
+            base_dir=state_dir,
+        )
 
     client = _resolve_client(args, client_override=client_override, config_path=config_path)
     should_close = client_override is None
@@ -1875,6 +2366,175 @@ def _run_parsed_args(
                 return client.get_usage_summary(from_ts=args.from_ts, to_ts=args.to_ts)
             if args.action == "alerts":
                 return client.get_usage_alerts()
+            if args.action == "quota":
+                return client.get_usage_quota()
+            if args.action == "run":
+                return client.get_run_usage(args.run_id)
+            if args.action == "check":
+                return client.check_usage_authorization(
+                    estimated_acu=args.estimated_acu,
+                    estimated_credits=args.estimated_credits,
+                )
+            if args.action == "export":
+                csv_text = client.export_usage_csv(from_ts=args.from_ts, to_ts=args.to_ts)
+                summary_rec: dict[str, Any] | None = None
+                try:
+                    summary_rec = client.get_usage_summary(from_ts=args.from_ts, to_ts=args.to_ts)
+                except Exception:
+                    summary_rec = None
+                parsed_exp = parse_usage_export(
+                    csv_text,
+                    from_ts=args.from_ts,
+                    to_ts=args.to_ts,
+                    summary=summary_rec,
+                )
+                if args.output_path:
+                    out_p = Path(args.output_path).expanduser()
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    if args.export_format == "csv":
+                        out_p.write_text(csv_text, encoding="utf-8")
+                    else:
+                        out_copy = {k: v for k, v in parsed_exp.items() if k != "csv"}
+                        out_p.write_text(json.dumps(out_copy, indent=2) + "\n", encoding="utf-8")
+                    parsed_exp["outputPath"] = str(out_p)
+                if args.export_format == "csv" and not args.output_path:
+                    return {**parsed_exp, "_raw_stdout": csv_text}
+                parsed_exp.pop("csv", None)
+                return parsed_exp
+
+        if args.command == "keys":
+            if args.action == "list":
+                return redact_mapping(client.list_keys())
+            if args.action == "create":
+                created = client.create_key(args.name, purpose=args.purpose, idempotency_key=idem_key)
+                raw_secret = str(
+                    created.get("secret") or created.get("apiKey") or created.get("key") or created.get("token") or ""
+                ).strip()
+                key_id = str(created.get("id") or created.get("keyId") or "")
+                secret_file: str | None = None
+                if args.secret_out and raw_secret:
+                    written = write_one_time_secret_file(
+                        Path(args.secret_out),
+                        key_id=key_id,
+                        secret=raw_secret,
+                        name=args.name,
+                        purpose=args.purpose,
+                    )
+                    secret_file = str(written)
+                out_key = redact_mapping(created)
+                if secret_file:
+                    out_key["secretFile"] = secret_file
+                    out_key["secretDelivery"] = "protected_file_0600"
+                else:
+                    out_key["secretDelivery"] = "masked_stdout_use_secret_out"
+                return out_key
+            if args.action == "rotate":
+
+                def _verify_new_key(new_secret: str) -> dict[str, Any]:
+                    if client_override is not None:
+                        return client.health()
+                    probe = ForwardClient(
+                        base_url=client.base_url,
+                        api_key=new_secret,
+                        grid_base_url=client.grid_base_url,
+                        org_id=client._org_id,
+                    )
+                    try:
+                        return probe.health()
+                    finally:
+                        probe.close()
+
+                return rotate_workspace_key(
+                    create_fn=lambda: client.create_key(args.name, purpose=args.purpose, idempotency_key=idem_key),
+                    verify_fn=_verify_new_key,
+                    revoke_fn=client.revoke_key,
+                    old_key_id=args.old_key_id,
+                    secret_out=Path(args.secret_out) if args.secret_out else None,
+                )
+            if args.action == "revoke":
+                return client.revoke_key(args.key_id)
+
+        if args.command == "onboarding":
+            if args.action == "status":
+                return client.get_onboarding_status()
+            if args.action == "complete":
+                return client.complete_onboarding(invite_code=args.invite_code)
+
+        if args.command == "settings":
+            if args.action == "get":
+                return redact_mapping(client.get_organization_settings())
+            if args.action == "set":
+                return redact_mapping(client.update_organization_settings(name=args.name))
+
+        if args.command == "policy":
+            get_fn = client.get_governance_policy if args.policy_domain == "governance" else client.get_routing_policy
+            put_fn = (
+                client.update_governance_policy if args.policy_domain == "governance" else client.update_routing_policy
+            )
+            if args.policy_action == "get":
+                return get_fn()
+            proposed_pol = _read_structured_file(args.policy_file)
+            current_pol = get_fn()
+            diff_res = compute_policy_diff(current_pol, proposed_pol, policy_name=args.policy_domain)
+            if args.policy_action == "diff" or getattr(args, "dry_run", False):
+                return {**diff_res, "applied": False}
+            saved_pol = put_fn(proposed_pol)
+            return {**diff_res, "applied": True, "savedPolicy": saved_pol}
+
+        if args.command == "audit" and args.action == "export":
+            raw_audit = client.export_audit(fmt=args.export_format)
+            if args.output_path:
+                aud_path = Path(args.output_path).expanduser()
+                aud_path.parent.mkdir(parents=True, exist_ok=True)
+                aud_path.write_text(raw_audit, encoding="utf-8")
+                return {
+                    "status": "exported",
+                    "format": args.export_format,
+                    "outputPath": str(aud_path),
+                    "bytes": len(raw_audit.encode("utf-8")),
+                    "sha256": "sha256:" + hashlib.sha256(raw_audit.encode("utf-8")).hexdigest(),
+                }
+            return {
+                "status": "exported",
+                "format": args.export_format,
+                "bytes": len(raw_audit.encode("utf-8")),
+                "_raw_stdout": raw_audit,
+            }
+
+        if args.command == "webhooks" and args.webhook_domain == "quota":
+            if args.webhook_action == "set":
+                return client.register_quota_webhook(args.url)
+            if args.webhook_action == "test":
+                return client.test_quota_webhook()
+
+        if args.command == "status":
+            return client.get_public_status()
+
+        if args.command == "support" and args.action == "bundle":
+            info = _resolve_credentials_info(args, config_path=config_path)
+            health_doc: dict[str, Any] | None = None
+            status_doc: dict[str, Any] | None = None
+            if not args.offline:
+                try:
+                    health_doc = client.health()
+                except Exception as exc:
+                    health_doc = {"error": sanitize_support_text(str(exc))}
+                try:
+                    status_doc = client.get_public_status()
+                except Exception as exc:
+                    status_doc = {"error": sanitize_support_text(str(exc))}
+            return build_support_bundle(
+                request_id=args.request_id,
+                cli_version=__version__,
+                profile_info=info,
+                base_url=client.base_url,
+                grid_base_url=client.grid_base_url,
+                health_payload=health_doc,
+                public_status_payload=status_doc,
+                route_class=args.route_class,
+                failure_reason=args.reason,
+                output_path=Path(args.output_path) if args.output_path else None,
+            )
 
         if args.command == "agent":
             if args.action == "catalog":
@@ -2058,6 +2718,174 @@ def _run_parsed_args(
                 return client.list_cluster_validation_runs(args.cluster_id)
             if args.action == "logs":
                 return client.get_cluster_logs(args.cluster_id)
+            if args.action == "health":
+                obs_data: dict[str, Any] | None = None
+                prov_data: dict[str, Any] | None = None
+                obs_err: str | None = None
+                prov_err: str | None = None
+                try:
+                    obs_data = client.get_cluster_observability(args.cluster_id)
+                except Exception as exc:
+                    obs_err = sanitize_support_text(str(exc))
+                try:
+                    prov_data = client.get_cluster_provisioning_status(args.cluster_id)
+                except Exception as exc:
+                    prov_err = sanitize_support_text(str(exc))
+                live_health: list[dict[str, Any]] | None = None
+                if getattr(args, "live", False) or getattr(args, "kubeconfig", None):
+                    sd = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+                    kd = Path(args.kubeconfig_dir).expanduser() if getattr(args, "kubeconfig_dir", None) else None
+                    kc_h = (
+                        Path(args.kubeconfig).expanduser()
+                        if getattr(args, "kubeconfig", None)
+                        else cluster_kubeconfig_path(args.cluster_id, base_dir=sd, kubeconfig_dir=kd)
+                    )
+                    live_health = run_live_cluster_doctor_checks(args.cluster_id, kubeconfig_path=kc_h, base_dir=sd)
+                return _redact_sensitive_payload(
+                    {
+                        "clusterId": args.cluster_id,
+                        "observability": obs_data,
+                        "observabilityWarning": obs_err,
+                        "provisioningStatus": prov_data,
+                        "provisioningWarning": prov_err,
+                        "liveChecks": live_health,
+                    }
+                )
+            if args.action == "events":
+                logs_payload: dict[str, Any] | None = None
+                logs_err: str | None = None
+                try:
+                    logs_payload = client.get_cluster_logs(args.cluster_id)
+                except Exception as exc:
+                    logs_err = sanitize_support_text(str(exc))
+                live_events: list[str] = []
+                if getattr(args, "live", False) or getattr(args, "kubeconfig", None):
+                    kc_e = (
+                        Path(args.kubeconfig).expanduser()
+                        if getattr(args, "kubeconfig", None)
+                        else cluster_kubeconfig_path(args.cluster_id)
+                    )
+                    if kc_e.is_file() and shutil.which("kubectl"):
+                        kcmd = [
+                            "kubectl",
+                            "--kubeconfig",
+                            str(kc_e),
+                            "get",
+                            "events",
+                            "--field-selector",
+                            "type=Warning",
+                        ]
+                        if getattr(args, "namespace", None):
+                            kcmd.extend(["-n", args.namespace])
+                        else:
+                            kcmd.append("-A")
+                        kcmd.extend(
+                            [
+                                "-o",
+                                "custom-columns=LASTSEEN:.lastTimestamp,NS:.metadata.namespace,REASON:.reason,MSG:.message",
+                            ]
+                        )
+                        proc = subprocess.run(kcmd, capture_output=True, text=True, timeout=15, check=False)
+                        if proc.returncode == 0:
+                            live_events = [sanitize_support_text(line) for line in proc.stdout.splitlines()[:50]]
+                return _redact_sensitive_payload(
+                    {
+                        "clusterId": args.cluster_id,
+                        "redacted": True,
+                        "controlPlaneLogs": logs_payload,
+                        "controlPlaneWarning": logs_err,
+                        "liveWarningEvents": live_events,
+                    }
+                )
+            if args.action == "sla":
+                snap = client.get_cluster_contract_delivery_snapshot(args.cluster_id, environment=args.environment)
+                recon = client.get_cluster_contract_delivery_reconciliation(
+                    args.cluster_id, environment=args.environment
+                )
+                return {
+                    "clusterId": args.cluster_id,
+                    "snapshot": snap,
+                    "reconciliation": recon,
+                }
+            if args.action == "maintenance":
+                if args.maintenance_action == "list":
+                    return client.get_cluster_upgrade_paths(
+                        args.cluster_id,
+                        target_kubernetes_track=args.track,
+                        disruption_mode=args.disruption_mode,
+                    )
+                if args.maintenance_action == "show":
+                    return client.get_cluster_upgrade_operation(args.cluster_id, args.operation_id)
+                if args.maintenance_action == "approve":
+                    spec_upg: dict[str, Any] = {}
+                    if args.track:
+                        spec_upg["targetKubernetesTrack"] = args.track
+                    if args.target_k8s_version:
+                        spec_upg["targetKubernetesVersion"] = args.target_k8s_version
+                    if args.target_vcluster_version:
+                        spec_upg["targetVClusterVersion"] = args.target_vcluster_version
+                    if args.disruption_mode:
+                        spec_upg["disruptionMode"] = args.disruption_mode
+                    if not args.confirm:
+                        paths = client.get_cluster_upgrade_paths(
+                            args.cluster_id,
+                            target_kubernetes_track=args.track,
+                            target_kubernetes_version=args.target_k8s_version,
+                            target_vcluster_version=args.target_vcluster_version,
+                            disruption_mode=args.disruption_mode,
+                        )
+                        return {
+                            "status": "confirmation_required",
+                            "clusterId": args.cluster_id,
+                            "proposedUpgrade": spec_upg,
+                            "availablePaths": paths,
+                            "remediation": (
+                                f"Re-run with `--confirm` to record explicit human approval "
+                                f"for cluster '{args.cluster_id}' upgrade."
+                            ),
+                        }
+                    return client.submit_cluster_upgrade(args.cluster_id, spec_upg, idempotency_key=idem_key)
+                if args.maintenance_action == "reschedule":
+                    pol_spec: dict[str, Any] = {}
+                    if args.freeze_days is not None:
+                        pol_spec["freezeDays"] = args.freeze_days
+                    if args.exclusion_scope:
+                        pol_spec["exclusionScope"] = args.exclusion_scope
+                    if args.window_start:
+                        pol_spec["recurringWindowStartTime"] = args.window_start
+                    if args.window_end:
+                        pol_spec["recurringWindowEndTime"] = args.window_end
+                    if args.recurrence:
+                        pol_spec["recurrence"] = args.recurrence
+                    if args.reason:
+                        pol_spec["exclusionReason"] = args.reason
+                    if not pol_spec:
+                        raise ValueError(
+                            "Supply at least one maintenance policy option "
+                            "(--freeze-days, --window-start/--window-end, --recurrence, --exclusion-scope)."
+                        )
+                    return client.update_cluster_maintenance_policy(args.cluster_id, pol_spec)
+                if args.maintenance_action == "rollback":
+                    if not args.confirm:
+                        return {
+                            "status": "confirmation_required",
+                            "clusterId": args.cluster_id,
+                            "upgradeId": args.upgrade_id,
+                            "remediation": (
+                                f"Re-run `forward clusters maintenance rollback {args.cluster_id} "
+                                f"{args.upgrade_id} --confirm` to restore the pre-upgrade vCluster snapshot."
+                            ),
+                        }
+                    return client.rollback_cluster_upgrade(args.cluster_id, args.upgrade_id)
+            if args.action == "access" and args.access_action == "viewers":
+                if args.viewers_action == "list":
+                    return client.list_cluster_grafana_viewers(args.cluster_id)
+                if args.viewers_action == "members":
+                    return client.list_cluster_grafana_members(args.cluster_id)
+                if args.viewers_action == "grant":
+                    return client.grant_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
+                if args.viewers_action == "revoke":
+                    return client.revoke_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
             if args.action == "doctor":
                 ref_id = "diag-" + hashlib.sha256(f"{args.cluster_id}:{client.grid_base_url}".encode()).hexdigest()[:12]
                 doc_checks: list[dict[str, Any]] = []
@@ -2808,6 +3636,151 @@ def _run_parsed_args(
                     ]
                     return {"poolId": pool_id, "partnerNodes": matched, "matchedCount": len(matched)}
                 return partner_resp
+            if args.action == "diff":
+                if args.enable and args.disable:
+                    raise ValueError("Cannot pass both --enable and --disable to `yield diff`.")
+                current_y = client.get_elastic_yield_policy(args.cluster_id)
+                cluster_rec_y: dict[str, Any] | None = None
+                try:
+                    cluster_rec_y = client.get_cluster(args.cluster_id)
+                except Exception:
+                    cluster_rec_y = None
+                desired_enable = (
+                    True if args.enable else (False if args.disable else bool(current_y.get("elasticYieldEnabled")))
+                )
+                return compute_yield_policy_diff(
+                    current_y,
+                    enable=desired_enable,
+                    lending_limit=args.lending_limit,
+                    floor_rate=args.floor_rate,
+                    cluster_record=cluster_rec_y,
+                )
+            if args.action == "partner":
+                if args.partner_action == "list":
+                    return client.list_partner_nodes()
+                if args.partner_action == "heartbeat":
+                    hb_spec: dict[str, Any] = {
+                        "healthy": bool(args.healthy),
+                        "gpuUtilization": float(args.gpu_utilization),
+                    }
+                    if args.available_gpus is not None:
+                        hb_spec["availableGpus"] = int(args.available_gpus)
+                    return client.heartbeat_partner_node(args.node_id, hb_spec)
+                if args.partner_action == "certify":
+                    cert_spec = _read_structured_file(args.input_path)
+                    res_cert = client.certify_partner_node(args.node_id, cert_spec)
+                    return {
+                        **res_cert,
+                        "attestationNote": (
+                            "Partner-submitted metrics cannot self-certify supply; final Forward Verified "
+                            "4-Gate attestation remains externally verified."
+                        ),
+                    }
+
+        if args.command == "marketplace":
+            if args.action == "listings":
+                return client.list_exchange_listings()
+            if args.action == "access-requests":
+                if args.ar_action == "list":
+                    return client.list_exchange_access_requests()
+                if args.ar_action == "create":
+                    return client.create_exchange_access_request(args.listing_id)
+            if args.action == "servers":
+                return client.list_marketplace_servers(grant_envelope=args.grant_envelope)
+            if args.action == "lease":
+                lease_spec: dict[str, Any] = {
+                    "isolationDriver": args.isolation_driver,
+                    "gpuSliceCount": int(args.gpu_slices),
+                    "gpuIndexMask": int(args.gpu_index_mask),
+                    "isWholeHost": bool(args.whole_host),
+                }
+                if args.preview or not args.confirm:
+                    return {
+                        "status": "preview_only",
+                        "paidEffectExecuted": False,
+                        "serverUnitId": args.server_unit_id,
+                        "proposedLease": lease_spec,
+                        "remediation": (
+                            f"Re-run with `--confirm` (and `--grant-envelope` if required) "
+                            f"to execute paid lease for '{args.server_unit_id}'."
+                        ),
+                    }
+                return client.lease_marketplace_server(
+                    args.server_unit_id,
+                    lease_spec,
+                    grant_envelope=args.grant_envelope,
+                    idempotency_key=idem_key,
+                )
+
+        if args.command == "grants" and args.grant_provider == "aws":
+            if args.grant_action == "request":
+                spec_g = _read_structured_file(args.input_path)
+                return client.request_aws_grant(spec_g)
+            if args.grant_action == "get":
+                return client.get_aws_grant(args.connection_id)
+            if args.grant_action == "template":
+                tpl_res = client.download_aws_grant_template(args.connection_id)
+                if args.output_path:
+                    out_tpl = Path(args.output_path).expanduser()
+                    out_tpl.parent.mkdir(parents=True, exist_ok=True)
+                    tpl_body = tpl_res.get("template")
+                    rendered = tpl_body if isinstance(tpl_body, str) else json.dumps(tpl_body, indent=2) + "\n"
+                    out_tpl.write_text(rendered, encoding="utf-8")
+                    return {
+                        "connectionId": args.connection_id,
+                        "templateSha256": tpl_res.get("templateSha256"),
+                        "outputPath": str(out_tpl),
+                    }
+                return tpl_res
+            if args.grant_action == "register":
+                return client.register_aws_grant(args.connection_id, role_arn=args.role_arn)
+
+        if args.command == "reseller":
+            if args.reseller_domain == "sub-orgs" and args.reseller_action == "create":
+                return client.create_reseller_sub_org(
+                    {
+                        "childOrgId": args.child_org_id,
+                        "displayName": args.display_name,
+                    },
+                    grant_envelope=args.grant_envelope,
+                    child_delegation_envelope=args.child_delegation_envelope,
+                )
+            if args.reseller_domain == "allocations":
+                if args.reseller_action == "list":
+                    return client.list_reseller_allocations(grant_envelope=args.grant_envelope)
+                if args.reseller_action == "create":
+                    quota_doc = _read_structured_file(args.quota_file)
+                    storage_scope = quota_doc.get("storage_bucket_scope") or quota_doc.get("storageBucketScope")
+                    if storage_scope != "org_isolated":
+                        raise ValueError(
+                            "ORG_ISOLATED_STORAGE_REQUIRED: reseller child quotaEnvelope must explicitly set "
+                            "storage_bucket_scope='org_isolated'."
+                        )
+                    return client.create_reseller_allocation(
+                        args.child_org_id,
+                        {
+                            "entitlementKey": args.entitlement_key,
+                            "quotaEnvelope": quota_doc,
+                        },
+                        grant_envelope=args.grant_envelope,
+                        child_delegation_envelope=args.child_delegation_envelope,
+                    )
+            if args.reseller_domain == "suspend":
+                if not args.confirm:
+                    return {
+                        "status": "confirmation_required",
+                        "childOrgId": args.child_org_id,
+                        "reason": args.reason,
+                        "remediation": (
+                            f"Re-run `forward reseller suspend {args.child_org_id} --confirm` "
+                            "to revoke child access and cordon workloads."
+                        ),
+                    }
+                return client.suspend_reseller_sub_org(
+                    args.child_org_id,
+                    reason=args.reason,
+                    grant_envelope=args.grant_envelope,
+                )
         raise ValueError(f"Unhandled command: {args.command}")
     finally:
         if should_close:
@@ -2858,12 +3831,18 @@ def main(
             raw_fields = getattr(args, "fields", None)
             fields = [f.strip() for f in raw_fields.split(",") if f.strip()] if isinstance(raw_fields, str) else None
             print(format_output(result, output_format=fmt, fields=fields))
-    if isinstance(result, dict) and result.get("status") in {
-        "blocked_by_preflight",
-        "server_dry_run_failed",
-        "install_failed",
-    }:
-        return int(CLIExitCode.ERROR)
+    if isinstance(result, dict):
+        if result.get("status") in {
+            "blocked_by_preflight",
+            "server_dry_run_failed",
+            "install_failed",
+            "verification_failed_old_key_retained",
+        }:
+            return int(CLIExitCode.ERROR)
+        if result.get("qualified") is False:
+            return int(CLIExitCode.ERROR)
+        if args.command == "qualify" and result.get("ok") is False:
+            return int(CLIExitCode.ERROR)
     return int(CLIExitCode.OK)
 
 

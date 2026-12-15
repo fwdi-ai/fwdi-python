@@ -51,6 +51,38 @@ forward clusters helm install tailscale-operator tailscale/tailscale-operator \
 
 # Explain any `forward-private-node-*` Kubernetes/Helm error in plain English
 forward clusters explain 'ValidatingAdmissionPolicy "forward-private-node-clusterrole-guard" denied request'
+
+# Suggest Plane 2B values overrides, preview managed add-ons, inspect SLA/maintenance, and delegate namespace access
+forward clusters helm check rendered.yaml --cluster "$CLUSTER_ID" --suggest-values --namespace workloads
+forward clusters addons preview kuberay --cluster "$CLUSTER_ID"
+forward clusters health "$CLUSTER_ID"
+forward clusters sla "$CLUSTER_ID"
+forward clusters maintenance list "$CLUSTER_ID"
+forward clusters access invite "$CLUSTER_ID" --subject dev@customer.example --namespace workloads --role developer
+```
+
+## Quickstart — Workspace Servicing, Marketplace, Reseller & Qualification
+
+```bash
+# Scoped API key rotation (create -> verify -> revoke old) & decimal-exact UTC usage export
+forward keys list
+forward keys rotate "$OLD_KEY_ID" --name ci-rotated --purpose inference --secret-out ~/.forward/ci-key.json
+forward usage quota
+forward usage export --from 2026-12-01T00:00:00Z --to 2026-12-15T00:00:00Z
+forward policy governance get
+forward audit export --export-format jsonl
+forward status
+forward support bundle --request-id "$REQUEST_ID"
+
+# Elastic Yield diff, Marketplace, External AWS Grants & Mode 2B Reseller delegation
+forward yield diff "$CLUSTER_ID" --enable --lending-limit 4 --floor-rate 2.25
+forward marketplace listings
+forward marketplace lease "$SERVER_UNIT_ID" --gpu-slices 2 --preview
+forward grants aws get "$AWS_CONNECTION_ID"
+forward reseller allocations list
+
+# Release qualification scorecard & executable docs parity gate
+forward qualify docs-parity
 ```
 
 ## Quickstart — Inference, Agents, Model Factory & Compute
