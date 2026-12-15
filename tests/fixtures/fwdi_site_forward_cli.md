@@ -1,7 +1,7 @@
 ---
 title: Forward CLI
 navTitle: Forward CLI
-description: Install and use the unified forward command-line interface across Inference, Sandboxes, Environments, Hosted Evaluations, Traces, Volumes, Training, Compute, and Elastic Yield.
+description: Install and use the unified fwdi / forward CLI across Inference, Agents, Sandboxes, Environments, Evaluations, Traces, Training, Dedicated Clusters, Elastic Yield, Workspace Servicing, and Qualification.
 group: start
 order: 25
 toc: true
@@ -12,10 +12,12 @@ The `forward` CLI gives developers and coding agents one command-line surface ac
 
 ## Install and authenticate
 
-Install `fwdi` as an isolated tool with `uv` (Python 3.11+). The package installs both the `fwdi` and `forward` commands:
+Install the canonical `fwdi` package as an isolated CLI tool with `uv` (Python 3.11+). It installs both the `fwdi` and `forward` commands. You can also install the equivalent `fwdi-cli` meta-package (which installs `fwdi` and exposes the same `fwdi` and `forward` commands), or add `fwdi` directly as a Python SDK library (`pip install fwdi` / `uv add fwdi`):
 
 ```bash
 uv tool install fwdi
+# Equivalent CLI meta-package alias:
+# uv tool install fwdi-cli
 fwdi --version
 # Alias also installed:
 forward --version

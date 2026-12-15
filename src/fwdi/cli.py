@@ -83,7 +83,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.5.0"
+    __version__ = "0.5.1"
 
 DEFAULT_BASE_URL = "https://api.fwdi.ai"
 DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai"
@@ -906,9 +906,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_conn.add_argument("--namespace", default=None, help="Default Kubernetes namespace for the generated context")
     p_clu_conn.add_argument("--bastion", default=None, help="Optional SSH bastion host for private API tunneling")
     p_clu_conn.add_argument("--bastion-user", default=None, help="Optional SSH bastion username")
-    p_clu_conn.add_argument(
-        "--api-vip", default=None, help="Private cluster API VIP behind bastion (e.g. 10.0.0.10)"
-    )
+    p_clu_conn.add_argument("--api-vip", default=None, help="Private cluster API VIP behind bastion (e.g. 10.0.0.10)")
     p_clu_conn.add_argument("--local-port", type=int, default=16443, help="Local port for SSH bastion tunnel")
     p_clu_conn.add_argument(
         "--merge-kubeconfig",

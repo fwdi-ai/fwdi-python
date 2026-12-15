@@ -6,7 +6,7 @@ Standalone Apache-2.0 repository for the official Forward Intelligence Python SD
 
 - Feature PRs target `test` (`--base test`).
 - Release PRs promote accepted `test` commits to `main` (`--base main`).
-- Keep `main` and `test` aligned with parent superproject gitlinks (`branch = .` in `forlex-ai/forlex.backend` at `libs/fwdi.cli`).
+- Keep `main` and `test` aligned with parent superproject gitlinks (`branch = .` in `forlex-ai/forlex.backend` at `libs/fwdi.python`).
 
 ## Local Quality Gate
 
