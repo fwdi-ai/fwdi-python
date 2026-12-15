@@ -118,7 +118,7 @@ wheels = [
 
 [[package]]
 name = "fwdi"
-version = "0.5.0a1"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -153,7 +153,7 @@ dev = [
 
 [[package]]
 name = "fwdi-cli"
-version = "0.5.0a1"
+version = "0.5.0"
 source = { editable = "meta/fwdi-cli" }
 dependencies = [
     { name = "fwdi" },
