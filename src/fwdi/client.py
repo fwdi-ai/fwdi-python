@@ -1047,6 +1047,369 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Workspace Keys, Onboarding, Settings, Usage Export, Governance, Audit, Webhooks & Status (FCLI-15) ---
+
+    def list_keys(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/keys")
+        r.raise_for_status()
+        return r.json()
+
+    def create_key(
+        self,
+        name: str,
+        *,
+        purpose: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        valid_purposes = {"inference", "agent", "agent_run", "agent_read", "reimaginer_approve"}
+        if purpose is not None and purpose not in valid_purposes:
+            raise ValueError(f"Unsupported key purpose {purpose!r}; valid: {sorted(valid_purposes)}")
+        body: dict[str, Any] = {"name": name}
+        if purpose is not None:
+            body["purpose"] = purpose
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/keys", json=body, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def revoke_key(self, key_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/keys/{key_id}")
+        r.raise_for_status()
+        return r.json() if r.content else {"id": key_id, "status": "revoked"}
+
+    def get_onboarding_status(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/onboarding/status")
+        r.raise_for_status()
+        return r.json()
+
+    def complete_onboarding(self, *, invite_code: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if invite_code is not None:
+            body["inviteCode"] = invite_code
+        r = self._grid_client.post("/v1/onboarding/complete", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def get_organization_settings(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/settings/organization")
+        r.raise_for_status()
+        return r.json()
+
+    def update_organization_settings(self, *, name: str) -> dict[str, Any]:
+        r = self._grid_client.patch("/v1/settings/organization", json={"name": name})
+        r.raise_for_status()
+        return r.json()
+
+    def get_usage_quota(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/usage/quota")
+        r.raise_for_status()
+        return r.json()
+
+    def get_run_usage(self, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/usage/runs/{run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def export_usage_csv(
+        self,
+        *,
+        from_ts: str | None = None,
+        to_ts: str | None = None,
+    ) -> str:
+        params: dict[str, str] = {"format": "csv"}
+        if from_ts:
+            params["from"] = from_ts
+        if to_ts:
+            params["to"] = to_ts
+        r = self._grid_client.get("/v1/usage/export", params=params)
+        r.raise_for_status()
+        return r.text
+
+    def check_usage_authorization(
+        self,
+        *,
+        estimated_acu: float = 1.0,
+        estimated_credits: int | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"estimatedAcu": float(estimated_acu)}
+        if estimated_credits is not None:
+            body["estimatedCredits"] = int(estimated_credits)
+        r = self._grid_client.post("/v1/usage/authorization-check", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def get_governance_policy(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/governance/policy")
+        r.raise_for_status()
+        return r.json()
+
+    def update_governance_policy(self, policy: dict[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.put("/v1/governance/policy", json=policy)
+        r.raise_for_status()
+        return r.json()
+
+    def get_routing_policy(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/policies/routing")
+        r.raise_for_status()
+        return r.json()
+
+    def update_routing_policy(self, policy: dict[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.put("/v1/policies/routing", json=policy)
+        r.raise_for_status()
+        return r.json()
+
+    def export_audit(self, *, fmt: str = "csv") -> str:
+        if fmt not in {"csv", "jsonl"}:
+            raise ValueError(f"Unsupported audit export format {fmt!r}; expected 'csv' or 'jsonl'.")
+        r = self._grid_client.get("/v1/audit/export", params={"format": fmt})
+        r.raise_for_status()
+        return r.text
+
+    def register_quota_webhook(self, url: str) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/webhooks/quota", json={"url": url})
+        r.raise_for_status()
+        return r.json()
+
+    def test_quota_webhook(self) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/webhooks/quota/test")
+        r.raise_for_status()
+        return r.json()
+
+    def get_public_status(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/status/public")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Dedicated AI Cluster M3 Observability, SLA, Upgrades & Maintenance (FCLI-15 / DAC-07 / DAC-08) ---
+
+    def get_cluster_observability(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/observability")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_grafana_observability(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/observability/grafana")
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_grafana_viewers(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/observability/grafana/viewers")
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_grafana_members(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/observability/grafana/members")
+        r.raise_for_status()
+        return r.json()
+
+    def grant_cluster_grafana_viewer(self, cluster_id: str, viewer_id: str) -> dict[str, Any]:
+        r = self._grid_client.put(f"/v1/clusters/{cluster_id}/observability/grafana/viewers/{viewer_id}")
+        r.raise_for_status()
+        return r.json() if r.content else {"clusterId": cluster_id, "viewerId": viewer_id, "status": "granted"}
+
+    def revoke_cluster_grafana_viewer(self, cluster_id: str, viewer_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/clusters/{cluster_id}/observability/grafana/viewers/{viewer_id}")
+        r.raise_for_status()
+        return r.json() if r.content else {"clusterId": cluster_id, "viewerId": viewer_id, "status": "revoked"}
+
+    def get_cluster_contract_delivery_snapshot(
+        self,
+        cluster_id: str,
+        *,
+        environment: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"environment": environment} if environment else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/contract-delivery/snapshot", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_contract_delivery_reconciliation(
+        self,
+        cluster_id: str,
+        *,
+        environment: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"environment": environment} if environment else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/contract-delivery/reconciliation", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_upgrade_paths(
+        self,
+        cluster_id: str,
+        *,
+        target_kubernetes_track: str | None = None,
+        target_kubernetes_version: str | None = None,
+        target_vcluster_version: str | None = None,
+        disruption_mode: str | None = None,
+        allow_multi_hop: bool = True,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"allowMultiHop": str(allow_multi_hop).lower()}
+        if target_kubernetes_track:
+            params["targetKubernetesTrack"] = target_kubernetes_track
+        if target_kubernetes_version:
+            params["targetKubernetesVersion"] = target_kubernetes_version
+        if target_vcluster_version:
+            params["targetVClusterVersion"] = target_vcluster_version
+        if disruption_mode:
+            params["disruptionMode"] = disruption_mode
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/upgrade-paths", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def submit_cluster_upgrade(
+        self,
+        cluster_id: str,
+        spec: dict[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/upgrade", json=spec or {}, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_upgrade_operation(self, cluster_id: str, operation_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/upgrade/operations/{operation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def rollback_cluster_upgrade(self, cluster_id: str, upgrade_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/upgrade/{upgrade_id}/rollback")
+        r.raise_for_status()
+        return r.json()
+
+    def update_cluster_maintenance_policy(self, cluster_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.put(f"/v1/clusters/{cluster_id}/maintenance-policy", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    # --- Marketplace, External AWS Grants & Reseller Delegation (FCLI-16) ---
+
+    def list_exchange_listings(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/exchange/listings")
+        r.raise_for_status()
+        return r.json()
+
+    def create_exchange_access_request(self, listing_id: str) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/exchange/access-requests", json={"listingId": listing_id})
+        r.raise_for_status()
+        return r.json()
+
+    def list_exchange_access_requests(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/exchange/access-requests")
+        r.raise_for_status()
+        return r.json()
+
+    def list_marketplace_servers(self, *, grant_envelope: str | None = None) -> dict[str, Any]:
+        headers = {"X-Fwdi-Grant-Envelope": grant_envelope} if grant_envelope else None
+        r = self._grid_client.get("/v1/marketplace/servers", headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def lease_marketplace_server(
+        self,
+        server_unit_id: str,
+        spec: dict[str, Any],
+        *,
+        grant_envelope: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if grant_envelope:
+            headers["X-Fwdi-Grant-Envelope"] = grant_envelope
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        r = self._grid_client.post(
+            f"/v1/marketplace/servers/{server_unit_id}/lease",
+            json=spec,
+            headers=headers or None,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def request_aws_grant(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/aws-connections/grants", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    def get_aws_grant(self, connection_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/aws-connections/{connection_id}/grant")
+        r.raise_for_status()
+        return r.json()
+
+    def download_aws_grant_template(self, connection_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/aws-connections/{connection_id}/grant/template")
+        r.raise_for_status()
+        return r.json()
+
+    def register_aws_grant(self, connection_id: str, *, role_arn: str) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/aws-connections/{connection_id}/grant/register",
+            json={"roleArn": role_arn},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def create_reseller_sub_org(
+        self,
+        spec: dict[str, Any],
+        *,
+        grant_envelope: str | None = None,
+        child_delegation_envelope: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if grant_envelope:
+            headers["X-Fwdi-Grant-Envelope"] = grant_envelope
+        if child_delegation_envelope:
+            headers["X-Fwdi-Child-Delegation-Envelope"] = child_delegation_envelope
+        r = self._grid_client.post("/v1/reseller/sub-organizations", json=spec, headers=headers or None)
+        r.raise_for_status()
+        return r.json()
+
+    def list_reseller_allocations(self, *, grant_envelope: str | None = None) -> dict[str, Any]:
+        headers = {"X-Fwdi-Grant-Envelope": grant_envelope} if grant_envelope else None
+        r = self._grid_client.get("/v1/reseller/allocations", headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def create_reseller_allocation(
+        self,
+        child_org_id: str,
+        spec: dict[str, Any],
+        *,
+        grant_envelope: str | None = None,
+        child_delegation_envelope: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if grant_envelope:
+            headers["X-Fwdi-Grant-Envelope"] = grant_envelope
+        if child_delegation_envelope:
+            headers["X-Fwdi-Child-Delegation-Envelope"] = child_delegation_envelope
+        r = self._grid_client.post(
+            f"/v1/reseller/sub-organizations/{child_org_id}/allocations",
+            json=spec,
+            headers=headers or None,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def suspend_reseller_sub_org(
+        self,
+        child_org_id: str,
+        *,
+        reason: str = "reseller_initiated_suspension",
+        grant_envelope: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"X-Fwdi-Grant-Envelope": grant_envelope} if grant_envelope else None
+        r = self._grid_client.post(
+            f"/v1/reseller/sub-organizations/{child_org_id}/suspend",
+            json={"reason": reason},
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
     def close(self) -> None:
         self._client.close()
         self._grid_client.close()
