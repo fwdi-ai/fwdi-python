@@ -8,6 +8,8 @@ Extracts every executable ``fwdi`` and ``forward`` command from Markdown docs
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import shlex
 from collections.abc import Sequence
@@ -186,7 +188,8 @@ def verify_docs_parity(
             argv = _substitute_placeholders(tokens[1:])
             if "--version" in argv or "-V" in argv or "--help" in argv or "-h" in argv:
                 try:
-                    parser.parse_args(argv)
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        parser.parse_args(argv)
                 except SystemExit as exc:
                     if exc.code != 0:
                         failures.append(
@@ -201,7 +204,8 @@ def verify_docs_parity(
                         checked.append({"file": str(path), "line": lineno, "alias": tokens[0], "command": raw_cmd})
                 continue
             try:
-                parsed = parser.parse_args(argv)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    parsed = parser.parse_args(argv)
                 checked.append(
                     {
                         "file": str(path),

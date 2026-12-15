@@ -120,11 +120,23 @@ def rotate_workspace_key(
     """Execute safe key rotation: create -> verify new key -> revoke old key.
 
     Never revokes ``old_key_id`` if creation omitted a one-time secret or verification fails.
+    Supports both flat ``{"id", "secret"}`` responses and Grid BFF's nested
+    ``{"key": {"id", "name", "purpose", ...}, "secret": "fwk_..."}`` envelope.
     """
     created = create_fn()
-    new_key_id = str(created.get("id") or created.get("keyId") or "").strip()
+    raw_key = created.get("key")
+    nested_key: Mapping[str, Any] = raw_key if isinstance(raw_key, Mapping) else {}
+    new_key_id = str(
+        created.get("id") or created.get("keyId") or nested_key.get("id") or nested_key.get("keyId") or ""
+    ).strip()
+    raw_key_str = raw_key if isinstance(raw_key, str) else ""
     new_secret = str(
-        created.get("secret") or created.get("apiKey") or created.get("key") or created.get("token") or ""
+        created.get("secret")
+        or created.get("apiKey")
+        or raw_key_str
+        or nested_key.get("secret")
+        or created.get("token")
+        or ""
     ).strip()
     if not new_key_id:
         raise RuntimeError(
@@ -136,14 +148,18 @@ def rotate_workspace_key(
             "(possible lost-response replay); old key was NOT revoked."
         )
 
+    key_name = str(created.get("name") or nested_key.get("name") or "")
+    raw_purpose = created.get("purpose") or nested_key.get("purpose")
+    key_purpose = str(raw_purpose) if raw_purpose else None
+
     written_path: str | None = None
     if secret_out is not None:
         written = write_one_time_secret_file(
             secret_out,
             key_id=new_key_id,
             secret=new_secret,
-            name=str(created.get("name") or ""),
-            purpose=str(created.get("purpose")) if created.get("purpose") else None,
+            name=key_name,
+            purpose=key_purpose,
         )
         written_path = str(written)
 
