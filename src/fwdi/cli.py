@@ -24,6 +24,9 @@ import yaml
 from fwdi.client import ForwardClient
 from fwdi.cluster_ops import (
     DEFAULT_GOOGLE_OIDC_ISSUER,
+    DEFAULT_OIKOS_OIDC_CLIENT_ID,
+    DEFAULT_OIKOS_OIDC_ISSUER,
+    OIKOS_CLUSTER_RESOURCE_PREFIX,
     VALID_ADAPTATION_PROFILES,
     AdaptationProfile,
     adapt_rendered_helm_manifests,
@@ -35,6 +38,7 @@ from fwdi.cluster_ops import (
     explain_policy_error,
     get_cluster_tunnel_status,
     import_cluster_token,
+    is_oikos_oidc_issuer,
     load_cluster_metadata,
     merge_fwdi_context_into_kubeconfig,
     remove_fwdi_context_from_kubeconfig,
@@ -858,18 +862,18 @@ def build_parser() -> argparse.ArgumentParser:
     clu_sub.add_parser("list", help="List dedicated clusters for the active organization")
     p_clu_get = clu_sub.add_parser("get", help="Inspect a dedicated cluster record and contract metadata")
     p_clu_get.add_argument("cluster_id")
-    p_clu_kc = clu_sub.add_parser("kubeconfig", help="Fetch a cluster kubeconfig (defaults to WorkOS OIDC SSO)")
+    p_clu_kc = clu_sub.add_parser("kubeconfig", help="Fetch a cluster kubeconfig (defaults to WorkOS/Oikos OIDC SSO)")
     p_clu_kc.add_argument("cluster_id")
-    p_clu_kc.add_argument("--auth-mode", choices=["workos_oidc", "bearer"], default="workos_oidc")
+    p_clu_kc.add_argument("--auth-mode", choices=["workos_oidc", "oikos_oidc", "bearer"], default="workos_oidc")
     p_clu_kc.add_argument("--out", default=None, help="Optional file path to write kubeconfig (0600)")
     p_clu_conn = clu_sub.add_parser(
         "connect",
-        help="Configure local kubectl/Helm access via FWDI Connect WorkOS SSO or Google Workspace OIDC",
+        help="Configure local kubectl/Helm access via Oikos OIDC, WorkOS SSO, or Google Workspace OIDC",
     )
     p_clu_conn.add_argument("cluster_id")
     p_clu_conn.add_argument(
         "--auth-mode",
-        choices=["workos_oidc", "bearer", "google_oidc"],
+        choices=["workos_oidc", "oikos_oidc", "bearer", "google_oidc"],
         default="workos_oidc",
     )
     p_clu_conn.add_argument(
@@ -878,13 +882,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Kubeconfig output path (default: ~/.forward/kubeconfigs/<cluster_id>.yaml)",
     )
     p_clu_conn.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
-    p_clu_conn.add_argument("--api-server", default=None, help="Direct Kubernetes API URL (required for google_oidc)")
+    p_clu_conn.add_argument(
+        "--api-server", default=None, help="Direct Kubernetes API URL (required for google_oidc / direct oikos_oidc)"
+    )
     p_clu_conn.add_argument("--ca-file", default=None, help="Path to cluster CA PEM file")
     p_clu_conn.add_argument("--ca-data", default=None, help="Base64-encoded cluster CA PEM data")
     p_clu_conn.add_argument("--tls-server-name", default=None, help="Optional TLS SNI override (e.g. for local tunnel)")
-    p_clu_conn.add_argument("--oidc-issuer", default=DEFAULT_GOOGLE_OIDC_ISSUER, help="OIDC issuer URL")
     p_clu_conn.add_argument(
-        "--oidc-client-id", default=None, help="OIDC client ID (e.g. Google Workspace OAuth client)"
+        "--oidc-issuer",
+        default=None,
+        help="OIDC issuer URL (defaults to https://auth.forlex.ai for oikos_oidc or Google for google_oidc)",
+    )
+    p_clu_conn.add_argument(
+        "--oidc-client-id",
+        default=None,
+        help="OIDC client ID (defaults to fwdi-cli for oikos_oidc)",
+    )
+    p_clu_conn.add_argument(
+        "--oidc-resource",
+        default=None,
+        help="Optional RFC 8707 resource / audience URI (defaults to urn:forlex:cluster:<cluster_id> for oikos_oidc)",
     )
     p_clu_conn.add_argument(
         "--oidc-client-secret-env",
@@ -936,7 +953,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_oidc.add_argument("cluster_id")
     p_clu_oidc.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
     p_clu_oidc.add_argument("--issuer", default=None, help="OIDC issuer URL (defaults to saved cluster metadata)")
-    p_clu_oidc.add_argument("--client-id", default=None, help="OIDC client ID (defaults to saved cluster metadata)")
+    p_clu_oidc.add_argument("--client-id", default=None, help="OIDC client ID (defaults to fwdi-cli for Oikos OIDC)")
+    p_clu_oidc.add_argument("--resource", default=None, help="Optional RFC 8707 resource URI (urn:forlex:cluster:<id>)")
     p_clu_oidc.add_argument("--client-secret-env", default=None, help="Env var holding optional OIDC client secret")
     p_clu_oidc.add_argument(
         "--no-browser", action="store_true", default=False, help="Print login URL without opening browser"
@@ -1801,6 +1819,134 @@ def _discover_live_cluster_crds(kubeconfig_path: Path | None) -> list[str] | Non
     return [tok.strip() for tok in proc.stdout.split() if tok.strip()]
 
 
+def _handle_clusters_auth_oidc(args: argparse.Namespace) -> dict[str, Any]:
+    state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+    if args.import_token_file or args.import_kubeconfig:
+        return import_cluster_token(
+            args.cluster_id,
+            token_file=Path(args.import_token_file) if args.import_token_file else None,
+            kubeconfig_file=Path(args.import_kubeconfig) if args.import_kubeconfig else None,
+            base_dir=state_dir,
+        )
+    cluster_meta = load_cluster_metadata(args.cluster_id, base_dir=state_dir)
+    saved_mode = str(cluster_meta.get("authMode") or "").strip()
+    default_issuer = DEFAULT_OIKOS_OIDC_ISSUER if saved_mode == "oikos_oidc" else DEFAULT_GOOGLE_OIDC_ISSUER
+    issuer = str(args.issuer or cluster_meta.get("oidcIssuer") or default_issuer).strip()
+    oikos_mode = saved_mode == "oikos_oidc" or is_oikos_oidc_issuer(issuer)
+    client_id = str(
+        args.client_id or cluster_meta.get("oidcClientId") or (DEFAULT_OIKOS_OIDC_CLIENT_ID if oikos_mode else "")
+    ).strip()
+    if not client_id:
+        raise ValueError(
+            f"OIDC --client-id is required for cluster {args.cluster_id!r} "
+            "(or save it first with `forward clusters connect --auth-mode google_oidc`)."
+        )
+    resource = (
+        str(
+            getattr(args, "resource", None)
+            or cluster_meta.get("oidcResource")
+            or (f"{OIKOS_CLUSTER_RESOURCE_PREFIX}{args.cluster_id}" if oikos_mode else "")
+        ).strip()
+        or None
+    )
+    secret_env = str(args.client_secret_env or cluster_meta.get("oidcClientSecretEnv") or "").strip()
+    client_secret = os.getenv(secret_env) if secret_env else None
+    return run_oidc_pkce_login(
+        args.cluster_id,
+        issuer=issuer,
+        client_id=client_id,
+        client_secret=client_secret,
+        resource=resource,
+        auth_mode="oikos_oidc" if oikos_mode else "google_oidc",
+        open_browser=not bool(args.no_browser),
+        timeout_seconds=float(args.timeout),
+        base_dir=state_dir,
+    )
+
+
+def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, Any]:
+    state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+    is_oikos = args.auth_mode == "oikos_oidc"
+    if not args.api_server:
+        raise ValueError(f"--api-server is required when using `--auth-mode {args.auth_mode}`.")
+    resolved_issuer = (
+        str(args.oidc_issuer).strip()
+        if args.oidc_issuer
+        else (DEFAULT_OIKOS_OIDC_ISSUER if is_oikos else DEFAULT_GOOGLE_OIDC_ISSUER)
+    )
+    resolved_client_id = (
+        str(args.oidc_client_id).strip() if args.oidc_client_id else (DEFAULT_OIKOS_OIDC_CLIENT_ID if is_oikos else "")
+    )
+    if not resolved_client_id:
+        raise ValueError(f"--oidc-client-id is required when using `--auth-mode {args.auth_mode}`.")
+    resolved_resource = (
+        str(args.oidc_resource).strip()
+        if getattr(args, "oidc_resource", None)
+        else (f"{OIKOS_CLUSTER_RESOURCE_PREFIX}{args.cluster_id}" if is_oikos else None)
+    )
+    kc_doc = build_exec_kubeconfig(
+        cluster_id=args.cluster_id,
+        api_server=args.api_server,
+        ca_data=args.ca_data,
+        ca_file=args.ca_file,
+        tls_server_name=args.tls_server_name,
+        impersonate_user=args.impersonate_user,
+        impersonate_groups=list(args.impersonate_groups or []),
+        namespace=args.namespace,
+        base_dir=state_dir,
+    )
+    out_path = Path(args.out).expanduser() if args.out else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(yaml.safe_dump(kc_doc, sort_keys=False), encoding="utf-8")
+    try:
+        out_path.chmod(0o600)
+    except OSError:
+        pass
+    save_cluster_metadata(
+        args.cluster_id,
+        {
+            "clusterId": args.cluster_id,
+            "authMode": args.auth_mode,
+            "apiServer": args.api_server,
+            "tlsServerName": args.tls_server_name,
+            "oidcIssuer": resolved_issuer,
+            "oidcClientId": resolved_client_id,
+            "oidcResource": resolved_resource,
+            "oidcClientSecretEnv": args.oidc_client_secret_env,
+            "impersonateUser": args.impersonate_user,
+            "impersonateGroups": list(args.impersonate_groups or []),
+            "namespace": args.namespace,
+            "bastion": args.bastion,
+            "bastionUser": args.bastion_user,
+            "apiVip": args.api_vip,
+            "localPort": int(args.local_port),
+            "kubeconfigPath": str(out_path),
+        },
+        base_dir=state_dir,
+    )
+    res_oidc: dict[str, Any] = {
+        "status": "connected",
+        "clusterId": args.cluster_id,
+        "authMode": args.auth_mode,
+        "oidcIssuer": resolved_issuer,
+        "oidcClientId": resolved_client_id,
+        "oidcResource": resolved_resource,
+        "kubeconfigPath": str(out_path),
+        "contextName": kc_doc["current-context"],
+        "impersonateUser": args.impersonate_user,
+        "exportCommand": f"export KUBECONFIG={shlex.quote(str(out_path))}",
+        "nextCommand": f"forward clusters auth-oidc {shlex.quote(args.cluster_id)}",
+        "tailscaleRequired": False,
+    }
+    if args.merge_kubeconfig:
+        res_oidc["merge"] = merge_fwdi_context_into_kubeconfig(
+            Path(args.merge_kubeconfig),
+            kc_doc,
+            set_current_context=bool(args.use_context),
+        )
+    return res_oidc
+
+
 def _run_parsed_args(
     args: argparse.Namespace,
     *,
@@ -2029,33 +2175,7 @@ def _run_parsed_args(
         return resolve_exec_credential(args.cluster_id, base_dir=state_dir)
 
     if args.command == "clusters" and args.action == "auth-oidc":
-        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
-        if args.import_token_file or args.import_kubeconfig:
-            return import_cluster_token(
-                args.cluster_id,
-                token_file=Path(args.import_token_file) if args.import_token_file else None,
-                kubeconfig_file=Path(args.import_kubeconfig) if args.import_kubeconfig else None,
-                base_dir=state_dir,
-            )
-        cluster_meta = load_cluster_metadata(args.cluster_id, base_dir=state_dir)
-        issuer = str(args.issuer or cluster_meta.get("oidcIssuer") or DEFAULT_GOOGLE_OIDC_ISSUER).strip()
-        client_id = str(args.client_id or cluster_meta.get("oidcClientId") or "").strip()
-        if not client_id:
-            raise ValueError(
-                f"OIDC --client-id is required for cluster {args.cluster_id!r} "
-                "(or save it first with `forward clusters connect --auth-mode google_oidc`)."
-            )
-        secret_env = str(args.client_secret_env or cluster_meta.get("oidcClientSecretEnv") or "").strip()
-        client_secret = os.getenv(secret_env) if secret_env else None
-        return run_oidc_pkce_login(
-            args.cluster_id,
-            issuer=issuer,
-            client_id=client_id,
-            client_secret=client_secret,
-            open_browser=not bool(args.no_browser),
-            timeout_seconds=float(args.timeout),
-            base_dir=state_dir,
-        )
+        return _handle_clusters_auth_oidc(args)
 
     if args.command == "clusters" and args.action == "tunnel":
         state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
@@ -2075,71 +2195,12 @@ def _run_parsed_args(
         if args.tunnel_action == "stop":
             return stop_cluster_tunnel(args.cluster_id, base_dir=state_dir)
 
-    if args.command == "clusters" and args.action == "connect" and args.auth_mode == "google_oidc":
-        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
-        if not args.api_server:
-            raise ValueError("--api-server is required when using `--auth-mode google_oidc`.")
-        if not args.oidc_client_id:
-            raise ValueError("--oidc-client-id is required when using `--auth-mode google_oidc`.")
-        kc_doc = build_exec_kubeconfig(
-            cluster_id=args.cluster_id,
-            api_server=args.api_server,
-            ca_data=args.ca_data,
-            ca_file=args.ca_file,
-            tls_server_name=args.tls_server_name,
-            impersonate_user=args.impersonate_user,
-            impersonate_groups=list(args.impersonate_groups or []),
-            namespace=args.namespace,
-            base_dir=state_dir,
-        )
-        out_path = (
-            Path(args.out).expanduser() if args.out else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir)
-        )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(yaml.safe_dump(kc_doc, sort_keys=False), encoding="utf-8")
-        try:
-            out_path.chmod(0o600)
-        except OSError:
-            pass
-        save_cluster_metadata(
-            args.cluster_id,
-            {
-                "clusterId": args.cluster_id,
-                "authMode": "google_oidc",
-                "apiServer": args.api_server,
-                "tlsServerName": args.tls_server_name,
-                "oidcIssuer": args.oidc_issuer,
-                "oidcClientId": args.oidc_client_id,
-                "oidcClientSecretEnv": args.oidc_client_secret_env,
-                "impersonateUser": args.impersonate_user,
-                "impersonateGroups": list(args.impersonate_groups or []),
-                "namespace": args.namespace,
-                "bastion": args.bastion,
-                "bastionUser": args.bastion_user,
-                "apiVip": args.api_vip,
-                "localPort": int(args.local_port),
-                "kubeconfigPath": str(out_path),
-            },
-            base_dir=state_dir,
-        )
-        res_google: dict[str, Any] = {
-            "status": "connected",
-            "clusterId": args.cluster_id,
-            "authMode": "google_oidc",
-            "kubeconfigPath": str(out_path),
-            "contextName": kc_doc["current-context"],
-            "impersonateUser": args.impersonate_user,
-            "exportCommand": f"export KUBECONFIG={shlex.quote(str(out_path))}",
-            "nextCommand": f"forward clusters auth-oidc {shlex.quote(args.cluster_id)}",
-            "tailscaleRequired": False,
-        }
-        if args.merge_kubeconfig:
-            res_google["merge"] = merge_fwdi_context_into_kubeconfig(
-                Path(args.merge_kubeconfig),
-                kc_doc,
-                set_current_context=bool(args.use_context),
-            )
-        return res_google
+    if (
+        args.command == "clusters"
+        and args.action == "connect"
+        and (args.auth_mode == "google_oidc" or (args.auth_mode == "oikos_oidc" and args.api_server))
+    ):
+        return _handle_clusters_connect_direct_oidc(args)
 
     if args.command == "clusters" and args.action == "doctor" and getattr(args, "local_only", False):
         state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None

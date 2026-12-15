@@ -53,8 +53,23 @@ VALID_ADAPTATION_PROFILES: tuple[AdaptationProfile, ...] = (
 )
 
 DEFAULT_GOOGLE_OIDC_ISSUER = "https://accounts.google.com"
+DEFAULT_OIKOS_OIDC_ISSUER = "https://auth.forlex.ai"
+DEFAULT_OIKOS_OIDC_TEST_ISSUER = "https://auth.test.forlex.ai"
+DEFAULT_OIKOS_OIDC_CLIENT_ID = "fwdi-cli"
+DEFAULT_OIKOS_OIDC_SCOPES: tuple[str, ...] = ("openid", "email", "profile", "cluster:kubectl")
+OIKOS_CLUSTER_RESOURCE_PREFIX = "urn:forlex:cluster:"
 DEFAULT_TOKEN_EXPIRY_WARN_HOURS = 48.0
 DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS = 300.0
+
+
+def is_oikos_oidc_issuer(issuer: str) -> bool:
+    """Return True when ``issuer`` points to an Oikos OAuth 2.1 / OIDC authorization server."""
+    host = (urllib.parse.urlparse(issuer.strip()).hostname or "").lower().rstrip(".")
+    return (
+        host in {"auth.forlex.ai", "auth.test.forlex.ai"}
+        or host.endswith(".oikos.test.platform.forlex.cloud")
+        or host.endswith(".oikos.prod.platform.forlex.cloud")
+    )
 
 
 def _forward_home(base_dir: Path | None = None) -> Path:
@@ -415,6 +430,7 @@ def refresh_oidc_credential(
     client_id: str,
     refresh_token: str,
     client_secret: str | None = None,
+    resource: str | None = None,
     token_endpoint: str | None = None,
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
@@ -430,6 +446,8 @@ def refresh_oidc_credential(
         }
         if client_secret:
             form["client_secret"] = client_secret
+        if resource:
+            form["resource"] = resource
         resp = client.post(ep, data=form)
         resp.raise_for_status()
         body = resp.json()
@@ -441,7 +459,7 @@ def refresh_oidc_credential(
         exp_dt = decode_jwt_expiry(token)
         if exp_dt is None and isinstance(body.get("expires_in"), (int, float)):
             exp_dt = datetime.now(UTC) + timedelta(seconds=float(body["expires_in"]))
-        return {
+        refreshed: dict[str, Any] = {
             "token": token,
             "token_type": "id_token" if body.get("id_token") else "access_token",
             "refresh_token": str(body.get("refresh_token") or refresh_token),
@@ -451,6 +469,9 @@ def refresh_oidc_credential(
             "token_endpoint": ep,
             "updated_at": _format_iso_utc(datetime.now(UTC)),
         }
+        if resource:
+            refreshed["resource"] = resource
+        return refreshed
     finally:
         if own_client:
             client.close()
@@ -462,7 +483,9 @@ def run_oidc_pkce_login(
     issuer: str,
     client_id: str,
     client_secret: str | None = None,
-    scopes: Sequence[str] = ("openid", "email", "profile"),
+    scopes: Sequence[str] | None = None,
+    resource: str | None = None,
+    auth_mode: str | None = None,
     open_browser: bool = True,
     timeout_seconds: float = 180.0,
     base_dir: Path | None = None,
@@ -471,6 +494,18 @@ def run_oidc_pkce_login(
     """Run RFC 7636 PKCE loopback OAuth2 sign-in and store renewable credentials with mode 0600."""
     own_client = http_client is None
     client = http_client or httpx.Client(timeout=20.0)
+    oikos_mode = auth_mode == "oikos_oidc" or is_oikos_oidc_issuer(issuer)
+    effective_scopes = (
+        tuple(scopes)
+        if scopes is not None
+        else (DEFAULT_OIKOS_OIDC_SCOPES if oikos_mode else ("openid", "email", "profile"))
+    )
+    effective_resource = (
+        resource.strip()
+        if resource and resource.strip()
+        else (f"{OIKOS_CLUSTER_RESOURCE_PREFIX}{cluster_id}" if oikos_mode else None)
+    )
+    effective_auth_mode = auth_mode or ("oikos_oidc" if oikos_mode else "google_oidc")
     try:
         endpoints = discover_oidc_endpoints(issuer, http_client=client)
         verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii")
@@ -505,21 +540,25 @@ def run_oidc_pkce_login(
 
         server = http.server.HTTPServer(("127.0.0.1", 0), _CallbackHandler)
         port = server.server_address[1]
-        redirect_uri = f"http://127.0.0.1:{port}/callback"
+        # Use `localhost` rather than `127.0.0.1` so GCP Cloud Armor SSRF rules do not reject loopback callbacks.
+        redirect_uri = f"http://localhost:{port}/callback"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            params = {
+            params: dict[str, str] = {
                 "response_type": "code",
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
-                "scope": " ".join(scopes),
+                "scope": " ".join(effective_scopes),
                 "state": state,
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-                "access_type": "offline",
-                "prompt": "consent",
             }
+            if effective_resource:
+                params["resource"] = effective_resource
+            if not oikos_mode:
+                params["access_type"] = "offline"
+                params["prompt"] = "consent"
             auth_url = f"{endpoints['authorization_endpoint']}?{urllib.parse.urlencode(params)}"
             if open_browser:
                 webbrowser.open(auth_url)
@@ -547,6 +586,8 @@ def run_oidc_pkce_login(
         }
         if client_secret:
             form["client_secret"] = client_secret
+        if effective_resource:
+            form["resource"] = effective_resource
         token_resp = client.post(endpoints["token_endpoint"], data=form)
         token_resp.raise_for_status()
         body = token_resp.json()
@@ -558,9 +599,9 @@ def run_oidc_pkce_login(
         exp_dt = decode_jwt_expiry(token)
         if exp_dt is None and isinstance(body.get("expires_in"), (int, float)):
             exp_dt = datetime.now(UTC) + timedelta(seconds=float(body["expires_in"]))
-        cred_record = {
+        cred_record: dict[str, Any] = {
             "cluster_id": cluster_id,
-            "auth_mode": "google_oidc",
+            "auth_mode": effective_auth_mode,
             "token": token,
             "token_type": "id_token" if body.get("id_token") else "access_token",
             "refresh_token": str(body.get("refresh_token") or ""),
@@ -570,11 +611,15 @@ def run_oidc_pkce_login(
             "token_endpoint": endpoints["token_endpoint"],
             "updated_at": _format_iso_utc(datetime.now(UTC)),
         }
+        if effective_resource:
+            cred_record["resource"] = effective_resource
         saved_path = save_cluster_credential(cluster_id, cred_record, base_dir=base_dir)
         return {
             "status": "authenticated",
             "clusterId": cluster_id,
+            "authMode": effective_auth_mode,
             "issuer": issuer,
+            "resource": effective_resource,
             "credentialPath": str(saved_path),
             "hasRefreshToken": bool(cred_record["refresh_token"]),
             "expiresAt": cred_record["expires_at"],
@@ -615,6 +660,7 @@ def resolve_exec_credential(
         client_id = str(cred.get("client_id") or meta.get("oidcClientId") or "").strip()
         secret_env = str(meta.get("oidcClientSecretEnv") or "").strip()
         client_secret = os.getenv(secret_env) if secret_env else None
+        resource = str(cred.get("resource") or meta.get("oidcResource") or "").strip() or None
         token_ep = str(cred.get("token_endpoint") or "").strip() or None
         if refresh_token and issuer and client_id:
             refreshed = refresh_oidc_credential(
@@ -622,6 +668,7 @@ def resolve_exec_credential(
                 client_id=client_id,
                 refresh_token=refresh_token,
                 client_secret=client_secret,
+                resource=resource,
                 token_endpoint=token_ep,
                 http_client=http_client,
             )
