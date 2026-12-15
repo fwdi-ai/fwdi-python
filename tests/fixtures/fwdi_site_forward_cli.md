@@ -68,7 +68,10 @@ You can also inspect whether an enabled model runs first-party on **Forward Host
 | `forward env` / `eval run --hosted` | Model Factory | Author, install, and push `fwdi-verifiers` packages; run Hosted Evaluations and release gates | [Environments & Verifiers](/docs/environments-and-verifiers) |
 | `forward traces` | Model Factory & Agents | Inspect redacted `Trace -> Episode -> Run` records and export hard cases into Eval or RL tasksets | [Forward Traces](/docs/traces) |
 | `forward volumes` / `train` | Model Factory | Provision persistent volumes, launch Hosted RL/SFT/DPO/CPT runs, and deploy checkpoints or Multi-LoRA | [Training](/docs/training) |
-| `forward compute` / `yield` | Compute | Launch 1 to 256 on-demand GPUs/TPUs, manage `P0a` idle lending, or certify `Forward Verified` supply | [Elastic Yield & Compute](/docs/elastic-yield) |
+| `forward compute` / `yield` | Compute | Launch 1 to 256 on-demand GPUs/TPUs, manage `P0a` idle lending, diff eligibility, or certify `Forward Verified` supply | [Elastic Yield & Compute](/docs/elastic-yield) |
+| `forward clusters` | Compute | Connect via WorkOS/Google OIDC, run live diagnostics, preflight/install Helm charts, inspect SLA/maintenance, and delegate namespace access | [Get started](/docs/get-started) |
+| `forward keys` / `usage` / `policy` / `audit` / `support` | Workspace | Rotate scoped API keys, export decimal-exact UTC usage, diff governance/routing policies, export audit logs, and preview redacted support bundles | [Get started](/docs/get-started) |
+| `forward marketplace` / `grants` / `reseller` / `qualify` | Exchange & Governance | Discover listings, preview/confirm authorized server leases, manage AWS IAM grants, operate Mode 2B reseller delegations, and verify release qualification | [Elastic Yield & Compute](/docs/elastic-yield) |
 
 ## Sandboxes and tunnels
 
@@ -131,14 +134,49 @@ forward compute launch --name h200-run-01 --gpu H200_141GB --count 8 --ssh
 
 # Connect to a Dedicated AI Cluster via SSO/OIDC kubeconfig (no Tailscale required)
 forward clusters list
-forward clusters connect clu_dedicated_01
+forward clusters connect clu_dedicated_01 --merge-kubeconfig
+forward clusters doctor clu_dedicated_01 --live
+forward clusters helm check rendered.yaml --cluster clu_dedicated_01 --suggest-values --namespace workloads
+forward clusters addons preview kuberay --cluster clu_dedicated_01
+forward clusters health clu_dedicated_01
+forward clusters sla clu_dedicated_01
+forward clusters maintenance list clu_dedicated_01
+forward clusters access invite clu_dedicated_01 --subject dev@customer.example --namespace workloads --role developer
 
-# Inspect opt-in P0a Elastic Yield lending credits or Mode 2 partner certification
+# Inspect opt-in P0a Elastic Yield lending credits, eligibility diff, or Mode 2 partner certification
 forward yield status --cluster clu_dedicated_01
+forward yield diff clu_dedicated_01 --enable --lending-limit 4 --floor-rate 2.25
 forward yield cert-report --pool pool_partner_01
 ```
 
 Sovereign `P0b` enclaves enforce `LendingLimit = 0` and reject Elastic Yield opt-in with `HTTP 422`. See [Elastic Yield & Compute](/docs/elastic-yield) for reclamation SLAs, 4-Gate certification, and Lago credit reconciliation.
+
+## Workspace servicing, marketplace, and qualification
+
+Rotate scoped API keys safely (`create -> verify -> revoke`), export decimal-exact UTC usage, inspect public service health, preview redacted support bundles, and validate CLI documentation parity:
+
+```bash
+# Scoped API key rotation (writes one-time secret to a 0600 file; never revokes on failed verification)
+forward keys list
+forward keys rotate "$OLD_KEY_ID" --name ci-rotated --purpose inference --secret-out ~/.forward/ci-key.json
+
+# Authoritative quota, per-run receipts, decimal-exact UTC usage export, policies, audit, and support bundles
+forward usage quota
+forward usage export --from 2026-12-01T00:00:00Z --to 2026-12-15T00:00:00Z
+forward policy governance get
+forward audit export --export-format jsonl
+forward status
+forward support bundle --request-id "$REQUEST_ID"
+
+# Authorized Exchange listings, preview-first server leases, external AWS grants, and Mode 2B reseller allocations
+forward marketplace listings
+forward marketplace lease "$SERVER_UNIT_ID" --gpu-slices 2 --preview
+forward grants aws get "$AWS_CONNECTION_ID"
+forward reseller allocations list
+
+# Release qualification scorecard and executable docs parity gate
+forward qualify docs-parity
+```
 
 ## Environment variables and troubleshooting
 
