@@ -83,7 +83,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.5.0a1"
+    __version__ = "0.5.0"
 
 DEFAULT_BASE_URL = "https://api.fwdi.ai"
 DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai"
