@@ -1,4 +1,4 @@
-# Working in fwdi-ai/fwdi-cli
+# Working in fwdi-ai/fwdi-python
 
 Standalone Apache-2.0 repository for the official Forward Intelligence Python SDK and unified CLI (`fwdi` / `forward`), publishing both `fwdi` (canonical) and `fwdi-cli` (CLI meta-package) to PyPI.
 
