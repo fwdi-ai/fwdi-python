@@ -426,6 +426,28 @@ def test_fcli15_policy_diff_and_usage_export_helpers() -> None:
     assert parsed["settlementStatus"] == "estimated"
 
 
+def test_fcli15_unauthenticated_client_omits_empty_bearer_header_for_public_status() -> None:
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization"))
+        if request.method == "GET" and request.url.path == "/v1/status/public":
+            return httpx.Response(200, json={"status": "operational", "components": []})
+        return httpx.Response(404)
+
+    client = ForwardClient(
+        base_url="https://api.fwdi.ai/v1",
+        api_key="",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        res = run_cli(["status"], client_override=client)
+        assert res["status"] == "operational"
+        assert seen_auth == [None]
+    finally:
+        client.close()
+
+
 def test_fcli15_cli_main_nonzero_on_failed_key_rotation() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/keys":
