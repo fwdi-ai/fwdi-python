@@ -453,7 +453,13 @@ def refresh_oidc_credential(
         body = resp.json()
         if not isinstance(body, dict):
             raise ValueError("Invalid token refresh response from OIDC provider")
-        token = str(body.get("id_token") or body.get("access_token") or "").strip()
+        prefer_access = bool(resource) or is_oikos_oidc_issuer(issuer)
+        if prefer_access:
+            token = str(body.get("access_token") or body.get("id_token") or "").strip()
+            token_type = "access_token" if body.get("access_token") else "id_token"
+        else:
+            token = str(body.get("id_token") or body.get("access_token") or "").strip()
+            token_type = "id_token" if body.get("id_token") else "access_token"
         if not token:
             raise ValueError("OIDC refresh response returned neither id_token nor access_token")
         exp_dt = decode_jwt_expiry(token)
@@ -461,7 +467,7 @@ def refresh_oidc_credential(
             exp_dt = datetime.now(UTC) + timedelta(seconds=float(body["expires_in"]))
         refreshed: dict[str, Any] = {
             "token": token,
-            "token_type": "id_token" if body.get("id_token") else "access_token",
+            "token_type": token_type,
             "refresh_token": str(body.get("refresh_token") or refresh_token),
             "expires_at": _format_iso_utc(exp_dt) if exp_dt is not None else None,
             "issuer": issuer,
@@ -593,7 +599,13 @@ def run_oidc_pkce_login(
         body = token_resp.json()
         if not isinstance(body, dict):
             raise ValueError("Invalid token exchange response from OIDC provider")
-        token = str(body.get("id_token") or body.get("access_token") or "").strip()
+        prefer_access = oikos_mode or bool(effective_resource)
+        if prefer_access:
+            token = str(body.get("access_token") or body.get("id_token") or "").strip()
+            token_type = "access_token" if body.get("access_token") else "id_token"
+        else:
+            token = str(body.get("id_token") or body.get("access_token") or "").strip()
+            token_type = "id_token" if body.get("id_token") else "access_token"
         if not token:
             raise ValueError("OIDC token exchange returned neither id_token nor access_token")
         exp_dt = decode_jwt_expiry(token)
@@ -603,7 +615,7 @@ def run_oidc_pkce_login(
             "cluster_id": cluster_id,
             "auth_mode": effective_auth_mode,
             "token": token,
-            "token_type": "id_token" if body.get("id_token") else "access_token",
+            "token_type": token_type,
             "refresh_token": str(body.get("refresh_token") or ""),
             "expires_at": _format_iso_utc(exp_dt) if exp_dt is not None else None,
             "issuer": issuer,

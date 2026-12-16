@@ -58,7 +58,8 @@ def test_oikos_oidc_pkce_uses_localhost_callback_and_rfc8707_resource(
 
     monkeypatch.setattr("fwdi.cluster_ops.webbrowser.open", _fake_browser_open)
     future_exp = int((datetime.now(UTC) + timedelta(minutes=15)).timestamp())
-    minted = _unsigned_jwt(future_exp)
+    minted_access = _unsigned_jwt(future_exp)
+    minted_id = _unsigned_jwt(future_exp + 60)
 
     def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/.well-known/openid-configuration"):
@@ -76,8 +77,8 @@ def test_oikos_oidc_pkce_uses_localhost_callback_and_rfc8707_resource(
             return httpx.Response(
                 200,
                 json={
-                    "access_token": minted,
-                    "id_token": minted,
+                    "access_token": minted_access,
+                    "id_token": minted_id,
                     "refresh_token": "rt_oikos_01",
                     "expires_in": 900,
                     "token_type": "Bearer",
@@ -112,12 +113,15 @@ def test_oikos_oidc_pkce_uses_localhost_callback_and_rfc8707_resource(
     saved = load_cluster_credential("cls-oikos-01", base_dir=tmp_path)
     assert saved["auth_mode"] == "oikos_oidc"
     assert saved["resource"] == "urn:forlex:cluster:cls-oikos-01"
+    assert saved["token"] == minted_access
+    assert saved["token_type"] == "access_token"
 
 
 def test_oikos_oidc_exec_credential_refresh_forwards_resource(tmp_path: Path) -> None:
-    """`resolve_exec_credential` forwards RFC 8707 `resource` on refresh_token rotation."""
+    """`resolve_exec_credential` forwards RFC 8707 `resource` on refresh_token rotation and prefers access_token."""
     expired_jwt = _unsigned_jwt(int((datetime.now(UTC) - timedelta(minutes=5)).timestamp()))
-    fresh_jwt = _unsigned_jwt(int((datetime.now(UTC) + timedelta(minutes=15)).timestamp()))
+    fresh_access = _unsigned_jwt(int((datetime.now(UTC) + timedelta(minutes=15)).timestamp()))
+    fresh_id = _unsigned_jwt(int((datetime.now(UTC) + timedelta(minutes=16)).timestamp()))
     save_cluster_credential(
         "cls-oikos-02",
         {
@@ -136,12 +140,12 @@ def test_oikos_oidc_exec_credential_refresh_forwards_resource(tmp_path: Path) ->
 
     def _handler(request: httpx.Request) -> httpx.Response:
         refresh_forms.append(dict(urllib.parse.parse_qsl(request.content.decode("utf-8"))))
-        return httpx.Response(200, json={"access_token": fresh_jwt, "id_token": fresh_jwt, "refresh_token": "rt_new"})
+        return httpx.Response(200, json={"access_token": fresh_access, "id_token": fresh_id, "refresh_token": "rt_new"})
 
     with httpx.Client(transport=httpx.MockTransport(_handler)) as mock_client:
         exec_cred = resolve_exec_credential("cls-oikos-02", base_dir=tmp_path, http_client=mock_client)
 
-    assert exec_cred["status"]["token"] == fresh_jwt
+    assert exec_cred["status"]["token"] == fresh_access
     assert refresh_forms[0]["grant_type"] == "refresh_token"
     assert refresh_forms[0]["resource"] == "urn:forlex:cluster:cls-oikos-02"
 
