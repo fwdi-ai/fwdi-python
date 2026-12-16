@@ -154,12 +154,92 @@ def _substitute_placeholders(argv: list[str]) -> list[str]:
     return out
 
 
+def extract_cli_commands_from_vue(text: str) -> list[tuple[int, str]]:
+    """Extract executable `forward`/`fwdi` invocations from Vue `.vue` script snippets and command cards."""
+    commands: list[tuple[int, str]] = []
+    in_template_literal = False
+    buf = ""
+    buf_line = 0
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not in_template_literal:
+            # Template literal blocks such as `const cliSnippet = \`...`
+            if re.search(r"=\s*`", stripped):
+                after = stripped.split("`", 1)[1]
+                if "`" in after:
+                    body = after.split("`", 1)[0].strip()
+                    if body.startswith(("forward ", "fwdi ")):
+                        commands.append((lineno, body))
+                else:
+                    in_template_literal = True
+                    candidate = after.strip()
+                    if candidate.startswith(("forward ", "fwdi ")):
+                        if candidate.endswith("\\"):
+                            buf = candidate[:-1].strip()
+                            buf_line = lineno
+                        else:
+                            commands.append((lineno, candidate))
+                continue
+            # Single-quoted or double-quoted command string fields (e.g. command: 'forward ...', 'action: forward ...')
+            for match in re.finditer(r"""(['"])((?:action:\s*)?(?:forward|fwdi)\s+[^'"]+)\1""", stripped):
+                raw_val = match.group(2).strip()
+                if raw_val.lower().startswith("action:"):
+                    raw_val = raw_val.split(":", 1)[1].strip()
+                if raw_val.startswith(("forward ", "fwdi ")):
+                    commands.append((lineno, raw_val))
+            continue
+
+        # Inside multiline template literal
+        closing = "`" in stripped
+        line = stripped.split("`", 1)[0].strip() if closing else stripped
+        if line and not line.startswith("#"):
+            if buf:
+                if line.endswith("\\"):
+                    buf = f"{buf} {line[:-1].strip()}"
+                else:
+                    buf = f"{buf} {line}"
+                    commands.append((buf_line, buf))
+                    buf = ""
+            elif line.startswith(("forward ", "fwdi ")):
+                buf_line = lineno
+                if line.endswith("\\"):
+                    buf = line[:-1].strip()
+                else:
+                    commands.append((lineno, line))
+        if closing:
+            if buf:
+                commands.append((buf_line, buf))
+                buf = ""
+            in_template_literal = False
+    if buf:
+        commands.append((buf_line, buf))
+    return commands
+
+
+def _validate_parsed_runtime_semantics(parsed: argparse.Namespace) -> str | None:
+    """Validate runtime-enforced CLI constraints that argparse alone accepts (e.g. trace filters, hidden flags)."""
+    cmd = getattr(parsed, "command", None)
+    if cmd == "traces":
+        raw_filter = getattr(parsed, "reward_filter", None) or getattr(parsed, "filter", None)
+        if isinstance(raw_filter, str) and raw_filter.strip():
+            from fwdi.cli import _parse_trace_filter
+
+            try:
+                _parse_trace_filter(raw_filter)
+            except ValueError as exc:
+                return f"runtime_validation:{exc}"
+    if cmd in {"train", "compute"} and getattr(parsed, "volume", None):
+        return "runtime_validation:unsupported_flag:--volume"
+    return None
+
+
 def verify_docs_parity(
     paths: Sequence[Path],
     *,
     parser_factory: Any,
+    validate_runtime: bool = True,
 ) -> dict[str, Any]:
-    """Parse every executable `fwdi`/`forward` command in the supplied Markdown & shell files."""
+    """Parse every executable `fwdi`/`forward` command in Markdown, Vue, and shell files."""
     parser: argparse.ArgumentParser = parser_factory()
     checked: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -172,6 +252,8 @@ def verify_docs_parity(
         text = path.read_text(encoding="utf-8")
         if path.suffix in {".sh", ".bash"}:
             entries = extract_cli_commands_from_shell_script(text)
+        elif path.suffix == ".vue":
+            entries = extract_cli_commands_from_vue(text)
         else:
             entries = extract_cli_commands_from_markdown(text)
 
@@ -206,6 +288,18 @@ def verify_docs_parity(
             try:
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     parsed = parser.parse_args(argv)
+                if validate_runtime:
+                    runtime_err = _validate_parsed_runtime_semantics(parsed)
+                    if runtime_err is not None:
+                        failures.append(
+                            {
+                                "file": str(path),
+                                "line": lineno,
+                                "command": raw_cmd,
+                                "error": runtime_err,
+                            }
+                        )
+                        continue
                 checked.append(
                     {
                         "file": str(path),
