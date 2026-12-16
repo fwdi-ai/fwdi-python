@@ -88,7 +88,7 @@ def test_fwdi_version_and_env_var_compatibility(monkeypatch: pytest.MonkeyPatch,
         assert client._client.headers["X-Forward-Org-Id"] == "org_env_42"
     finally:
         client.close()
-    assert __version__ == "0.5.2"
+    assert __version__ == "0.5.3"
 
 
 def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:

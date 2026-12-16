@@ -162,6 +162,17 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    def submit_pretrain_job(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/training/pretrain", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
     def submit_training_job(
         self,
         spec: dict[str, Any],
@@ -1653,6 +1664,381 @@ class AsyncForwardClient:
             bff_path=f"/v1/agents/runs/{run_id}/resume",
             json=body,
         )
+        r.raise_for_status()
+        return r.json()
+
+    # --- Model Factory Training, Plans, Datasets & Native Sessions (ENG-9281 async parity) ---
+
+    async def submit_sft_job(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._client.post("/v1/admin/training/sft", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def submit_rl_job(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._client.post("/v1/admin/training/rl", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def submit_agentic_rl_job(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._client.post("/v1/admin/training/agentic-rl", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def submit_pretrain_job(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/training/pretrain", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def submit_training_job(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/training/jobs", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_training_jobs(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/training/jobs")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_job(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/jobs/{job_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def pause_training_job(self, job_id: str, *, reason: str | None = None) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/jobs/{job_id}:pause", json={"reason": reason})
+        r.raise_for_status()
+        return r.json()
+
+    async def resume_training_job(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/jobs/{job_id}:resume")
+        r.raise_for_status()
+        return r.json()
+
+    async def cancel_training_job(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/jobs/{job_id}:cancel")
+        r.raise_for_status()
+        return r.json()
+
+    async def deploy_training_checkpoint(
+        self,
+        job_id: str,
+        *,
+        step: int,
+        mode: str = "multi_lora",
+        adapter_name: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"step": step, "mode": mode}
+        if adapter_name:
+            body["adapterName"] = adapter_name
+        r = await self._grid_client.post(f"/v1/training/jobs/{job_id}:deploy", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_report(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/jobs/{job_id}/report")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_events(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/jobs/{job_id}/events")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_checkpoints(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/jobs/{job_id}/checkpoints")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_datasets(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/training/datasets")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_dataset(self, dataset_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/datasets/{dataset_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_training_plans(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/training/plans")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/plans/{plan_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def approve_training_plan(self, plan_id: str, *, notes: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"notes": notes} if notes is not None else {}
+        r = await self._grid_client.post(f"/v1/training/plans/{plan_id}:approve", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def submit_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/plans/{plan_id}:submit")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_primitive_capabilities(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/training/primitives/capabilities")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_training_sessions(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/training/primitives/sessions")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_session(self, session_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_training_session_futures(self, session_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}/futures")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_training_session_checkpoints(self, session_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/primitives/sessions/{session_id}/checkpoints")
+        r.raise_for_status()
+        return r.json()
+
+    async def park_training_session(self, session_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/primitives/sessions/{session_id}:park")
+        r.raise_for_status()
+        return r.json()
+
+    async def resume_training_session(self, session_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/primitives/sessions/{session_id}:resume")
+        r.raise_for_status()
+        return r.json()
+
+    async def close_training_session(self, session_id: str) -> dict[str, Any]:
+        r = await self._grid_client.delete(f"/v1/training/primitives/sessions/{session_id}")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Forward 2.0 Volumes, Traces, Evaluations, Environments & Sandboxes ---
+
+    async def list_volumes(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/volumes")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_volume(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/volumes", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def delete_volume(self, volume_id: str) -> dict[str, Any]:
+        r = await self._grid_client.delete(f"/v1/volumes/{volume_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_traces(
+        self,
+        *,
+        source: str | None = None,
+        max_reward: float | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if source is not None:
+            params["source"] = source
+        if max_reward is not None:
+            params["maxReward"] = max_reward
+        if limit is not None:
+            params["limit"] = int(limit)
+        r = await self._grid_client.get("/v1/traces", params=params or None)
+        r.raise_for_status()
+        data = r.json()
+        if limit is not None and isinstance(data, dict):
+            if isinstance(data.get("traces"), list):
+                data = {**data, "traces": data["traces"][: int(limit)]}
+            elif isinstance(data.get("items"), list):
+                data = {**data, "items": data["items"][: int(limit)]}
+        return data
+
+    async def ingest_trace(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/traces", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def promote_trace(self, trace_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/traces/{trace_id}/promote", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_environments(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/environments")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_environment(self, env_id_or_slug: str, *, version: str | None = None) -> dict[str, Any]:
+        cleaned = env_id_or_slug.lstrip("/")
+        params = {"version": version} if version else None
+        r = await self._grid_client.get(f"/v1/environments/{cleaned}", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def register_environment(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/environments", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def score_non_generative(self, spec: dict[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/evaluations", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_hosted_evals(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/evaluations/hosted")
+        r.raise_for_status()
+        return r.json()
+
+    async def run_hosted_eval(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/evaluations/hosted", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_hosted_eval(self, run_id: str) -> dict[str, Any]:
+        listing = await self.list_hosted_evals()
+        runs = listing.get("runs", listing.get("items", []))
+        if isinstance(runs, list):
+            for item in runs:
+                if isinstance(item, dict) and str(item.get("id") or item.get("runId") or "") == run_id:
+                    return item
+        raise KeyError(f"Hosted evaluation run '{run_id}' not found")
+
+    async def get_eval_leaderboard(self, *, environment_slug: str | None = None) -> dict[str, Any]:
+        params = {"environmentSlug": environment_slug} if environment_slug else None
+        r = await self._grid_client.get("/v1/evaluations/leaderboard", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_sandboxes(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/sandboxes")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_sandbox(self, sandbox_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/sandboxes/{sandbox_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_sandbox(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/sandboxes", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def exec_sandbox(self, sandbox_id: str, command: str, *, workdir: str = "/workspace") -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/sandboxes/{sandbox_id}/exec", json={"command": command, "workdir": workdir}
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def pause_sandbox(self, sandbox_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/pause")
+        r.raise_for_status()
+        return r.json()
+
+    async def resume_sandbox(self, sandbox_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/resume")
+        r.raise_for_status()
+        return r.json()
+
+    async def snapshot_sandbox(self, sandbox_id: str, *, name: str | None = None) -> dict[str, Any]:
+        body = {"name": name} if name else None
+        r = await self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/snapshot", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def fork_sandbox(
+        self,
+        sandbox_id: str,
+        *,
+        count: int = 1,
+        with_memory: bool = True,
+        name: str | None = None,
+        prefix: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"count": count, "withMemory": with_memory}
+        resolved_name = name or prefix
+        if resolved_name:
+            body["name"] = resolved_name
+        if prefix:
+            body["prefix"] = prefix
+        r = await self._grid_client.post(f"/v1/sandboxes/{sandbox_id}/fork", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def terminate_sandbox(self, sandbox_id: str) -> dict[str, Any]:
+        r = await self._grid_client.delete(f"/v1/sandboxes/{sandbox_id}")
+        r.raise_for_status()
+        return r.json()
+
+    # --- Deployments, Entitlements & Status ---
+
+    async def list_deployments(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/deployments")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/deployments/{deployment_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_deployment(
+        self,
+        spec: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/deployments", json=spec, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def delete_deployment(self, deployment_id: str) -> dict[str, Any]:
+        r = await self._grid_client.delete(f"/v1/deployments/{deployment_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_entitlements_summary(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/entitlements/me")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_public_status(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/status")
         r.raise_for_status()
         return r.json()
 
