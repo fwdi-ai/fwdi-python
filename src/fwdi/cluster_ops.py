@@ -424,6 +424,18 @@ def discover_oidc_endpoints(issuer: str, *, http_client: httpx.Client | None = N
             client.close()
 
 
+def _cluster_token(body: Mapping[str, Any], *, require_access: bool) -> tuple[str, str]:
+    """A resource-bound grant needs a bearer access token, never the client's ID token."""
+    candidates = ("access_token",) if require_access else ("id_token", "access_token")
+    for kind in candidates:
+        token = body.get(kind)
+        if isinstance(token, str) and token.strip():
+            return token.strip(), kind
+    if require_access:
+        raise ValueError("Resource-scoped OIDC response requires a valid access_token")
+    raise ValueError("OIDC response returned neither id_token nor access_token")
+
+
 def refresh_oidc_credential(
     *,
     issuer: str,
@@ -453,15 +465,7 @@ def refresh_oidc_credential(
         body = resp.json()
         if not isinstance(body, dict):
             raise ValueError("Invalid token refresh response from OIDC provider")
-        prefer_access = bool(resource) or is_oikos_oidc_issuer(issuer)
-        if prefer_access:
-            token = str(body.get("access_token") or body.get("id_token") or "").strip()
-            token_type = "access_token" if body.get("access_token") else "id_token"
-        else:
-            token = str(body.get("id_token") or body.get("access_token") or "").strip()
-            token_type = "id_token" if body.get("id_token") else "access_token"
-        if not token:
-            raise ValueError("OIDC refresh response returned neither id_token nor access_token")
+        token, token_type = _cluster_token(body, require_access=bool(resource) or is_oikos_oidc_issuer(issuer))
         exp_dt = decode_jwt_expiry(token)
         if exp_dt is None and isinstance(body.get("expires_in"), (int, float)):
             exp_dt = datetime.now(UTC) + timedelta(seconds=float(body["expires_in"]))
@@ -546,8 +550,9 @@ def run_oidc_pkce_login(
 
         server = http.server.HTTPServer(("127.0.0.1", 0), _CallbackHandler)
         port = server.server_address[1]
-        # Use `localhost` rather than `127.0.0.1` so GCP Cloud Armor SSRF rules do not reject loopback callbacks.
-        redirect_uri = f"http://localhost:{port}/callback"
+        # Redirect registrations match the host literally, even with a dynamic port.
+        callback_host = "localhost" if oikos_mode else "127.0.0.1"
+        redirect_uri = f"http://{callback_host}:{port}/callback"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -599,15 +604,7 @@ def run_oidc_pkce_login(
         body = token_resp.json()
         if not isinstance(body, dict):
             raise ValueError("Invalid token exchange response from OIDC provider")
-        prefer_access = oikos_mode or bool(effective_resource)
-        if prefer_access:
-            token = str(body.get("access_token") or body.get("id_token") or "").strip()
-            token_type = "access_token" if body.get("access_token") else "id_token"
-        else:
-            token = str(body.get("id_token") or body.get("access_token") or "").strip()
-            token_type = "id_token" if body.get("id_token") else "access_token"
-        if not token:
-            raise ValueError("OIDC token exchange returned neither id_token nor access_token")
+        token, token_type = _cluster_token(body, require_access=bool(effective_resource))
         exp_dt = decode_jwt_expiry(token)
         if exp_dt is None and isinstance(body.get("expires_in"), (int, float)):
             exp_dt = datetime.now(UTC) + timedelta(seconds=float(body["expires_in"]))
@@ -672,7 +669,9 @@ def resolve_exec_credential(
         client_id = str(cred.get("client_id") or meta.get("oidcClientId") or "").strip()
         secret_env = str(meta.get("oidcClientSecretEnv") or "").strip()
         client_secret = os.getenv(secret_env) if secret_env else None
-        resource = str(cred.get("resource") or meta.get("oidcResource") or "").strip() or None
+        # Reconnecting can change cluster metadata. Only a new login can change
+        # the resource of a stored grant, including one originally unscoped.
+        resource = str(cred.get("resource") or "").strip() or None
         token_ep = str(cred.get("token_endpoint") or "").strip() or None
         if refresh_token and issuer and client_id:
             refreshed = refresh_oidc_credential(

@@ -901,7 +901,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_conn.add_argument(
         "--oidc-resource",
         default=None,
-        help="Optional RFC 8707 resource / audience URI (defaults to urn:forlex:cluster:<cluster_id> for oikos_oidc)",
+        help="RFC 8707 resource for direct OIDC with --api-server (default for Oikos: urn:forlex:cluster:<cluster_id>)",
     )
     p_clu_conn.add_argument(
         "--oidc-client-secret-env",
@@ -1873,7 +1873,7 @@ def _handle_clusters_auth_oidc(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, Any]:
-    state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+    state_dir = Path(args.state_dir).expanduser().resolve() if getattr(args, "state_dir", None) else None
     is_oikos = args.auth_mode == "oikos_oidc"
     if not args.api_server:
         raise ValueError(f"--api-server is required when using `--auth-mode {args.auth_mode}`.")
@@ -1932,6 +1932,9 @@ def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, 
         },
         base_dir=state_dir,
     )
+    login_command = ["forward", "clusters", "auth-oidc", args.cluster_id]
+    if state_dir is not None:
+        login_command.extend(["--state-dir", str(state_dir)])
     res_oidc: dict[str, Any] = {
         "status": "connected",
         "clusterId": args.cluster_id,
@@ -1943,7 +1946,7 @@ def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, 
         "contextName": kc_doc["current-context"],
         "impersonateUser": args.impersonate_user,
         "exportCommand": f"export KUBECONFIG={shlex.quote(str(out_path))}",
-        "nextCommand": f"forward clusters auth-oidc {shlex.quote(args.cluster_id)}",
+        "nextCommand": shlex.join(login_command),
         "tailscaleRequired": False,
     }
     if args.merge_kubeconfig:
@@ -2203,12 +2206,11 @@ def _run_parsed_args(
         if args.tunnel_action == "stop":
             return stop_cluster_tunnel(args.cluster_id, base_dir=state_dir)
 
-    if (
-        args.command == "clusters"
-        and args.action == "connect"
-        and (args.auth_mode == "google_oidc" or (args.auth_mode == "oikos_oidc" and args.api_server))
-    ):
-        return _handle_clusters_connect_direct_oidc(args)
+    if args.command == "clusters" and args.action == "connect":
+        if args.auth_mode == "google_oidc" or (args.auth_mode == "oikos_oidc" and args.api_server):
+            return _handle_clusters_connect_direct_oidc(args)
+        if args.oidc_resource is not None:
+            raise ValueError("--oidc-resource requires a direct OIDC connection with --api-server.")
 
     if args.command == "clusters" and args.action == "doctor" and getattr(args, "local_only", False):
         state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
