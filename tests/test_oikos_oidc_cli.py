@@ -291,3 +291,21 @@ def test_resource_scoped_refresh_requires_an_access_token(access_token: object) 
             token_endpoint="https://issuer.example/token",
             http_client=client,
         )
+
+
+@pytest.mark.parametrize(("access", "expected"), [("legacy-access", "legacy-access"), (None, "legacy-id")])
+def test_unscoped_oikos_refresh_keeps_legacy_preference(access: str | None, expected: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "resource" not in urllib.parse.parse_qs(request.content.decode())
+        return httpx.Response(200, json={"id_token": "legacy-id", "access_token": access})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        refreshed = refresh_oidc_credential(
+            issuer=DEFAULT_OIKOS_OIDC_ISSUER,
+            client_id="cli",
+            refresh_token="synthetic",
+            token_endpoint="https://issuer.example/token",
+            http_client=client,
+        )
+    assert refreshed["token"] == expected
+    assert "resource" not in refreshed

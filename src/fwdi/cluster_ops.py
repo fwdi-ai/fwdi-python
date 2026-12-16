@@ -424,14 +424,20 @@ def discover_oidc_endpoints(issuer: str, *, http_client: httpx.Client | None = N
             client.close()
 
 
-def _cluster_token(body: Mapping[str, Any], *, require_access: bool) -> tuple[str, str]:
+def _cluster_token(body: Mapping[str, Any], *, issuer: str, resource: str | None) -> tuple[str, str]:
     """A resource-bound grant needs a bearer access token, never the client's ID token."""
-    candidates = ("access_token",) if require_access else ("id_token", "access_token")
+    candidates: tuple[str, ...]
+    if resource:
+        candidates = ("access_token",)
+    elif is_oikos_oidc_issuer(issuer):
+        candidates = ("access_token", "id_token")
+    else:
+        candidates = ("id_token", "access_token")
     for kind in candidates:
         token = body.get(kind)
         if isinstance(token, str) and token.strip():
             return token.strip(), kind
-    if require_access:
+    if resource:
         raise ValueError("Resource-scoped OIDC response requires a valid access_token")
     raise ValueError("OIDC response returned neither id_token nor access_token")
 
@@ -465,7 +471,7 @@ def refresh_oidc_credential(
         body = resp.json()
         if not isinstance(body, dict):
             raise ValueError("Invalid token refresh response from OIDC provider")
-        token, token_type = _cluster_token(body, require_access=bool(resource) or is_oikos_oidc_issuer(issuer))
+        token, token_type = _cluster_token(body, issuer=issuer, resource=resource)
         exp_dt = decode_jwt_expiry(token)
         if exp_dt is None and isinstance(body.get("expires_in"), (int, float)):
             exp_dt = datetime.now(UTC) + timedelta(seconds=float(body["expires_in"]))
@@ -604,7 +610,7 @@ def run_oidc_pkce_login(
         body = token_resp.json()
         if not isinstance(body, dict):
             raise ValueError("Invalid token exchange response from OIDC provider")
-        token, token_type = _cluster_token(body, require_access=bool(effective_resource))
+        token, token_type = _cluster_token(body, issuer=issuer, resource=effective_resource)
         exp_dt = decode_jwt_expiry(token)
         if exp_dt is None and isinstance(body.get("expires_in"), (int, float)):
             exp_dt = datetime.now(UTC) + timedelta(seconds=float(body["expires_in"]))
