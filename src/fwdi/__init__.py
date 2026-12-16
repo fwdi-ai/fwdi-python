@@ -18,6 +18,7 @@ from fwdi.contracts import CLIExitCode, OutputFormat, StructuredCliError, format
 from fwdi.docs_parity import (
     extract_cli_commands_from_markdown,
     extract_cli_commands_from_shell_script,
+    extract_cli_commands_from_vue,
     verify_docs_parity,
 )
 from fwdi.helm_preflight import (
@@ -93,6 +94,7 @@ __all__ = [
     "explain_policy_error",
     "extract_cli_commands_from_markdown",
     "extract_cli_commands_from_shell_script",
+    "extract_cli_commands_from_vue",
     "format_output",
     "list_cluster_namespace_delegations",
     "mask_secret",

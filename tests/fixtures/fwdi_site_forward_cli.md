@@ -88,7 +88,7 @@ forward sandbox network create eval-net --rule "tag:agent->tag:db@5432"
 forward tunnel start --sandbox sbx_9f2a --port 8000 --auth org
 ```
 
-See [Forward Sandboxes](/docs/sandboxes) for OpenShell L7 secret injection, per-second billing rules, and one-click upgrade to Dedicated OpenShell.
+See [Forward Sandboxes](/docs/sandboxes) for Envoy L7 `ext_proc` secret injection, per-second billing rules, and one-click upgrade to Dedicated Agent Compute.
 
 ## Environments, evaluations, and traces
 
@@ -106,7 +106,7 @@ forward eval run org/contract-citation-verifier@v1.2.0 \
   --hosted --follow
 
 # Export low-reward or HITL-corrected traces as a versioned taskset
-forward traces list --source agentic-os --limit 25
+forward traces list --source agentic_os --limit 25
 forward traces export-env --filter "reward<0.5" --out ./hard-cases
 ```
 
