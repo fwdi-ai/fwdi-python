@@ -72,32 +72,37 @@ def _normalize_base_url(base_url: str) -> str:
 def _resolve_default_base_url(base_url: str | None) -> str:
     if base_url is not None and base_url.strip():
         return _normalize_base_url(base_url)
-    for env_key in ("FORWARD_API_BASE", "TINKER_API_BASE"):
+    for env_key in ("FWDI_BASE_URL", "FORWARD_API_BASE", "FORWARD_BASE_URL", "TINKER_API_BASE"):
         val = (os.environ.get(env_key) or "").strip()
         if val:
             return _normalize_base_url(val)
-    return "http://127.0.0.1:8080"
+    return "https://api.fwdi.ai"
 
 
 def _resolve_default_api_key(api_key: str | None) -> str:
     if api_key is not None and api_key.strip():
         return api_key.strip()
-    for env_key in ("FORWARD_API_KEY", "FORLEX_API_KEY", "TINKER_API_KEY"):
+    for env_key in ("FWDI_API_KEY", "FORWARD_API_KEY", "FORLEX_API_KEY", "TINKER_API_KEY"):
         val = (os.environ.get(env_key) or "").strip()
         if val:
             return val
-    return "dev-key-change-me"
+    return ""
 
 
 def _resolve_default_org_id(org_id: str | None) -> str | None:
     if org_id is not None and org_id.strip():
         return org_id.strip()
-    val = (os.environ.get("FORWARD_ORG_ID") or "").strip()
-    return val or None
+    for env_key in ("FWDI_ORG_ID", "FORWARD_ORG_ID"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val
+    return None
 
 
 def _build_headers(api_key: str, org_id: str | None) -> dict[str, str]:
-    headers: dict[str, str] = {"Authorization": f"Bearer {api_key}"}
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     if org_id:
         headers["X-Organization-Id"] = org_id
         headers["X-Forward-Org-Id"] = org_id
