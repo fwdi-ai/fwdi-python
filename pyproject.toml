@@ -1,6 +1,6 @@
 [project]
 name = "fwdi"
-version = "0.5.2"
+version = "0.5.3"
 description = "Official Python SDK and unified CLI (fwdi / forward) for Forward Intelligence"
 readme = "README.md"
 license = "Apache-2.0"
