@@ -68,6 +68,8 @@ def _default_grid_base_url(base_url: str) -> str:
         return "http://127.0.0.1:8090"
     if cleaned in {"https://api.fwdi.ai", "https://api.forwardintelligence.ai"}:
         return "https://bff.fwdi.ai"
+    if cleaned == "https://api.test.fwdi.ai":
+        return "https://bff.test.fwdi.ai"
     return cleaned
 
 
@@ -176,6 +178,23 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    def _agent_request(
+        self,
+        method: str,
+        agent_path: str,
+        *,
+        bff_path: str,
+        json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Send an agent-plane request to ``api`` (`/v1/agent/*`), falling back to Grid BFF (`/v1/agents/*`) on 404."""
+        r = self._client.request(method, agent_path, json=json, headers=headers)
+        if r.status_code == 404:
+            r_bff = self._grid_client.request(method, bff_path, json=json, headers=headers)
+            if r_bff.status_code != 404:
+                return r_bff
+        return r
+
     def estimate_agent_run(
         self,
         *,
@@ -190,7 +209,7 @@ class ForwardClient:
             tier_policy=tier_policy,
             history_length=history_length,
         )
-        r = self._client.post("/v1/agent/estimate", json=payload)
+        r = self._agent_request("POST", "/v1/agent/estimate", bff_path="/v1/agents/estimate", json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -218,17 +237,40 @@ class ForwardClient:
             context=context,
         )
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
-        r = self._client.post("/v1/agent/delegate", json=payload, headers=headers)
+        r = self._agent_request(
+            "POST",
+            "/v1/agent/delegate",
+            bff_path="/v1/agents/delegate",
+            json=payload,
+            headers=headers,
+        )
         r.raise_for_status()
         return r.json()
 
     def get_agent_run(self, run_id: str) -> dict[str, Any]:
-        r = self._client.get(f"/v1/agent/runs/{run_id}")
+        r = self._agent_request("GET", f"/v1/agent/runs/{run_id}", bff_path=f"/v1/agents/runs/{run_id}")
+        if r.status_code == 404:
+            # Grid BFF exposes list + receipt endpoints (`GET /v1/agents/runs` and `/receipt`).
+            listed = self._grid_client.get("/v1/agents/runs", params={"limit": 100})
+            if listed.status_code == 200:
+                payload = listed.json()
+                runs = payload.get("runs") if isinstance(payload, dict) else None
+                if isinstance(runs, list):
+                    for item in runs:
+                        if (
+                            isinstance(item, dict)
+                            and str(item.get("run_id") or item.get("runId") or item.get("id") or "") == run_id
+                        ):
+                            return item
         r.raise_for_status()
         return r.json()
 
     def get_agent_receipt(self, run_id: str) -> dict[str, Any]:
-        r = self._client.get(f"/v1/agent/runs/{run_id}/receipt")
+        r = self._agent_request(
+            "GET",
+            f"/v1/agent/runs/{run_id}/receipt",
+            bff_path=f"/v1/agents/runs/{run_id}/receipt",
+        )
         r.raise_for_status()
         return r.json()
 
@@ -242,7 +284,12 @@ class ForwardClient:
         body: dict[str, Any] = {"decision": decision}
         if note is not None:
             body["note"] = note
-        r = self._client.post(f"/v1/agent/runs/{run_id}/resume", json=body)
+        r = self._agent_request(
+            "POST",
+            f"/v1/agent/runs/{run_id}/resume",
+            bff_path=f"/v1/agents/runs/{run_id}/resume",
+            json=body,
+        )
         r.raise_for_status()
         return r.json()
 
@@ -1426,7 +1473,7 @@ class ForwardClient:
 
 
 class AsyncForwardClient:
-    """Asynchronous client for Forward Intelligence (`https://api.fwdi.ai`)."""
+    """Asynchronous client for Forward Intelligence (`https://api.fwdi.ai` and `https://bff.fwdi.ai`)."""
 
     def __init__(
         self,
@@ -1434,16 +1481,26 @@ class AsyncForwardClient:
         api_key: str = "dev-key-change-me",
         timeout: float = 600.0,
         *,
+        grid_base_url: str | None = None,
+        grid_token: str | None = None,
         org_id: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        grid_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = _normalize_api_base(base_url)
+        self.grid_base_url = _normalize_api_base(grid_base_url or _default_grid_base_url(self.base_url))
         headers: dict[str, str] = {}
         if api_key and api_key.strip():
             headers["Authorization"] = f"Bearer {api_key.strip()}"
+        grid_credential = grid_token if grid_token is not None else api_key
+        grid_headers: dict[str, str] = {}
+        if grid_credential and grid_credential.strip():
+            grid_headers["Authorization"] = f"Bearer {grid_credential.strip()}"
         if org_id:
             headers["X-Organization-Id"] = org_id
             headers["X-Forward-Org-Id"] = org_id
+            grid_headers["X-Organization-Id"] = org_id
+            grid_headers["X-Forward-Org-Id"] = org_id
         self._api_key = api_key
         self._org_id = org_id
         self._client = httpx.AsyncClient(
@@ -1451,6 +1508,12 @@ class AsyncForwardClient:
             headers=headers,
             timeout=timeout,
             transport=transport,
+        )
+        self._grid_client = httpx.AsyncClient(
+            base_url=self.grid_base_url,
+            headers=grid_headers,
+            timeout=timeout,
+            transport=grid_transport if grid_transport is not None else transport,
         )
 
     @property
@@ -1480,6 +1543,22 @@ class AsyncForwardClient:
         r.raise_for_status()
         return r.json()
 
+    async def _agent_request(
+        self,
+        method: str,
+        agent_path: str,
+        *,
+        bff_path: str,
+        json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        r = await self._client.request(method, agent_path, json=json, headers=headers)
+        if r.status_code == 404:
+            r_bff = await self._grid_client.request(method, bff_path, json=json, headers=headers)
+            if r_bff.status_code != 404:
+                return r_bff
+        return r
+
     async def estimate_agent_run(
         self,
         *,
@@ -1494,7 +1573,7 @@ class AsyncForwardClient:
             tier_policy=tier_policy,
             history_length=history_length,
         )
-        r = await self._client.post("/v1/agent/estimate", json=payload)
+        r = await self._agent_request("POST", "/v1/agent/estimate", bff_path="/v1/agents/estimate", json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -1522,17 +1601,39 @@ class AsyncForwardClient:
             context=context,
         )
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
-        r = await self._client.post("/v1/agent/delegate", json=payload, headers=headers)
+        r = await self._agent_request(
+            "POST",
+            "/v1/agent/delegate",
+            bff_path="/v1/agents/delegate",
+            json=payload,
+            headers=headers,
+        )
         r.raise_for_status()
         return r.json()
 
     async def get_agent_run(self, run_id: str) -> dict[str, Any]:
-        r = await self._client.get(f"/v1/agent/runs/{run_id}")
+        r = await self._agent_request("GET", f"/v1/agent/runs/{run_id}", bff_path=f"/v1/agents/runs/{run_id}")
+        if r.status_code == 404:
+            listed = await self._grid_client.get("/v1/agents/runs", params={"limit": 100})
+            if listed.status_code == 200:
+                payload = listed.json()
+                runs = payload.get("runs") if isinstance(payload, dict) else None
+                if isinstance(runs, list):
+                    for item in runs:
+                        if (
+                            isinstance(item, dict)
+                            and str(item.get("run_id") or item.get("runId") or item.get("id") or "") == run_id
+                        ):
+                            return item
         r.raise_for_status()
         return r.json()
 
     async def get_agent_receipt(self, run_id: str) -> dict[str, Any]:
-        r = await self._client.get(f"/v1/agent/runs/{run_id}/receipt")
+        r = await self._agent_request(
+            "GET",
+            f"/v1/agent/runs/{run_id}/receipt",
+            bff_path=f"/v1/agents/runs/{run_id}/receipt",
+        )
         r.raise_for_status()
         return r.json()
 
@@ -1546,12 +1647,18 @@ class AsyncForwardClient:
         body: dict[str, Any] = {"decision": decision}
         if note is not None:
             body["note"] = note
-        r = await self._client.post(f"/v1/agent/runs/{run_id}/resume", json=body)
+        r = await self._agent_request(
+            "POST",
+            f"/v1/agent/runs/{run_id}/resume",
+            bff_path=f"/v1/agents/runs/{run_id}/resume",
+            json=body,
+        )
         r.raise_for_status()
         return r.json()
 
     async def aclose(self) -> None:
         await self._client.aclose()
+        await self._grid_client.aclose()
 
     async def __aenter__(self) -> AsyncForwardClient:
         return self

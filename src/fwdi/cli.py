@@ -87,7 +87,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.5.1"
+    __version__ = "0.5.2"
 
 DEFAULT_BASE_URL = "https://api.fwdi.ai"
 DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai"
@@ -1649,6 +1649,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_yld_pn_hb.add_argument("--healthy", action="store_true", default=True)
     p_yld_pn_hb.add_argument("--gpu-utilization", type=float, default=0.0)
     p_yld_pn_hb.add_argument("--available-gpus", type=int, default=None)
+    p_yld_pn_hb.add_argument(
+        "--nccl-bus-bw-gbps",
+        type=float,
+        default=400.0,
+        help="Measured NCCL bus bandwidth in GB/s (required by Grid API PartnerNodeHeartbeatRequest)",
+    )
+    p_yld_pn_hb.add_argument("--uncorrectable-ecc-errors", type=int, default=0)
+    p_yld_pn_hb.add_argument("--xid-fatal-errors", type=int, default=0)
     p_yld_pn_ct = yld_pn_sub.add_parser(
         "certify",
         help="Submit 4-Gate certification inputs (provider attestation remains externally verified)",
@@ -2466,10 +2474,20 @@ def _run_parsed_args(
                 return redact_mapping(client.list_keys())
             if args.action == "create":
                 created = client.create_key(args.name, purpose=args.purpose, idempotency_key=idem_key)
+                raw_key = created.get("key")
+                nested_key: dict[str, Any] = raw_key if isinstance(raw_key, dict) else {}
+                raw_key_str = raw_key if isinstance(raw_key, str) else ""
                 raw_secret = str(
-                    created.get("secret") or created.get("apiKey") or created.get("key") or created.get("token") or ""
+                    created.get("secret")
+                    or created.get("apiKey")
+                    or raw_key_str
+                    or nested_key.get("secret")
+                    or created.get("token")
+                    or ""
                 ).strip()
-                key_id = str(created.get("id") or created.get("keyId") or "")
+                key_id = str(
+                    created.get("id") or created.get("keyId") or nested_key.get("id") or nested_key.get("keyId") or ""
+                )
                 secret_file: str | None = None
                 if args.secret_out and raw_secret:
                     written = write_one_time_secret_file(
@@ -2647,9 +2665,19 @@ def _run_parsed_args(
                     context=merged_context,
                     idempotency_key=idem_key,
                 )
-                run_id = str(run_res.get("runId") or run_res.get("run_id") or run_res.get("id") or "")
-                final_run = run_res
-                if args.follow and run_id and not _is_agent_stop_status(run_res):
+                raw_run = run_res.get("run")
+                nested_run: dict[str, Any] = raw_run if isinstance(raw_run, dict) else {}
+                run_id = str(
+                    run_res.get("runId")
+                    or run_res.get("run_id")
+                    or run_res.get("id")
+                    or nested_run.get("runId")
+                    or nested_run.get("run_id")
+                    or nested_run.get("id")
+                    or ""
+                )
+                final_run = nested_run if nested_run else run_res
+                if args.follow and run_id and not _is_agent_stop_status(final_run):
                     poll_kwargs: dict[str, Any] = {
                         "interval_seconds": args.poll_interval,
                         "timeout_seconds": args.timeout,
@@ -3721,6 +3749,9 @@ def _run_parsed_args(
                     hb_spec: dict[str, Any] = {
                         "healthy": bool(args.healthy),
                         "gpuUtilization": float(args.gpu_utilization),
+                        "ncclBusBwGbps": float(args.nccl_bus_bw_gbps),
+                        "uncorrectableEccErrors": int(args.uncorrectable_ecc_errors),
+                        "xidFatalErrors": int(args.xid_fatal_errors),
                     }
                     if args.available_gpus is not None:
                         hb_spec["availableGpus"] = int(args.available_gpus)
