@@ -901,7 +901,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_conn.add_argument(
         "--oidc-resource",
         default=None,
-        help="RFC 8707 resource for direct OIDC with --api-server (default for Oikos: urn:forlex:cluster:<cluster_id>)",
+        help="RFC 8707 resource for direct OIDC with --api-server (Oikos default: urn:forlex:cluster:<cluster_id>)",
     )
     p_clu_conn.add_argument(
         "--oidc-client-secret-env",
@@ -1873,6 +1873,7 @@ def _handle_clusters_auth_oidc(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, Any]:
+    # The suggested login and kubectl's exec plugin may run from a different directory.
     state_dir = Path(args.state_dir).expanduser().resolve() if getattr(args, "state_dir", None) else None
     is_oikos = args.auth_mode == "oikos_oidc"
     if not args.api_server:
@@ -2210,7 +2211,9 @@ def _run_parsed_args(
         if args.auth_mode == "google_oidc" or (args.auth_mode == "oikos_oidc" and args.api_server):
             return _handle_clusters_connect_direct_oidc(args)
         if args.oidc_resource is not None:
-            raise ValueError("--oidc-resource requires a direct OIDC connection with --api-server.")
+            raise ValueError(
+                "--oidc-resource requires direct OIDC with --api-server; managed kubeconfigs set their own resource."
+            )
 
     if args.command == "clusters" and args.action == "doctor" and getattr(args, "local_only", False):
         state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None

@@ -425,20 +425,20 @@ def discover_oidc_endpoints(issuer: str, *, http_client: httpx.Client | None = N
 
 
 def _cluster_token(body: Mapping[str, Any], *, issuer: str, resource: str | None) -> tuple[str, str]:
-    """A resource-bound grant needs a bearer access token, never the client's ID token."""
-    candidates: tuple[str, ...]
+    """A resource-bound grant must present an access token, never a client-audience ID token."""
+    token_types: tuple[str, ...]
     if resource:
-        candidates = ("access_token",)
+        token_types = ("access_token",)
     elif is_oikos_oidc_issuer(issuer):
-        candidates = ("access_token", "id_token")
+        token_types = ("access_token", "id_token")
     else:
-        candidates = ("id_token", "access_token")
-    for kind in candidates:
-        token = body.get(kind)
+        token_types = ("id_token", "access_token")
+    for token_type in token_types:
+        token = body.get(token_type)
         if isinstance(token, str) and token.strip():
-            return token.strip(), kind
+            return token.strip(), token_type
     if resource:
-        raise ValueError("Resource-scoped OIDC response requires a valid access_token")
+        raise ValueError("Resource-scoped OIDC response requires a non-empty access_token")
     raise ValueError("OIDC response returned neither id_token nor access_token")
 
 
@@ -556,9 +556,9 @@ def run_oidc_pkce_login(
 
         server = http.server.HTTPServer(("127.0.0.1", 0), _CallbackHandler)
         port = server.server_address[1]
-        # Redirect registrations match the host literally, even with a dynamic port.
-        callback_host = "localhost" if oikos_mode else "127.0.0.1"
-        redirect_uri = f"http://{callback_host}:{port}/callback"
+        # Preserve the registered loopback host for existing non-Oikos clients.
+        redirect_host = "localhost" if oikos_mode else "127.0.0.1"
+        redirect_uri = f"http://{redirect_host}:{port}/callback"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -675,8 +675,7 @@ def resolve_exec_credential(
         client_id = str(cred.get("client_id") or meta.get("oidcClientId") or "").strip()
         secret_env = str(meta.get("oidcClientSecretEnv") or "").strip()
         client_secret = os.getenv(secret_env) if secret_env else None
-        # Reconnecting can change cluster metadata. Only a new login can change
-        # the resource of a stored grant, including one originally unscoped.
+        # Reconnecting can change metadata, but only a new login can bind a new audience.
         resource = str(cred.get("resource") or "").strip() or None
         token_ep = str(cred.get("token_endpoint") or "").strip() or None
         if refresh_token and issuer and client_id:
