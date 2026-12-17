@@ -33,6 +33,22 @@ and `FORWARD_ORG_ID` remain supported. A separate `FWDI_GRID_TOKEN` can
 authenticate control-plane requests. Explicit arguments override the environment;
 an empty `api_key` disables implicit API authentication. No development key is sent.
 
+### Hosted training limits
+
+For prepaid training, set an explicit GPU SKU, count and maximum runtime in the
+job spec. For example, these fields request at most six GPU-hours:
+
+```toml
+gpuType = "h100"
+gpuCount = 2
+maxRuntimeSeconds = 10800
+```
+
+Use the same fields in `ForwardClient.submit_training_job` under `spec`.
+The CLI accepts these fields either at the top level or in `[spec]` and rejects
+conflicting settings before submitting the job. The status polling `--timeout`
+only limits how long the client waits.
+
 ## Release verification
 
 The publishing workflow installs the release wheels in a fresh environment, checks

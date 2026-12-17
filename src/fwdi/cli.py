@@ -288,11 +288,30 @@ def _normalize_training_submit_payload(
         raise ValueError(f"Unsupported training kind {raw_kind!r}; expected one of: {allowed}")
 
     raw_spec = parsed_cfg.get("spec")
-    spec: dict[str, Any] = dict(raw_spec) if isinstance(raw_spec, dict) else {}
-    for key, value in parsed_cfg.items():
-        if key in {"kind", "mode", "spec"}:
+    nested = raw_spec if isinstance(raw_spec, dict) else {}
+    spec = {k: v for k, v in parsed_cfg.items() if k not in {"kind", "mode", "spec"}}
+    spec.update(nested)
+    # Both the gateway and the shared scheduler must see the same resource
+    # bounds. Refuse ambiguous top-level + [spec] overrides before sending.
+    for canonical, aliases in (
+        ("gpuType", ("gpuType", "gpu_type", "gpuPoolId", "gpu_pool_id", "gpuPool", "gpu_pool", "acceleratorType")),
+        ("gpuCount", ("gpuCount", "gpu_count")),
+        ("maxRuntimeSeconds", ("maxRuntimeSeconds", "max_runtime_seconds")),
+    ):
+        values = [src[k] for src in (nested, parsed_cfg) for k in aliases if k in src]
+        if not values:
             continue
-        spec.setdefault(key, value)
+        if canonical == "gpuType":
+            if not all(isinstance(v, str) and v.strip() for v in values):
+                raise ValueError("gpuType must be a non-empty SKU")
+            values = [v.strip().lower() for v in values]
+        elif any(type(v) is not int or v <= 0 for v in values):
+            raise ValueError(f"{canonical} must be a positive integer")
+        if any(v != values[0] for v in values):
+            raise ValueError(f"Conflicting training values for {canonical}")
+        spec[canonical] = values[0]
+        for alias in aliases[1:]:
+            spec.pop(alias, None)
     if volume or any(spec.get(k) for k in ("volume", "volume_id", "volumeId")):
         raise ValueError(
             "Persistent volume attachment (--volume / volume) is not supported by the hosted training "
