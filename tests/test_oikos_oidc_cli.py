@@ -242,8 +242,9 @@ def test_oikos_oidc_exec_credential_refresh_forwards_resource(tmp_path: Path) ->
     assert refresh_forms[0]["resource"] == "urn:forlex:cluster:cls-oikos-02"
 
 
-def test_cli_clusters_connect_oikos_oidc_defaults(tmp_path: Path) -> None:
-    """`forward clusters connect --auth-mode oikos_oidc` defaults to Oikos issuer, fwdi-cli, and cluster resource."""
+@pytest.mark.parametrize("auth_mode", ["forward_oidc", "oikos_oidc"])
+def test_cli_clusters_connect_oikos_oidc_defaults(tmp_path: Path, auth_mode: str) -> None:
+    """Both spellings must resolve the same issuer, audience and saved cluster credential."""
     parser = build_parser()
     args = parser.parse_args(
         [
@@ -251,7 +252,7 @@ def test_cli_clusters_connect_oikos_oidc_defaults(tmp_path: Path) -> None:
             "connect",
             "cls-oikos-03",
             "--auth-mode",
-            "oikos_oidc",
+            auth_mode,
             "--api-server",
             "https://198.51.100.10:443",
             "--state-dir",

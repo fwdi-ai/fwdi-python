@@ -577,6 +577,11 @@ class _ForwardArgumentParser(argparse.ArgumentParser):
         return super().parse_args(normalized, namespace)
 
 
+def _cluster_auth_mode(value: str) -> str:
+    # Keep the established API and saved kubeconfig discriminator readable.
+    return "oikos_oidc" if value == "forward_oidc" else value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _ForwardArgumentParser(
         prog="fwdi",
@@ -868,17 +873,25 @@ def build_parser() -> argparse.ArgumentParser:
     clu_sub.add_parser("list", help="List dedicated clusters for the active organization")
     p_clu_get = clu_sub.add_parser("get", help="Inspect a dedicated cluster record and contract metadata")
     p_clu_get.add_argument("cluster_id")
-    p_clu_kc = clu_sub.add_parser("kubeconfig", help="Fetch a cluster kubeconfig (defaults to WorkOS/Oikos OIDC SSO)")
+    p_clu_kc = clu_sub.add_parser("kubeconfig", help="Fetch a cluster kubeconfig (defaults to WorkOS SSO)")
     p_clu_kc.add_argument("cluster_id")
-    p_clu_kc.add_argument("--auth-mode", choices=["workos_oidc", "oikos_oidc", "bearer"], default="workos_oidc")
+    p_clu_kc.add_argument(
+        "--auth-mode",
+        type=_cluster_auth_mode,
+        choices=["workos_oidc", "oikos_oidc", "bearer"],
+        metavar="{workos_oidc,forward_oidc,bearer}",
+        default="workos_oidc",
+    )
     p_clu_kc.add_argument("--out", default=None, help="Optional file path to write kubeconfig (0600)")
     p_clu_conn = clu_sub.add_parser(
         "connect",
-        help="Configure local kubectl/Helm access via Oikos OIDC, WorkOS SSO, or Google Workspace OIDC",
+        help="Configure local kubectl/Helm access via Forward OIDC, WorkOS SSO, or Google Workspace OIDC",
     )
     p_clu_conn.add_argument("cluster_id")
     p_clu_conn.add_argument(
         "--auth-mode",
+        type=_cluster_auth_mode,
+        metavar="{workos_oidc,forward_oidc,bearer,google_oidc}",
         choices=["workos_oidc", "oikos_oidc", "bearer", "google_oidc"],
         default="workos_oidc",
     )
@@ -889,7 +902,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_clu_conn.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
     p_clu_conn.add_argument(
-        "--api-server", default=None, help="Direct Kubernetes API URL (required for google_oidc / direct oikos_oidc)"
+        "--api-server", default=None, help="Direct Kubernetes API URL (required for google_oidc / direct forward_oidc)"
     )
     p_clu_conn.add_argument("--ca-file", default=None, help="Path to cluster CA PEM file")
     p_clu_conn.add_argument("--ca-data", default=None, help="Base64-encoded cluster CA PEM data")
@@ -897,17 +910,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_conn.add_argument(
         "--oidc-issuer",
         default=None,
-        help="OIDC issuer URL (defaults to https://auth.forlex.ai for oikos_oidc or Google for google_oidc)",
+        help="OIDC issuer URL (defaults to the issuer for the selected authentication mode)",
     )
     p_clu_conn.add_argument(
         "--oidc-client-id",
         default=None,
-        help="OIDC client ID (defaults to fwdi-cli for oikos_oidc)",
+        help="OIDC client ID (defaults to fwdi-cli for Forward OIDC)",
     )
     p_clu_conn.add_argument(
         "--oidc-resource",
         default=None,
-        help="RFC 8707 resource for direct OIDC with --api-server (Oikos default: urn:forlex:cluster:<cluster_id>)",
+        help="RFC 8707 resource for direct OIDC with --api-server (defaults to the selected Forward cluster)",
     )
     p_clu_conn.add_argument(
         "--oidc-client-secret-env",
@@ -959,7 +972,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_oidc.add_argument("cluster_id")
     p_clu_oidc.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
     p_clu_oidc.add_argument("--issuer", default=None, help="OIDC issuer URL (defaults to saved cluster metadata)")
-    p_clu_oidc.add_argument("--client-id", default=None, help="OIDC client ID (defaults to fwdi-cli for Oikos OIDC)")
+    p_clu_oidc.add_argument("--client-id", default=None, help="OIDC client ID (defaults to fwdi-cli for Forward OIDC)")
     p_clu_oidc.add_argument("--resource", default=None, help="Optional RFC 8707 resource URI (urn:forlex:cluster:<id>)")
     p_clu_oidc.add_argument("--client-secret-env", default=None, help="Env var holding optional OIDC client secret")
     p_clu_oidc.add_argument(

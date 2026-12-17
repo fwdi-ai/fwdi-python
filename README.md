@@ -33,6 +33,16 @@ and `FORWARD_ORG_ID` remain supported. A separate `FWDI_GRID_TOKEN` can
 authenticate control-plane requests. Explicit arguments override the environment;
 an empty `api_key` disables implicit API authentication. No development key is sent.
 
+## Release verification
+
+The publishing workflow installs the release wheels in a fresh environment, checks
+the CLI examples and verifies the TEST gateway and five read-only Model Factory
+routes before uploading. The `sdk-live-test` GitHub environment needs a scoped
+`FWDI_TEST_GRID_TOKEN` and its `FWDI_TEST_ORG_ID` for a TEST organization. Limit
+that environment to accepted `test` and `main` branches and `pypi-v*` release tags.
+Pull requests and build-only dry runs do not receive those credentials. A real
+upload fails if the TEST credentials, catalog or API contract are unavailable.
+
 ## Quickstart — Dedicated AI Clusters (Day-2 Kubernetes & Helm)
 
 ```bash
