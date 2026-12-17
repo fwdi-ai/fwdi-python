@@ -1223,6 +1223,64 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Org-Scoped Durable Support Requests (ENG-9252 / FCLI-19c) ---
+
+    def create_support_request(
+        self,
+        *,
+        subject: str,
+        message: str,
+        severity: str = "normal",
+        cluster_id: str | None = None,
+        correlated_request_id: str | None = None,
+        bundle_sha256: str | None = None,
+        diagnostic_bundle: dict[str, Any] | None = None,
+        source: str = "forward_cli",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit an org-scoped support request and require an authoritative ``scr_...`` receipt."""
+        if severity not in {"low", "normal", "high", "urgent"}:
+            raise ValueError(f"Unsupported support severity {severity!r}; expected low, normal, high, or urgent.")
+        from fwdi.workspace_ops import prepare_support_request_payload
+
+        payload, idem = prepare_support_request_payload(
+            subject=subject,
+            message=message,
+            severity=severity,
+            cluster_id=cluster_id,
+            correlated_request_id=correlated_request_id,
+            bundle_sha256=bundle_sha256,
+            diagnostic_bundle=diagnostic_bundle,
+            source=source,
+            idempotency_key=idempotency_key,
+        )
+        r = self._grid_client.post(
+            "/v1/support/requests",
+            json=payload,
+            headers={"Idempotency-Key": idem},
+        )
+        r.raise_for_status()
+        data = r.json()
+        receipt_id = str(data.get("id") or "") if isinstance(data, dict) else ""
+        if not receipt_id.startswith("scr_"):
+            raise RuntimeError("Support API returned an unverified receipt without an authoritative scr_ ID.")
+        return data
+
+    def list_support_requests(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """List support requests scoped to the authenticated organization."""
+        r = self._grid_client.get("/v1/support/requests", params={"limit": limit, "offset": offset})
+        r.raise_for_status()
+        return r.json()
+
+    def get_support_request(self, support_request_id: str) -> dict[str, Any]:
+        """Fetch a single organization-scoped support request by receipt ID (``scr_...``)."""
+        sid = support_request_id.strip()
+        if not sid:
+            raise ValueError("support_request_id must be non-empty.")
+        r = self._grid_client.get(f"/v1/support/requests/{sid}")
+        r.raise_for_status()
+        return r.json()
+
     # --- Dedicated AI Cluster M3 Observability, SLA, Upgrades & Maintenance (FCLI-15 / DAC-07 / DAC-08) ---
 
     def get_cluster_observability(self, cluster_id: str) -> dict[str, Any]:
@@ -2013,6 +2071,62 @@ class AsyncForwardClient:
 
     async def get_public_status(self) -> dict[str, Any]:
         r = await self._grid_client.get("/v1/status")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_support_request(
+        self,
+        *,
+        subject: str,
+        message: str,
+        severity: str = "normal",
+        cluster_id: str | None = None,
+        correlated_request_id: str | None = None,
+        bundle_sha256: str | None = None,
+        diagnostic_bundle: dict[str, Any] | None = None,
+        source: str = "forward_cli",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit an org-scoped support request asynchronously and require an ``scr_...`` receipt."""
+        if severity not in {"low", "normal", "high", "urgent"}:
+            raise ValueError(f"Unsupported support severity {severity!r}; expected low, normal, high, or urgent.")
+        from fwdi.workspace_ops import prepare_support_request_payload
+
+        payload, idem = prepare_support_request_payload(
+            subject=subject,
+            message=message,
+            severity=severity,
+            cluster_id=cluster_id,
+            correlated_request_id=correlated_request_id,
+            bundle_sha256=bundle_sha256,
+            diagnostic_bundle=diagnostic_bundle,
+            source=source,
+            idempotency_key=idempotency_key,
+        )
+        r = await self._grid_client.post(
+            "/v1/support/requests",
+            json=payload,
+            headers={"Idempotency-Key": idem},
+        )
+        r.raise_for_status()
+        data = r.json()
+        receipt_id = str(data.get("id") or "") if isinstance(data, dict) else ""
+        if not receipt_id.startswith("scr_"):
+            raise RuntimeError("Support API returned an unverified receipt without an authoritative scr_ ID.")
+        return data
+
+    async def list_support_requests(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """List support requests scoped to the authenticated organization."""
+        r = await self._grid_client.get("/v1/support/requests", params={"limit": limit, "offset": offset})
+        r.raise_for_status()
+        return r.json()
+
+    async def get_support_request(self, support_request_id: str) -> dict[str, Any]:
+        """Fetch a single organization-scoped support request by receipt ID (``scr_...``)."""
+        sid = support_request_id.strip()
+        if not sid:
+            raise ValueError("support_request_id must be non-empty.")
+        r = await self._grid_client.get(f"/v1/support/requests/{sid}")
         r.raise_for_status()
         return r.json()
 
