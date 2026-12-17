@@ -38,7 +38,10 @@ _SIGNED_URL_PARAM_RE = re.compile(
     re.IGNORECASE,
 )
 _PRIVATE_KEY_BLOCK_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
-_COOKIE_HEADER_RE = re.compile(r"(?i)(cookie\s*:\s*|forlex_session=)[^\s;\"']+")
+_COOKIE_HEADER_RE = re.compile(
+    r'(?i)((?:set-)?cookie\s*:\s*)[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s;\r\n"\']*)(?:\s*;\s*[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s;\r\n"\']*))*'
+)
+_SESSION_COOKIE_RE = re.compile(r"(?i)(forlex_session=)[^\s;\"']+")
 
 _FORBIDDEN_DELEGATION_ROLES: frozenset[str] = frozenset(
     {
@@ -367,6 +370,7 @@ def sanitize_support_text(text: str) -> str:
     cleaned = _PRIVATE_KEY_BLOCK_RE.sub("[REDACTED_PRIVATE_KEY]", text)
     cleaned = _SIGNED_URL_PARAM_RE.sub(r"\1[REDACTED]", cleaned)
     cleaned = _COOKIE_HEADER_RE.sub(r"\1[REDACTED]", cleaned)
+    cleaned = _SESSION_COOKIE_RE.sub(r"\1[REDACTED]", cleaned)
     return redact_text(cleaned)
 
 

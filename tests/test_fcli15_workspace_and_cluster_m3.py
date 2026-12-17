@@ -266,12 +266,13 @@ def test_fcli15_policy_diff_update_audit_export_webhooks_status_and_support_bund
 
 def test_fcli15_support_redaction_strips_private_keys_cookies_and_signed_urls() -> None:
     raw = (
-        "Cookie: forlex_session=sess_12345; "
+        "Cookie: pref=en; forlex_session=sess_12345; secondary_sid=second_cookie_secret; "
         "https://storage.googleapis.com/b/o?Signature=abcXYZ&Expires=12345 "
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY-----"
     )
     cleaned = sanitize_support_text(raw)
     assert "sess_12345" not in cleaned
+    assert "second_cookie_secret" not in cleaned
     assert "abcXYZ" not in cleaned
     assert "MIIEowIBAAK" not in cleaned
     assert "[REDACTED_PRIVATE_KEY]" in cleaned
