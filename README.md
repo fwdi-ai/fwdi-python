@@ -51,6 +51,10 @@ only limits how long the client waits.
 
 ## Release verification
 
+From 0.5.5, `forward qualify docs-parity` checks the public guide, README and
+recipes bundled with the installed SDK. It parses the examples without running
+them. Pass `--docs PATH` to check your own files instead.
+
 The publishing workflow installs the release wheels in a fresh environment, checks
 the CLI examples and verifies the TEST gateway and five read-only Model Factory
 routes before uploading. The `sdk-live-test` GitHub environment needs a scoped

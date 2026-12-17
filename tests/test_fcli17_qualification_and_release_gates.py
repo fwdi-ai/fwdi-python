@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from fwdi import (
     CUSTOMER_WORKFLOW_INVENTORY,
     CLIExitCode,
@@ -160,7 +162,9 @@ def test_fcli17_rejects_mock_only_help_only_unjustified_exclusions_and_missing_n
     assert "HOLD" in render_scorecard_markdown(sc_mock)
 
 
-def test_fcli17_executable_docs_and_recipes_100pct_parity_both_aliases() -> None:
+def test_fcli17_executable_docs_and_recipes_100pct_parity_both_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     paths = [
         REPO_ROOT / "README.md",
         REPO_ROOT / "tests" / "fixtures" / "fwdi_site_forward_cli.md",
@@ -173,10 +177,13 @@ def test_fcli17_executable_docs_and_recipes_100pct_parity_both_aliases() -> None
     assert "fwdi" in report["aliasesObserved"]
     assert "forward" in report["aliasesObserved"]
 
-    # Also verify via CLI subcommand `qualify docs-parity`.
+    # A clean install must check the same corpus outside a source tree.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "README.md").write_text("```bash\nforward invalid-command\n```\n", encoding="utf-8")
     cli_rep = run_cli(["qualify", "docs-parity"])
     assert cli_rep["ok"] is True
-    assert cli_rep["commandsChecked"] >= 20
+    assert cli_rep["commandsChecked"] == report["commandsChecked"]
+    assert len(cli_rep["filesChecked"]) == len(paths)
 
 
 def test_fcli17_docs_parity_fails_closed_on_invalid_flag(tmp_path: Path) -> None:

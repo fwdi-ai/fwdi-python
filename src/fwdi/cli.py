@@ -88,7 +88,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.5.4"
+    __version__ = "0.5.5"
 
 DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
 DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL
@@ -2125,16 +2125,15 @@ def _run_parsed_args(
         if args.action == "docs-parity":
             doc_paths = [Path(p).expanduser() for p in (args.docs_paths or [])]
             if not doc_paths:
-                repo_root = Path(__file__).resolve().parents[2]
-                for candidate in (
-                    repo_root / "README.md",
-                    repo_root / "tests" / "fixtures" / "fwdi_site_forward_cli.md",
-                ):
-                    if candidate.is_file():
-                        doc_paths.append(candidate)
-                recipes_dir = repo_root / "recipes"
-                if recipes_dir.is_dir():
-                    doc_paths.extend(sorted(recipes_dir.glob("*.sh")))
+                # Installed wheels have no checkout. Never silently validate
+                # unrelated files from the caller's working directory.
+                package = Path(__file__).resolve().parent
+                root = package / "_examples"
+                guide = root / "forward-cli.md"
+                if not root.exists() and package.parent.name == "src":
+                    root = package.parent.parent
+                    guide = root / "tests" / "fixtures" / "fwdi_site_forward_cli.md"
+                doc_paths = [root / "README.md", guide, *sorted((root / "recipes").glob("*.sh"))]
             return verify_docs_parity(doc_paths, parser_factory=build_parser)
 
     if args.command == "clusters" and args.action == "helm" and args.helm_action in {"preflight", "check"}:

@@ -95,6 +95,9 @@ jobs:
           uv run --no-project --with "$FWDI_WHL" python -c "import fwdi; assert fwdi.__version__; print('fwdi ok', fwdi.__version__)"
           uv run --no-project --with "$FWDI_WHL" fwdi --version
           uv run --no-project --with "$FWDI_WHL" forward --version
+          # The documented command must work without --docs or a repository checkout.
+          uv run --no-project --isolated --with "$FWDI_WHL" --with pytest python -I -m pytest -q \
+            tests/test_fcli17_qualification_and_release_gates.py::test_fcli17_executable_docs_and_recipes_100pct_parity_both_aliases
           uv run --no-project --with "$FWDI_WHL" --with "$CLI_WHL" python -c "import fwdi_cli; print('fwdi-cli ok', fwdi_cli.__version__)"
           # Verify fwdi-cli wheel itself declares both console_scripts for `uv tool install fwdi-cli`
           uv run --no-project python -c "

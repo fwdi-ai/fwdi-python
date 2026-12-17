@@ -1,6 +1,6 @@
 [project]
 name = "fwdi"
-version = "0.5.4"
+version = "0.5.5"
 description = "Official Python SDK and unified CLI (fwdi / forward) for Forward Intelligence"
 readme = "README.md"
 license = "Apache-2.0"
@@ -55,6 +55,16 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fwdi"]
+
+# Match the public release corpus without including arbitrary checkout files.
+[tool.hatch.build.targets.wheel.force-include]
+"README.md" = "fwdi/_examples/README.md"
+"tests/fixtures/fwdi_site_forward_cli.md" = "fwdi/_examples/forward-cli.md"
+"recipes/01_file_batch.sh" = "fwdi/_examples/recipes/01_file_batch.sh"
+"recipes/02_dataset_train_eval_gate.sh" = "fwdi/_examples/recipes/02_dataset_train_eval_gate.sh"
+"recipes/03_agent_delegate_receipt.sh" = "fwdi/_examples/recipes/03_agent_delegate_receipt.sh"
+"recipes/04_sandbox_exec_cleanup.sh" = "fwdi/_examples/recipes/04_sandbox_exec_cleanup.sh"
+"recipes/05_cluster_connect_helm_preflight.sh" = "fwdi/_examples/recipes/05_cluster_connect_helm_preflight.sh"
 
 [tool.uv.workspace]
 members = ["meta/fwdi-cli"]
