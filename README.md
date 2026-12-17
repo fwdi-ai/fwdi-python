@@ -21,6 +21,44 @@ Or install as a Python library:
 pip install fwdi
 ```
 
+### Connection settings in 0.5.4
+
+`ForwardClient`, `AsyncForwardClient` and the training service clients now default
+to `https://api.fwdi.ai`. Control-plane operations use `https://bff.fwdi.ai`.
+For a local server, pass `base_url="http://127.0.0.1:8080"` explicitly.
+
+The SDK and CLI accept `FWDI_BASE_URL`, `FWDI_API_KEY` and `FWDI_ORG_ID`.
+`FORWARD_BASE_URL` / `FORWARD_API_BASE`, `FORWARD_API_KEY` / `FORLEX_API_KEY`
+and `FORWARD_ORG_ID` remain supported. A separate `FWDI_GRID_TOKEN` can
+authenticate control-plane requests. Explicit arguments override the environment;
+an empty `api_key` disables implicit API authentication. No development key is sent.
+
+### Hosted training limits
+
+For prepaid training, set an explicit GPU SKU, count and maximum runtime in the
+job spec. For example, these fields request at most six GPU-hours:
+
+```toml
+gpuType = "h100"
+gpuCount = 2
+maxRuntimeSeconds = 10800
+```
+
+Use the same fields in `ForwardClient.submit_training_job` under `spec`.
+The CLI accepts these fields either at the top level or in `[spec]` and rejects
+conflicting settings before submitting the job. The status polling `--timeout`
+only limits how long the client waits.
+
+## Release verification
+
+The publishing workflow installs the release wheels in a fresh environment, checks
+the CLI examples and verifies the TEST gateway and five read-only Model Factory
+routes before uploading. The `sdk-live-test` GitHub environment needs a scoped
+`FWDI_TEST_GRID_TOKEN` and its `FWDI_TEST_ORG_ID` for a TEST organization. Limit
+that environment to accepted `test` and `main` branches and `pypi-v*` release tags.
+Pull requests and build-only dry runs do not receive those credentials. A real
+upload fails if the TEST credentials, catalog or API contract are unavailable.
+
 ## Quickstart — Dedicated AI Clusters (Day-2 Kubernetes & Helm)
 
 ```bash

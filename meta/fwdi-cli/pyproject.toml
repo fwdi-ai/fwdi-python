@@ -1,6 +1,6 @@
 [project]
 name = "fwdi-cli"
-version = "0.5.3"
+version = "0.5.4"
 description = "Official CLI meta-package for Forward Intelligence (installs `fwdi` and exposes `fwdi` / `forward`)"
 readme = "README.md"
 license = "Apache-2.0"
@@ -20,7 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "fwdi>=0.5.3",
+    "fwdi>=0.5.4",
 ]
 
 [project.urls]

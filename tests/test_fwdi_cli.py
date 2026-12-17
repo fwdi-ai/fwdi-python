@@ -88,7 +88,7 @@ def test_fwdi_version_and_env_var_compatibility(monkeypatch: pytest.MonkeyPatch,
         assert client._client.headers["X-Forward-Org-Id"] == "org_env_42"
     finally:
         client.close()
-    assert __version__ == "0.5.3"
+    assert __version__ == "0.5.4"
 
 
 def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
@@ -179,9 +179,14 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
         # train submit TOML + status (normalizes flat TOML into UnifiedTrainingSubmitRequest envelope; rejects --volume)
         toml_file = tmp_path / "rl.toml"
         toml_file.write_text(
-            'mode = "rl"\nbaseModel = "zai-org/GLM-5.3-Flash-BF16"\noutputUri = "gs://fwdi-demo/rl-out"\n',
+            'mode = "rl"\nbaseModel = "zai-org/GLM-5.3-Flash-BF16"\noutputUri = "gs://fwdi-demo/rl-out"\n'
+            'gpu_count = 2\n[spec]\ngpuPoolId = "h100"\nmax_runtime_seconds = 10800\n',
             encoding="utf-8",
         )
+        ambiguous = tmp_path / "ambiguous.toml"
+        ambiguous.write_text(toml_file.read_text(encoding="utf-8") + 'gpuType = "l4"\n', encoding="utf-8")
+        with pytest.raises(ValueError, match="Conflicting training values for gpuType"):
+            run_cli(["train", "submit", str(ambiguous)], client_override=client)
         with pytest.raises(ValueError, match="Persistent volume attachment"):
             run_cli(["train", "submit", str(toml_file), "--volume", "legal-rl-v2"], client_override=client)
         assert not any(p == "/v1/training/jobs" for _m, _h, p, _b in calls)
@@ -222,5 +227,8 @@ def test_fwdi_docs_aligned_commands(tmp_path: Path) -> None:
         "spec": {
             "baseModel": "zai-org/GLM-5.3-Flash-BF16",
             "outputUri": "gs://fwdi-demo/rl-out",
+            "gpuType": "h100",
+            "gpuCount": 2,
+            "maxRuntimeSeconds": 10800,
         },
     }

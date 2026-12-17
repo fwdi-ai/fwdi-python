@@ -28,11 +28,6 @@ on:
         required: false
         default: true
         type: boolean
-      attestations:
-        description: "Emit PEP 740 Sigstore attestations (enable once repository is public)"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -52,6 +47,24 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind production uploads to accepted source and package version
+        if: github.event_name == 'push' || (inputs.dry_run == false && inputs.target == 'pypi')
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "pypi-v$version"
+          else
+            test "$GITHUB_REF" = refs/heads/main
+          fi
+
+      - name: Restrict manual TestPyPI uploads to accepted branches
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == false && inputs.target == 'testpypi'
+        run: test "$GITHUB_REF" = refs/heads/test || test "$GITHUB_REF" = refs/heads/main
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -93,10 +106,50 @@ jobs:
         with:
           name: dist-${{ matrix.pkg }}
           path: dist/${{ matrix.pkg }}/*
+          if-no-files-found: error
+
+  qualify-live-test:
+    name: Verify installed release against TEST
+    needs: build-and-verify
+    if: github.event_name == 'push' || inputs.dry_run == false
+    runs-on: ubuntu-latest
+    environment: sdk-live-test
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: dist-*
+          path: verified
+          merge-multiple: true
+      - name: Check the exact wheels and CLI documentation before using credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv venv --python 3.13 "$RUNNER_TEMP/candidate"
+          source "$RUNNER_TEMP/candidate/bin/activate"
+          version=$(python -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          # A CLI-only run must resolve this SDK version, never an arbitrary newer wheel.
+          uv pip install "fwdi==$version" verified/*.whl
+          uv pip check
+          sha256sum verified/*.whl
+          docs=(--docs README.md --docs tests/fixtures/fwdi_site_forward_cli.md)
+          for recipe in recipes/*.sh; do docs+=(--docs "$recipe"); done
+          forward qualify docs-parity "${docs[@]}"
+      - name: Exercise read-only gateway and scoped Model Factory routes
+        env:
+          FWDI_TEST_GRID_TOKEN: ${{ secrets.FWDI_TEST_GRID_TOKEN }}
+          FWDI_TEST_ORG_ID: ${{ secrets.FWDI_TEST_ORG_ID }}
+        run: '"$RUNNER_TEMP/candidate/bin/python" -I scripts/verify_release_test.py'
 
   publish-pypi:
     name: Publish ${{ matrix.pkg }} via PyPI Trusted Publishing (OIDC)
-    needs: build-and-verify
+    needs: [build-and-verify, qualify-live-test]
     if: github.event_name == 'push' || inputs.dry_run == false
     runs-on: ubuntu-latest
     strategy:
@@ -123,6 +176,4 @@ jobs:
         with:
           repository-url: ${{ (github.event_name == 'push' || inputs.target == 'pypi') && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
           packages-dir: dist/${{ matrix.pkg }}/
-          skip-existing: true
-          # Private incubation: keep attestations disabled until the repo flips public.
-          attestations: ${{ github.event_name == 'workflow_dispatch' && inputs.attestations || false }}
+          attestations: true
