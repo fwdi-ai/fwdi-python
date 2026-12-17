@@ -101,6 +101,28 @@ def test_fcli01_published_fwdi_site_docs_commands_100pct_parseable() -> None:
     assert total_checked >= 25
 
 
+def test_full_international_benchmark_preserves_release_and_task_budget() -> None:
+    requests: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST" and request.url.path == "/v1/evaluations/hosted"
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "eval_international", "status": "running"})
+
+    ref = "forward/enterprise-bench@2.0.0"
+    args = ["eval", "run", ref, "--model", "test-model", "--seeds", "1", "--max-tasks"]
+    client = ForwardClient(transport=httpx.MockTransport(handler))
+    try:
+        for invalid in ["0", "2001"]:
+            with pytest.raises(ValueError, match="max-tasks"):
+                run_cli([*args, invalid], client_override=client)
+        run_cli([*args, "124"], client_override=client)
+    finally:
+        client.close()
+    assert len(requests) == 1
+    assert requests[0]["environmentSlug"] == ref and requests[0]["maxTasks"] == 124
+
+
 def test_fcli01_eval_follow_actually_polls_until_terminal_and_times_out() -> None:
     """FCLI-01: `eval run --follow` polls GET /v1/evaluations/hosted until completed or raises TimeoutError."""
     poll_count = 0

@@ -1465,6 +1465,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval_run.add_argument("--env", dest="env_opt", default=None, help="Environment slug")
     p_eval_run.add_argument("--model", required=True)
     p_eval_run.add_argument("--seeds", type=int, default=3)
+    p_eval_run.add_argument("--max-tasks", type=int, help="Maximum tasks per seed (1–2000; service default: 50)")
     p_eval_run.add_argument("--concurrency", type=int, default=None)
     p_eval_run.add_argument("--baseline", default=None)
     p_eval_run.add_argument("--hosted", action="store_true", default=True)
@@ -3401,6 +3402,10 @@ def _run_parsed_args(
                     "seeds": args.seeds,
                     "targetProvider": args.provider,
                 }
+                if args.max_tasks is not None:
+                    if not 1 <= args.max_tasks <= 2000:
+                        raise ValueError("--max-tasks must be between 1 and 2000")
+                    eval_payload["maxTasks"] = args.max_tasks
                 if args.concurrency is not None:
                     eval_payload["concurrency"] = args.concurrency
                 if args.baseline:
