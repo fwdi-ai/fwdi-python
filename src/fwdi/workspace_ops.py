@@ -481,6 +481,91 @@ def build_support_bundle(
     }
 
 
+_ALLOWED_SUPPORT_SEVERITIES: frozenset[str] = frozenset({"low", "normal", "high", "urgent"})
+_ALLOWED_SUPPORT_BUNDLE_KEYS: frozenset[str] = frozenset(
+    {
+        "schemaVersion",
+        "bundleVersion",
+        "bundleSha256",
+        "requestId",
+        "routeClass",
+        "generatedAt",
+        "redacted",
+        "allowlistPolicy",
+        "client",
+        "workspace",
+        "serviceHealth",
+        "diagnostics",
+        "cli",
+        "endpoints",
+        "health",
+        "symptom",
+        "redactionPolicy",
+    }
+)
+
+
+def prepare_support_request_payload(
+    *,
+    subject: str,
+    message: str,
+    severity: str = "normal",
+    cluster_id: str | None = None,
+    correlated_request_id: str | None = None,
+    bundle_sha256: str | None = None,
+    diagnostic_bundle: Mapping[str, Any] | None = None,
+    source: str = "forward_cli",
+    idempotency_key: str | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Sanitize and allowlist an org-scoped support request payload + deterministic Idempotency-Key (`FCLI-19c`)."""
+    sev = severity.strip().lower()
+    if sev not in _ALLOWED_SUPPORT_SEVERITIES:
+        raise ValueError(
+            f"Unsupported support severity {severity!r}; expected one of: {sorted(_ALLOWED_SUPPORT_SEVERITIES)}."
+        )
+    clean_subject = sanitize_support_text(subject).strip()
+    clean_message = sanitize_support_text(message).strip()
+    if len(clean_subject) < 3:
+        raise ValueError("INVALID_SUPPORT_SUBJECT: --subject must be at least 3 characters after sanitization.")
+    if len(clean_message) < 10:
+        raise ValueError("INVALID_SUPPORT_MESSAGE: --message must be at least 10 characters after sanitization.")
+
+    clean_bundle: dict[str, Any] | None = None
+    if diagnostic_bundle is not None:
+        inner_candidate = diagnostic_bundle.get("bundle")
+        raw_inner: Mapping[str, Any] = inner_candidate if isinstance(inner_candidate, Mapping) else diagnostic_bundle
+        clean_bundle = {
+            str(k): _sanitize_support_value(v) for k, v in raw_inner.items() if str(k) in _ALLOWED_SUPPORT_BUNDLE_KEYS
+        }
+
+    resolved_bundle_sha = (bundle_sha256 or "").strip() or None
+    if not resolved_bundle_sha and clean_bundle and isinstance(clean_bundle.get("bundleSha256"), str):
+        resolved_bundle_sha = str(clean_bundle["bundleSha256"]).strip() or None
+
+    payload: dict[str, Any] = {
+        "subject": clean_subject[:200],
+        "message": clean_message[:4000],
+        "severity": sev,
+        "source": sanitize_support_text(source).strip()[:64] or "forward_cli",
+    }
+    if cluster_id and cluster_id.strip():
+        payload["clusterId"] = sanitize_support_text(cluster_id).strip()[:128]
+    if correlated_request_id and correlated_request_id.strip():
+        payload["correlatedRequestId"] = sanitize_support_text(correlated_request_id).strip()[:128]
+    if resolved_bundle_sha:
+        payload["bundleSha256"] = resolved_bundle_sha
+    if clean_bundle is not None:
+        payload["diagnosticBundle"] = clean_bundle
+
+    if idempotency_key and idempotency_key.strip():
+        resolved_idem = idempotency_key.strip()
+    else:
+        canon = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        resolved_idem = f"fwdi-sup-{hashlib.sha256(canon.encode('utf-8')).hexdigest()[:32]}"
+
+    return payload, resolved_idem
+
+
 # --- Dedicated AI Cluster M3 Helpers (Helm --suggest-values, Add-ons Lifecycle, Access Delegation) ---
 
 

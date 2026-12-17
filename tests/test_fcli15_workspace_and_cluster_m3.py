@@ -290,6 +290,173 @@ def test_fcli15_support_redaction_strips_private_keys_cookies_and_signed_urls() 
     assert "fwk_secret_abcd1234" not in json.dumps(preview)
 
 
+def test_fcli19c_support_create_preview_confirm_list_get_and_fail_closed() -> None:
+    import asyncio
+    from typing import Any
+
+    from fwdi.client import AsyncForwardClient
+
+    seen_requests: list[tuple[str, str, dict[str, Any] | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body = json.loads(request.content.decode()) if request.content else None
+        seen_requests.append((request.method, path, body, request.headers.get("Idempotency-Key")))
+        if request.method == "GET" and path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.method == "GET" and path == "/v1/status/public":
+            return httpx.Response(200, json={"overall": "operational"})
+        if request.method == "POST" and path == "/v1/support/requests":
+            assert body is not None
+            if body.get("subject") == "Malformed upstream":
+                return httpx.Response(200, json={"status": "queued"})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "scr_01fcli19c0000000000000001",
+                    "organizationId": "org_a",
+                    "subject": body["subject"],
+                    "severity": body["severity"],
+                    "status": "queued",
+                    "queued": True,
+                    "bundleSha256": body.get("bundleSha256"),
+                },
+            )
+        if request.method == "GET" and path == "/v1/support/requests":
+            return httpx.Response(
+                200,
+                json={
+                    "organizationId": "org_a",
+                    "requests": [{"id": "scr_01fcli19c0000000000000001", "status": "delivered"}],
+                    "count": 1,
+                },
+            )
+        if request.method == "GET" and path == "/v1/support/requests/scr_01fcli19c0000000000000001":
+            return httpx.Response(
+                200,
+                json={"id": "scr_01fcli19c0000000000000001", "organizationId": "org_a", "status": "delivered"},
+            )
+        if request.method == "GET" and path == "/v1/support/requests/scr_other_org":
+            return httpx.Response(404, json={"detail": {"code": "support_request_not_found"}})
+        raise AssertionError(f"Unexpected request: {request.method} {path}")
+
+    with ForwardClient(
+        base_url="https://api.test.fwdi.ai",
+        grid_base_url="https://bff.test.fwdi.ai",
+        api_key="fwk_test_key_1234",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        # 1. Default without --confirm is preview-only and makes zero POST calls
+        preview_out = run_cli(
+            [
+                "support",
+                "create",
+                "--subject",
+                "Batch timeout with fwk_leakSecret9999",
+                "--message",
+                "Failed with https://s3.example/x?X-Amz-Signature=deadbeef12345 on req_77",
+                "--request-id",
+                "req_77",
+                "--severity",
+                "low",
+                "--offline",
+            ],
+            client_override=client,
+        )
+        assert preview_out["status"] == "preview_only"
+        assert preview_out["submitted"] is False
+        assert "fwk_leakSecret9999" not in json.dumps(preview_out)
+        assert "deadbeef12345" not in json.dumps(preview_out)
+        assert preview_out["bundleSha256"].startswith("sha256:")
+        assert not any(m == "POST" for m, _, _, _ in seen_requests)
+
+        # 2. --preview + --confirm conflict fails cleanly
+        with pytest.raises(ValueError, match="INVALID_SUPPORT_FLAGS"):
+            run_cli(
+                [
+                    "support",
+                    "create",
+                    "--subject",
+                    "Conflict test",
+                    "--message",
+                    "Cannot pass preview and confirm together.",
+                    "--preview",
+                    "--confirm",
+                ],
+                client_override=client,
+            )
+
+        # 3. --confirm transmits scrubbed payload with Idempotency-Key and verifies scr_ receipt
+        confirmed = run_cli(
+            [
+                "support",
+                "create",
+                "--subject",
+                "Batch timeout with fwk_leakSecret9999",
+                "--message",
+                "Failed with https://s3.example/x?X-Amz-Signature=deadbeef12345 on req_77",
+                "--cluster",
+                "cls_01",
+                "--request-id",
+                "req_77",
+                "--severity",
+                "low",
+                "--idempotency-key",
+                "idem-cli-sup-001",
+                "--confirm",
+            ],
+            client_override=client,
+        )
+        assert confirmed["submitted"] is True
+        assert confirmed["receiptId"] == "scr_01fcli19c0000000000000001"
+        assert confirmed["idempotencyKey"] == "idem-cli-sup-001"
+        post_calls = [entry for entry in seen_requests if entry[0] == "POST" and entry[1] == "/v1/support/requests"]
+        assert len(post_calls) == 1
+        assert post_calls[0][3] == "idem-cli-sup-001"
+        assert post_calls[0][2] is not None
+        assert "fwk_leakSecret9999" not in json.dumps(post_calls[0][2])
+        assert "deadbeef12345" not in json.dumps(post_calls[0][2])
+
+        # 4. Malformed server response lacking scr_ receipt fails closed
+        with pytest.raises(RuntimeError, match="unverified receipt"):
+            client.create_support_request(
+                subject="Malformed upstream",
+                message="Upstream returning missing scr_ id must raise.",
+                severity="low",
+            )
+
+        # 5. list and get + cross-org 404 propagation
+        listed = run_cli(["support", "list", "--limit", "10"], client_override=client)
+        assert listed["count"] == 1
+        fetched = run_cli(["support", "get", "scr_01fcli19c0000000000000001"], client_override=client)
+        assert fetched["status"] == "delivered"
+        with pytest.raises(httpx.HTTPStatusError) as exc_404:
+            run_cli(["support", "get", "scr_other_org"], client_override=client)
+        assert exc_404.value.response.status_code == 404
+
+    # 6. AsyncForwardClient parity
+    async def _check_async() -> None:
+        async with AsyncForwardClient(
+            base_url="https://api.test.fwdi.ai",
+            grid_base_url="https://bff.test.fwdi.ai",
+            api_key="fwk_test_key_1234",
+            transport=httpx.MockTransport(handler),
+        ) as aclient:
+            created = await aclient.create_support_request(
+                subject="Async support test",
+                message="Verifying AsyncForwardClient support create/list/get parity.",
+                severity="low",
+                idempotency_key="idem-async-1",
+            )
+            assert created["id"] == "scr_01fcli19c0000000000000001"
+            all_reqs = await aclient.list_support_requests(limit=5)
+            assert all_reqs["count"] == 1
+            one = await aclient.get_support_request("scr_01fcli19c0000000000000001")
+            assert one["id"] == "scr_01fcli19c0000000000000001"
+
+    asyncio.run(_check_async())
+
+
 def test_fcli15_clusters_helm_suggest_values_addons_health_events_sla_and_maintenance(tmp_path: Path) -> None:
     bad_manifest = tmp_path / "rendered.yaml"
     bad_manifest.write_text(
