@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import httpx
 import pytest
 
-from fwdi.training.client import (
-    _build_headers,
-    _resolve_default_api_key,
-    _resolve_default_base_url,
-    _resolve_default_org_id,
-)
+from fwdi.cli import _resolve_credentials_info, build_parser, run_cli
+from fwdi.client import AsyncForwardClient, ForwardClient
+from fwdi.training import AsyncServiceClient, ServiceClient
 
 
-def test_training_service_client_defaults_to_hosted_api_without_placeholder_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in (
         "FWDI_BASE_URL",
         "FORWARD_API_BASE",
@@ -26,26 +25,99 @@ def test_training_service_client_defaults_to_hosted_api_without_placeholder_key(
         "TINKER_API_KEY",
         "FWDI_ORG_ID",
         "FORWARD_ORG_ID",
+        "FWDI_GRID_URL",
+        "FORWARD_GRID_URL",
+        "FWDI_GRID_TOKEN",
+        "FORWARD_GRID_TOKEN",
     ):
         monkeypatch.delenv(var, raising=False)
 
-    assert _resolve_default_base_url(None) == "https://api.fwdi.ai"
-    assert _resolve_default_api_key(None) == ""
-    assert _resolve_default_org_id(None) is None
-    assert _build_headers("", None) == {}
+
+def record_requests(requests: list[httpx.Request]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"default_backend": "test"})
+
+    return httpx.MockTransport(handler)
 
 
-def test_training_service_client_honors_fwdi_and_legacy_env_vars(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("configured", [True, False])
+async def test_sync_and_async_sdk_share_gateway_auth_and_route_jobs_to_the_right_bff(
+    monkeypatch: pytest.MonkeyPatch, configured: bool
 ) -> None:
-    monkeypatch.setenv("FWDI_BASE_URL", "https://api.test.fwdi.ai/v1/")
-    monkeypatch.setenv("FWDI_API_KEY", "fwk_live_test_token")
-    monkeypatch.setenv("FWDI_ORG_ID", "org_test_123")
+    requests: list[httpx.Request] = []
+    transport = record_requests(requests)
+    if configured:
+        monkeypatch.setenv("FWDI_BASE_URL", "https://api.test.fwdi.ai/v1/")
+        monkeypatch.setenv("FWDI_API_KEY", "test-credential")
+        monkeypatch.setenv("FORWARD_API_KEY", "lower-priority")
+        monkeypatch.setenv("FORWARD_ORG_ID", "org_example")
+        monkeypatch.setenv("FORWARD_GRID_TOKEN", "console-credential")
+    with ForwardClient(transport=transport) as client, ServiceClient(transport=transport) as service:
+        client.health()
+        client.training.get_server_capabilities()
+        client.list_training_jobs()
+        service.get_server_capabilities()
+    async with (
+        AsyncForwardClient(transport=transport) as async_client,
+        AsyncServiceClient(transport=transport) as async_service,
+    ):
+        await async_client.health()
+        await async_client.training.get_server_capabilities()
+        await async_client.list_training_jobs()
+        await async_service.get_server_capabilities()
+    assert [r.url.path for r in requests] == [
+        "/health",
+        "/v1/training/capabilities",
+        "/v1/training/jobs",
+        "/v1/training/capabilities",
+    ] * 2
+    for req in requests:
+        is_grid = req.url.path.endswith("/jobs")
+        host = "bff" if is_grid else "api"
+        assert req.url.host == f"{host}.{'test.' if configured else ''}fwdi.ai"
+        if configured:
+            assert req.headers["Authorization"] == (
+                "Bearer console-credential" if is_grid else "Bearer test-credential"
+            )
+            assert req.headers["X-Organization-Id"] == req.headers["X-Forward-Org-Id"] == "org_example"
+        else:
+            assert "Authorization" not in req.headers
+            assert "X-Organization-Id" not in req.headers
 
-    assert _resolve_default_base_url(None) == "https://api.test.fwdi.ai"
-    assert _resolve_default_api_key(None) == "fwk_live_test_token"
-    assert _resolve_default_org_id(None) == "org_test_123"
-    headers = _build_headers("fwk_live_test_token", "org_test_123")
-    assert headers["Authorization"] == "Bearer fwk_live_test_token"
-    assert headers["X-Organization-Id"] == "org_test_123"
-    assert headers["X-Forward-Org-Id"] == "org_test_123"
+
+def test_training_legacy_auth_is_origin_bound_and_explicit_empty_disables_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[httpx.Request] = []
+    transport = record_requests(requests)
+    monkeypatch.setenv("TINKER_API_KEY", "legacy")
+    with ServiceClient(transport=transport) as service:
+        service.get_server_capabilities()
+    monkeypatch.setenv("TINKER_API_BASE", "https://legacy.example.test")
+    monkeypatch.setenv("FWDI_API_KEY", "forward")
+    monkeypatch.setenv("FWDI_ORG_ID", "org_example")
+    with ServiceClient(transport=transport) as service:
+        service.get_server_capabilities()
+    with ServiceClient(base_url="https://api.fwdi.ai", api_key="", org_id="", transport=transport) as service:
+        service.get_server_capabilities()
+    assert [(r.url.host, r.headers.get("Authorization")) for r in requests] == [
+        ("api.fwdi.ai", None),
+        ("legacy.example.test", "Bearer legacy"),
+        ("api.fwdi.ai", None),
+    ]
+    assert all("X-Organization-Id" not in req.headers for req in requests)
+
+
+def test_cli_uses_same_host_and_avoids_leaking_profile_credentials_to_another_origin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "cli.json"
+    monkeypatch.setenv("FWDI_BASE_URL", "https://api.test.fwdi.ai/v1/")
+    monkeypatch.setenv("FWDI_API_KEY", "test-credential")
+    result = run_cli(["auth", "login", "--grid-token", "test-grid"], config_path=config)
+    assert result["baseUrl"] == "https://api.test.fwdi.ai"
+    assert result["gridBaseUrl"] == "https://bff.test.fwdi.ai"
+    monkeypatch.delenv("FWDI_API_KEY")
+    args = build_parser().parse_args(["--base-url", "https://other.example.org", "models", "list"])
+    info = _resolve_credentials_info(args, config_path=config)
+    assert info["grid_base_url"] == "https://other.example.org"
+    assert not info["api_key"] and not info["grid_token"]

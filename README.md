@@ -21,6 +21,18 @@ Or install as a Python library:
 pip install fwdi
 ```
 
+### Connection settings in 0.5.4
+
+`ForwardClient`, `AsyncForwardClient` and the training service clients now default
+to `https://api.fwdi.ai`. Control-plane operations use `https://bff.fwdi.ai`.
+For a local server, pass `base_url="http://127.0.0.1:8080"` explicitly.
+
+The SDK and CLI accept `FWDI_BASE_URL`, `FWDI_API_KEY` and `FWDI_ORG_ID`.
+`FORWARD_BASE_URL` / `FORWARD_API_BASE`, `FORWARD_API_KEY` / `FORLEX_API_KEY`
+and `FORWARD_ORG_ID` remain supported. A separate `FWDI_GRID_TOKEN` can
+authenticate control-plane requests. Explicit arguments override the environment;
+an empty `api_key` disables implicit API authentication. No development key is sent.
+
 ## Quickstart — Dedicated AI Clusters (Day-2 Kubernetes & Helm)
 
 ```bash

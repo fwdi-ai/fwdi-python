@@ -8,6 +8,8 @@ from typing import Any
 
 import httpx
 
+from fwdi import _connection
+
 
 def _build_estimate_payload(
     *,
@@ -55,22 +57,8 @@ def _build_agent_payload(
     return payload
 
 
-def _normalize_api_base(base_url: str) -> str:
-    cleaned = base_url.rstrip("/")
-    if cleaned.endswith("/v1"):
-        cleaned = cleaned[:-3].rstrip("/")
-    return cleaned
-
-
 def _default_grid_base_url(base_url: str) -> str:
-    cleaned = _normalize_api_base(base_url)
-    if cleaned == "http://127.0.0.1:8080":
-        return "http://127.0.0.1:8090"
-    if cleaned in {"https://api.fwdi.ai", "https://api.forwardintelligence.ai"}:
-        return "https://bff.fwdi.ai"
-    if cleaned == "https://api.test.fwdi.ai":
-        return "https://bff.test.fwdi.ai"
-    return cleaned
+    return _connection.default_control_plane(base_url)
 
 
 class ForwardClient:
@@ -78,8 +66,8 @@ class ForwardClient:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8080",
-        api_key: str = "dev-key-change-me",
+        base_url: str | None = None,
+        api_key: str | None = None,
         timeout: float = 600.0,
         *,
         grid_base_url: str | None = None,
@@ -88,20 +76,13 @@ class ForwardClient:
         transport: httpx.BaseTransport | None = None,
         grid_transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self.base_url = _normalize_api_base(base_url)
-        self.grid_base_url = _normalize_api_base(grid_base_url or _default_grid_base_url(self.base_url))
-        headers: dict[str, str] = {}
-        if api_key and api_key.strip():
-            headers["Authorization"] = f"Bearer {api_key.strip()}"
-        grid_credential = grid_token if grid_token is not None else api_key
-        grid_headers: dict[str, str] = {}
-        if grid_credential and grid_credential.strip():
-            grid_headers["Authorization"] = f"Bearer {grid_credential.strip()}"
-        if org_id:
-            headers["X-Organization-Id"] = org_id
-            headers["X-Forward-Org-Id"] = org_id
-            grid_headers["X-Organization-Id"] = org_id
-            grid_headers["X-Forward-Org-Id"] = org_id
+        self.base_url = _connection.api_base(base_url)
+        self.grid_base_url = _connection.control_plane(self.base_url, grid_base_url)
+        api_key = _connection.api_credential(api_key)
+        org_id = _connection.organization(org_id)
+        headers = _connection.headers(api_key, org_id)
+        grid_credential = _connection.grid_credential(grid_token, api_key)
+        grid_headers = _connection.headers(grid_credential, org_id)
         self._client = httpx.Client(
             base_url=self.base_url,
             headers=headers,
@@ -1488,8 +1469,8 @@ class AsyncForwardClient:
 
     def __init__(
         self,
-        base_url: str = "http://127.0.0.1:8080",
-        api_key: str = "dev-key-change-me",
+        base_url: str | None = None,
+        api_key: str | None = None,
         timeout: float = 600.0,
         *,
         grid_base_url: str | None = None,
@@ -1498,20 +1479,13 @@ class AsyncForwardClient:
         transport: httpx.AsyncBaseTransport | None = None,
         grid_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self.base_url = _normalize_api_base(base_url)
-        self.grid_base_url = _normalize_api_base(grid_base_url or _default_grid_base_url(self.base_url))
-        headers: dict[str, str] = {}
-        if api_key and api_key.strip():
-            headers["Authorization"] = f"Bearer {api_key.strip()}"
-        grid_credential = grid_token if grid_token is not None else api_key
-        grid_headers: dict[str, str] = {}
-        if grid_credential and grid_credential.strip():
-            grid_headers["Authorization"] = f"Bearer {grid_credential.strip()}"
-        if org_id:
-            headers["X-Organization-Id"] = org_id
-            headers["X-Forward-Org-Id"] = org_id
-            grid_headers["X-Organization-Id"] = org_id
-            grid_headers["X-Forward-Org-Id"] = org_id
+        self.base_url = _connection.api_base(base_url)
+        self.grid_base_url = _connection.control_plane(self.base_url, grid_base_url)
+        api_key = _connection.api_credential(api_key)
+        org_id = _connection.organization(org_id)
+        headers = _connection.headers(api_key, org_id)
+        grid_credential = _connection.grid_credential(grid_token, api_key)
+        grid_headers = _connection.headers(grid_credential, org_id)
         self._api_key = api_key
         self._org_id = org_id
         self._client = httpx.AsyncClient(
