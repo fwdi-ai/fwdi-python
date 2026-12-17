@@ -3395,18 +3395,21 @@ def _run_parsed_args(
             if args.action == "list":
                 return client.list_sandboxes()
             if args.action == "create":
-                resolved_image = args.image_opt or args.image_pos or "forward/sandbox-python:3.13"
-                resolved_name = args.name or _slug_name_from_token("sbx", resolved_image)
+                resolved_image = args.image_opt or args.image_pos
+                resolved_name = args.name or _slug_name_from_token("sbx", resolved_image or "python")
                 mem_gib = parse_size_gib(args.memory_gib)
                 disk_gib = max(1, int(round(parse_size_gib(args.disk_gib))))
                 payload: dict[str, Any] = {
                     "name": resolved_name,
-                    "image": resolved_image,
                     "vcpus": args.vcpus,
                     "memoryGib": int(mem_gib) if mem_gib.is_integer() else mem_gib,
                     "diskGib": disk_gib,
                     "gpuCount": args.gpu_count,
                 }
+                # A missing image selects the service's regional runtime. Never
+                # turn a logical default into an unqualified public image pull.
+                if resolved_image:
+                    payload["image"] = resolved_image
                 if args.tags:
                     payload["networkTags"] = list(args.tags)
                 if args.gpu_type:

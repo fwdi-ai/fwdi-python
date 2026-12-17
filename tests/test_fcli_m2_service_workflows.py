@@ -210,6 +210,9 @@ def test_fcli07_08_09_11_12_training_eval_gate_templates_apps_and_sandboxes() ->
             client_override=client,
         )
         run_cli(["sandbox", "network", "list"], client_override=client)
+        run_cli(["sandbox", "create", "--name", "regional"], client_override=client)
+        run_cli(["sandbox", "create", "python:3.13-slim"], client_override=client)
+        run_cli(["sandbox", "create", "--image", "registry.example/python:1"], client_override=client)
         run_cli(["tunnel", "list", "--sandbox", "sbx_1"], client_override=client)
     finally:
         client.close()
@@ -220,6 +223,11 @@ def test_fcli07_08_09_11_12_training_eval_gate_templates_apps_and_sandboxes() ->
     assert ("POST", "/v1/templates/legal/intake-v1:dry-run") in call_set
     assert ("POST", "/v1/agents/apps/claims-app/approvals/apr_1/decide") in call_set
     assert ("GET", "/v1/sandboxes/networks") in call_set
+    creates = [body for method, path, body in calls if method == "POST" and path == "/v1/sandboxes" and body]
+    regional, positional, flagged = creates
+    assert regional["name"] == "regional" and "image" not in regional
+    assert positional["image"] == "python:3.13-slim"
+    assert flagged["image"] == "registry.example/python:1"
     assert ("GET", "/v1/sandboxes/sbx_1/tunnels") in call_set
 
 
