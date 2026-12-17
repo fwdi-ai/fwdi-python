@@ -1914,7 +1914,8 @@ def _handle_clusters_auth_oidc(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, Any]:
-    state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+    # The suggested login and kubectl's exec plugin may run from a different directory.
+    state_dir = Path(args.state_dir).expanduser().resolve() if getattr(args, "state_dir", None) else None
     is_oikos = args.auth_mode == "oikos_oidc"
     if not args.api_server:
         raise ValueError(f"--api-server is required when using `--auth-mode {args.auth_mode}`.")
