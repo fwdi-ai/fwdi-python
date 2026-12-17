@@ -378,10 +378,17 @@ def _sanitize_support_value(value: Any) -> Any:
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            ks = str(k)
-            kl = ks.lower()
+            raw_key = str(k)
+            scrubbed_key = sanitize_support_text(raw_key) or "redacted_key"
+            safe_key = scrubbed_key
+            suffix = 1
+            while safe_key in out:
+                safe_key = f"{scrubbed_key}_{suffix}"
+                suffix += 1
+            kl = raw_key.lower()
+            sl = safe_key.lower()
             if any(
-                deny in kl
+                deny in kl or deny in sl
                 for deny in (
                     "secret",
                     "token",
@@ -402,9 +409,9 @@ def _sanitize_support_value(value: Any) -> Any:
                     "contentbase64",
                 )
             ):
-                out[ks] = "[REDACTED]"
+                out[safe_key] = "[REDACTED]"
             else:
-                out[ks] = _sanitize_support_value(v)
+                out[safe_key] = _sanitize_support_value(v)
         return out
     if isinstance(value, list):
         return [_sanitize_support_value(item) for item in value]
