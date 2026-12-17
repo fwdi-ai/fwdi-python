@@ -283,10 +283,12 @@ def test_managed_oikos_connect_rejects_an_unsupported_resource_override(tmp_path
     client.get_cluster_kubeconfig.assert_called_once_with("managed", auth_mode="oikos_oidc")
 
 
+@pytest.mark.parametrize("relative", [False, True])
 def test_direct_oidc_next_command_uses_original_state_and_resource(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: bool
 ) -> None:
-    state = tmp_path / "operator's workspace"
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path.resolve() / "operator's workspace"
     resource = "urn:forlex:cluster:alternate"
     result = run_cli(
         [
@@ -298,14 +300,17 @@ def test_direct_oidc_next_command_uses_original_state_and_resource(
             "--api-server",
             "https://cluster.example",
             "--state-dir",
-            str(state),
+            state.name if relative else str(state),
             "--oidc-resource",
             resource,
         ]
     )
     login = Mock(return_value={"status": "authenticated"})
     monkeypatch.setattr("fwdi.cli.run_oidc_pkce_login", login)
-    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    elsewhere = tmp_path / "empty-home"
+    elsewhere.mkdir()
+    monkeypatch.setenv("HOME", str(elsewhere))
+    monkeypatch.chdir(elsewhere)
     command = shlex.split(result["nextCommand"])
     assert command[:3] == ["forward", "clusters", "auth-oidc"]
     run_cli(command[1:])
@@ -313,3 +318,43 @@ def test_direct_oidc_next_command_uses_original_state_and_resource(
     assert login.call_args.kwargs["base_dir"] == state
     assert login.call_args.kwargs["resource"] == resource
     assert login.call_args.kwargs["issuer"] == DEFAULT_OIKOS_OIDC_ISSUER
+    kubeconfig = yaml.safe_load(Path(result["kubeconfigPath"]).read_text(encoding="utf-8"))
+    exec_args = kubeconfig["users"][0]["user"]["exec"]["args"]
+    assert Path(exec_args[exec_args.index("--state-dir") + 1]) == state
+
+
+@pytest.mark.parametrize("access_token", [None, " ", 123])
+def test_resource_scoped_refresh_requires_an_access_token(access_token: object) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id_token": "client-only", "access_token": access_token})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(ValueError, match="access_token"),
+    ):
+        refresh_oidc_credential(
+            issuer=DEFAULT_OIKOS_OIDC_ISSUER,
+            client_id="cli",
+            refresh_token="synthetic",
+            resource="urn:forlex:cluster:demo",
+            token_endpoint="https://issuer.example/token",
+            http_client=client,
+        )
+
+
+@pytest.mark.parametrize(("access", "expected"), [("legacy-access", "legacy-access"), (None, "legacy-id")])
+def test_unscoped_oikos_refresh_keeps_legacy_preference(access: str | None, expected: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "resource" not in urllib.parse.parse_qs(request.content.decode())
+        return httpx.Response(200, json={"id_token": "legacy-id", "access_token": access})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        refreshed = refresh_oidc_credential(
+            issuer=DEFAULT_OIKOS_OIDC_ISSUER,
+            client_id="cli",
+            refresh_token="synthetic",
+            token_endpoint="https://issuer.example/token",
+            http_client=client,
+        )
+    assert refreshed["token"] == expected
+    assert "resource" not in refreshed
