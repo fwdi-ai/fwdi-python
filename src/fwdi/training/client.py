@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from typing import Any, Generic, Literal, Self, TypeVar
 
 import httpx
 
+from fwdi import _connection
 from fwdi.training.types import (
     AdamParams,
     BatchRef,
@@ -60,48 +60,19 @@ T = TypeVar("T")
 RoutePrefix = Literal["/v1/training", "/v1/tinker"]
 
 
-def _normalize_base_url(base_url: str) -> str:
-    cleaned = base_url.strip().rstrip("/")
-    if cleaned.endswith("/v1"):
-        cleaned = cleaned[:-3].rstrip("/")
-    if not cleaned:
-        raise ValueError("base_url must be a non-empty HTTP(S) URL")
-    return cleaned
-
-
-def _resolve_default_base_url(base_url: str | None) -> str:
-    if base_url is not None and base_url.strip():
-        return _normalize_base_url(base_url)
-    for env_key in ("FORWARD_API_BASE", "TINKER_API_BASE"):
-        val = (os.environ.get(env_key) or "").strip()
-        if val:
-            return _normalize_base_url(val)
-    return "http://127.0.0.1:8080"
-
-
-def _resolve_default_api_key(api_key: str | None) -> str:
-    if api_key is not None and api_key.strip():
-        return api_key.strip()
-    for env_key in ("FORWARD_API_KEY", "FORLEX_API_KEY", "TINKER_API_KEY"):
-        val = (os.environ.get(env_key) or "").strip()
-        if val:
-            return val
-    return "dev-key-change-me"
-
-
-def _resolve_default_org_id(org_id: str | None) -> str | None:
-    if org_id is not None and org_id.strip():
-        return org_id.strip()
-    val = (os.environ.get("FORWARD_ORG_ID") or "").strip()
-    return val or None
-
-
-def _build_headers(api_key: str, org_id: str | None) -> dict[str, str]:
-    headers: dict[str, str] = {"Authorization": f"Bearer {api_key}"}
-    if org_id:
-        headers["X-Organization-Id"] = org_id
-        headers["X-Forward-Org-Id"] = org_id
-    return headers
+def _training_connection(base_url: str | None, api_key: str | None, org_id: str | None) -> tuple[str, str, str | None]:
+    # Bind legacy Tinker credentials to their own configured origin. Do not
+    # silently send them to Forward, or a Forward key to a Tinker endpoint.
+    legacy = _connection.env_value("TINKER_API_BASE")
+    base = _connection.api_base(base_url, fallback=legacy)
+    if (
+        legacy
+        and (base_url is not None or not _connection.env_value(*_connection.BASE_ENV))
+        and base == _connection.normalize_base_url(legacy)
+    ):
+        key = api_key.strip() if api_key is not None else _connection.env_value("TINKER_API_KEY") or ""
+        return base, key, org_id
+    return base, _connection.api_credential(api_key), _connection.organization(org_id)
 
 
 def _extract_error_detail(response: httpx.Response) -> str:
@@ -870,10 +841,8 @@ class ServiceClient:
         poll_interval: float = 0.05,
         wait_seconds: float = 15.0,
     ) -> None:
-        self.base_url = _resolve_default_base_url(base_url)
-        resolved_key = _resolve_default_api_key(api_key)
+        self.base_url, resolved_key, self._org_id = _training_connection(base_url, api_key, org_id)
         self._secrets: tuple[str, ...] = (resolved_key,) if resolved_key else ()
-        self._org_id = _resolve_default_org_id(org_id)
         self._route_prefix: RoutePrefix = route_prefix
         self._sessions_path, self._futures_path, self._capabilities_path = _collection_paths(route_prefix)
         self._poll_interval = max(0.005, float(poll_interval))
@@ -884,7 +853,7 @@ class ServiceClient:
             if client is not None
             else httpx.Client(
                 base_url=self.base_url,
-                headers=_build_headers(resolved_key, self._org_id),
+                headers=_connection.headers(resolved_key, self._org_id),
                 timeout=timeout,
                 transport=transport,
                 follow_redirects=False,
@@ -1696,10 +1665,8 @@ class AsyncServiceClient:
         poll_interval: float = 0.05,
         wait_seconds: float = 15.0,
     ) -> None:
-        self.base_url = _resolve_default_base_url(base_url)
-        resolved_key = _resolve_default_api_key(api_key)
+        self.base_url, resolved_key, self._org_id = _training_connection(base_url, api_key, org_id)
         self._secrets: tuple[str, ...] = (resolved_key,) if resolved_key else ()
-        self._org_id = _resolve_default_org_id(org_id)
         self._route_prefix: RoutePrefix = route_prefix
         self._sessions_path, self._futures_path, self._capabilities_path = _collection_paths(route_prefix)
         self._poll_interval = max(0.005, float(poll_interval))
@@ -1710,7 +1677,7 @@ class AsyncServiceClient:
             if client is not None
             else httpx.AsyncClient(
                 base_url=self.base_url,
-                headers=_build_headers(resolved_key, self._org_id),
+                headers=_connection.headers(resolved_key, self._org_id),
                 timeout=timeout,
                 transport=transport,
                 follow_redirects=False,

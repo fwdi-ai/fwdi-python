@@ -21,7 +21,8 @@ from typing import Any
 
 import yaml
 
-from fwdi.client import ForwardClient
+from fwdi import _connection
+from fwdi.client import ForwardClient, _default_grid_base_url
 from fwdi.cluster_ops import (
     DEFAULT_GOOGLE_OIDC_ISSUER,
     DEFAULT_OIKOS_OIDC_CLIENT_ID,
@@ -87,10 +88,10 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.5.3"
+    __version__ = "0.5.4"
 
-DEFAULT_BASE_URL = "https://api.fwdi.ai"
-DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai"
+DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
+DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL
 DEFAULT_PROFILE_NAME = "default"
 CONFIG_PATH = Path.home() / ".forward" / "config.json"
 
@@ -190,36 +191,39 @@ def _resolve_credentials_info(
     selected_profile = getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active
     cfg = dict(profiles.get(selected_profile, {}))
 
-    base_url = (
-        getattr(args, "base_url", None)
-        or os.getenv("FORWARD_BASE_URL")
-        or os.getenv("FORWARD_API_BASE")
-        or cfg.get("base_url")
-        or DEFAULT_BASE_URL
-    )
-    grid_base_url = (
+    base_url = _connection.api_base(getattr(args, "base_url", None), fallback=cfg.get("base_url"))
+    use_profile_origin = not cfg.get("base_url") or base_url == _connection.normalize_base_url(cfg["base_url"])
+    grid_base_url = _connection.control_plane(
+        base_url,
         getattr(args, "grid_url", None)
-        or os.getenv("FORWARD_GRID_URL")
-        or cfg.get("grid_base_url")
-        or DEFAULT_GRID_BASE_URL
+        or _connection.env_value("FWDI_GRID_URL", "FORWARD_GRID_URL")
+        or (cfg.get("grid_base_url") if use_profile_origin else None),
     )
     api_key_source = "none"
     api_key = ""
-    if getattr(args, "api_key", None):
-        api_key = str(args.api_key)
+    if getattr(args, "api_key", None) is not None:
+        api_key = str(args.api_key).strip()
         api_key_source = "flag:--api-key"
-    elif os.getenv("FORWARD_API_KEY"):
-        api_key = str(os.getenv("FORWARD_API_KEY"))
-        api_key_source = "env:FORWARD_API_KEY"
-    elif os.getenv("FORLEX_API_KEY"):
-        api_key = str(os.getenv("FORLEX_API_KEY"))
-        api_key_source = "env:FORLEX_API_KEY"
-    elif cfg.get("api_key"):
+    elif env_name := next((key for key in _connection.KEY_ENV if _connection.env_value(key)), None):
+        api_key = os.environ[env_name].strip()
+        api_key_source = f"env:{env_name}"
+    elif use_profile_origin and cfg.get("api_key"):
         api_key = cfg["api_key"]
         api_key_source = f"config:{selected_profile}"
 
-    grid_token = getattr(args, "grid_token", None) or os.getenv("FORWARD_GRID_TOKEN") or cfg.get("grid_token") or None
-    org_id = getattr(args, "org_id", None) or os.getenv("FORWARD_ORG_ID") or cfg.get("org_id") or None
+    use_profile_grid = use_profile_origin and grid_base_url == _connection.normalize_base_url(
+        cfg.get("grid_base_url") or _default_grid_base_url(base_url)
+    )
+    grid_token = getattr(args, "grid_token", None)
+    if grid_token is None:
+        grid_token = _connection.env_value("FWDI_GRID_TOKEN", "FORWARD_GRID_TOKEN") or (
+            cfg.get("grid_token") if use_profile_grid else None
+        )
+    if not use_profile_grid and grid_token is None and api_key_source.startswith("config:"):
+        grid_token = ""
+    org_id = _connection.organization(getattr(args, "org_id", None)) or (
+        cfg.get("org_id") if use_profile_origin else None
+    )
     return {
         "profile": selected_profile,
         "base_url": base_url,
@@ -284,11 +288,30 @@ def _normalize_training_submit_payload(
         raise ValueError(f"Unsupported training kind {raw_kind!r}; expected one of: {allowed}")
 
     raw_spec = parsed_cfg.get("spec")
-    spec: dict[str, Any] = dict(raw_spec) if isinstance(raw_spec, dict) else {}
-    for key, value in parsed_cfg.items():
-        if key in {"kind", "mode", "spec"}:
+    nested = raw_spec if isinstance(raw_spec, dict) else {}
+    spec = {k: v for k, v in parsed_cfg.items() if k not in {"kind", "mode", "spec"}}
+    spec.update(nested)
+    # Both the gateway and the shared scheduler must see the same resource
+    # bounds. Refuse ambiguous top-level + [spec] overrides before sending.
+    for canonical, aliases in (
+        ("gpuType", ("gpuType", "gpu_type", "gpuPoolId", "gpu_pool_id", "gpuPool", "gpu_pool", "acceleratorType")),
+        ("gpuCount", ("gpuCount", "gpu_count")),
+        ("maxRuntimeSeconds", ("maxRuntimeSeconds", "max_runtime_seconds")),
+    ):
+        values = [src[k] for src in (nested, parsed_cfg) for k in aliases if k in src]
+        if not values:
             continue
-        spec.setdefault(key, value)
+        if canonical == "gpuType":
+            if not all(isinstance(v, str) and v.strip() for v in values):
+                raise ValueError("gpuType must be a non-empty SKU")
+            values = [v.strip().lower() for v in values]
+        elif any(type(v) is not int or v <= 0 for v in values):
+            raise ValueError(f"{canonical} must be a positive integer")
+        if any(v != values[0] for v in values):
+            raise ValueError(f"Conflicting training values for {canonical}")
+        spec[canonical] = values[0]
+        for alias in aliases[1:]:
+            spec.pop(alias, None)
     if volume or any(spec.get(k) for k in ("volume", "volume_id", "volumeId")):
         raise ValueError(
             "Persistent volume attachment (--volume / volume) is not supported by the hosted training "
@@ -573,6 +596,11 @@ class _ForwardArgumentParser(argparse.ArgumentParser):
         return super().parse_args(normalized, namespace)
 
 
+def _cluster_auth_mode(value: str) -> str:
+    # Keep the established API and saved kubeconfig discriminator readable.
+    return "oikos_oidc" if value == "forward_oidc" else value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _ForwardArgumentParser(
         prog="fwdi",
@@ -622,7 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--api-key",
         dest="api_key",
         default=None,
-        help="Override Forward API key (fwk_* or axk_*; env: FORWARD_API_KEY or FORLEX_API_KEY)",
+        help="Override Forward API key (env: FWDI_API_KEY, FORWARD_API_KEY or FORLEX_API_KEY)",
     )
     parser.add_argument(
         "--grid-token",
@@ -643,10 +671,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.add_argument(
         "--key",
         default=None,
-        help="Forward API key (fwk_* or axk_*; defaults to FORWARD_API_KEY / FORLEX_API_KEY)",
+        help="Forward API key (env: FWDI_API_KEY, FORWARD_API_KEY or FORLEX_API_KEY)",
     )
-    p_login.add_argument("--url", default=DEFAULT_BASE_URL, help="Forward Inference API base URL")
-    p_login.add_argument("--grid-url", dest="login_grid_url", default=DEFAULT_GRID_BASE_URL, help="Control Plane URL")
+    p_login.add_argument("--url", help="Forward Inference API base URL")
+    p_login.add_argument("--grid-url", dest="login_grid_url", help="Control Plane URL")
     p_login.add_argument(
         "--grid-token",
         dest="login_grid_token",
@@ -659,9 +687,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_auth = sub.add_parser("auth", help="Manage local authentication profiles and inspect active identity")
     auth_sub = p_auth.add_subparsers(dest="action", required=True)
     p_auth_login = auth_sub.add_parser("login", help="Authenticate and store credentials under a named profile")
-    p_auth_login.add_argument("--key", default=None, help="Forward API key (or FORWARD_API_KEY / FORLEX_API_KEY)")
-    p_auth_login.add_argument("--url", default=DEFAULT_BASE_URL, help="Forward Inference API base URL")
-    p_auth_login.add_argument("--grid-url", dest="login_grid_url", default=DEFAULT_GRID_BASE_URL)
+    p_auth_login.add_argument(
+        "--key", default=None, help="Forward API key (or FWDI_API_KEY / FORWARD_API_KEY / FORLEX_API_KEY)"
+    )
+    p_auth_login.add_argument("--url", help="Forward Inference API base URL")
+    p_auth_login.add_argument("--grid-url", dest="login_grid_url")
     p_auth_login.add_argument("--grid-token", dest="login_grid_token", default=None)
     p_auth_login.add_argument("--org-id", dest="login_org_id", default=None)
     p_auth_logout = auth_sub.add_parser("logout", help="Remove stored credentials for the active or named profile")
@@ -862,17 +892,25 @@ def build_parser() -> argparse.ArgumentParser:
     clu_sub.add_parser("list", help="List dedicated clusters for the active organization")
     p_clu_get = clu_sub.add_parser("get", help="Inspect a dedicated cluster record and contract metadata")
     p_clu_get.add_argument("cluster_id")
-    p_clu_kc = clu_sub.add_parser("kubeconfig", help="Fetch a cluster kubeconfig (defaults to WorkOS/Oikos OIDC SSO)")
+    p_clu_kc = clu_sub.add_parser("kubeconfig", help="Fetch a cluster kubeconfig (defaults to WorkOS SSO)")
     p_clu_kc.add_argument("cluster_id")
-    p_clu_kc.add_argument("--auth-mode", choices=["workos_oidc", "oikos_oidc", "bearer"], default="workos_oidc")
+    p_clu_kc.add_argument(
+        "--auth-mode",
+        type=_cluster_auth_mode,
+        choices=["workos_oidc", "oikos_oidc", "bearer"],
+        metavar="{workos_oidc,forward_oidc,bearer}",
+        default="workos_oidc",
+    )
     p_clu_kc.add_argument("--out", default=None, help="Optional file path to write kubeconfig (0600)")
     p_clu_conn = clu_sub.add_parser(
         "connect",
-        help="Configure local kubectl/Helm access via Oikos OIDC, WorkOS SSO, or Google Workspace OIDC",
+        help="Configure local kubectl/Helm access via Forward OIDC, WorkOS SSO, or Google Workspace OIDC",
     )
     p_clu_conn.add_argument("cluster_id")
     p_clu_conn.add_argument(
         "--auth-mode",
+        type=_cluster_auth_mode,
+        metavar="{workos_oidc,forward_oidc,bearer,google_oidc}",
         choices=["workos_oidc", "oikos_oidc", "bearer", "google_oidc"],
         default="workos_oidc",
     )
@@ -883,7 +921,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_clu_conn.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
     p_clu_conn.add_argument(
-        "--api-server", default=None, help="Direct Kubernetes API URL (required for google_oidc / direct oikos_oidc)"
+        "--api-server", default=None, help="Direct Kubernetes API URL (required for google_oidc / direct forward_oidc)"
     )
     p_clu_conn.add_argument("--ca-file", default=None, help="Path to cluster CA PEM file")
     p_clu_conn.add_argument("--ca-data", default=None, help="Base64-encoded cluster CA PEM data")
@@ -891,17 +929,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_conn.add_argument(
         "--oidc-issuer",
         default=None,
-        help="OIDC issuer URL (defaults to https://auth.forlex.ai for oikos_oidc or Google for google_oidc)",
+        help="OIDC issuer URL (defaults to the issuer for the selected authentication mode)",
     )
     p_clu_conn.add_argument(
         "--oidc-client-id",
         default=None,
-        help="OIDC client ID (defaults to fwdi-cli for oikos_oidc)",
+        help="OIDC client ID (defaults to fwdi-cli for Forward OIDC)",
     )
     p_clu_conn.add_argument(
         "--oidc-resource",
         default=None,
-        help="RFC 8707 resource for direct OIDC with --api-server (Oikos default: urn:forlex:cluster:<cluster_id>)",
+        help="RFC 8707 resource for direct OIDC with --api-server (defaults to the selected Forward cluster)",
     )
     p_clu_conn.add_argument(
         "--oidc-client-secret-env",
@@ -953,7 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clu_oidc.add_argument("cluster_id")
     p_clu_oidc.add_argument("--state-dir", default=None, help="Override ~/.forward state directory")
     p_clu_oidc.add_argument("--issuer", default=None, help="OIDC issuer URL (defaults to saved cluster metadata)")
-    p_clu_oidc.add_argument("--client-id", default=None, help="OIDC client ID (defaults to fwdi-cli for Oikos OIDC)")
+    p_clu_oidc.add_argument("--client-id", default=None, help="OIDC client ID (defaults to fwdi-cli for Forward OIDC)")
     p_clu_oidc.add_argument("--resource", default=None, help="Optional RFC 8707 resource URI (urn:forlex:cluster:<id>)")
     p_clu_oidc.add_argument("--client-secret-env", default=None, help="Env var holding optional OIDC client secret")
     p_clu_oidc.add_argument(
@@ -1459,6 +1497,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval_run.add_argument("--env", dest="env_opt", default=None, help="Environment slug")
     p_eval_run.add_argument("--model", required=True)
     p_eval_run.add_argument("--seeds", type=int, default=3)
+    p_eval_run.add_argument("--max-tasks", type=int, help="Maximum tasks per seed (1–2000; service default: 50)")
     p_eval_run.add_argument("--concurrency", type=int, default=None)
     p_eval_run.add_argument("--baseline", default=None)
     p_eval_run.add_argument("--hosted", action="store_true", default=True)
@@ -1768,13 +1807,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict[str, Any]:
-    resolved_key = args.key or os.getenv("FORWARD_API_KEY") or os.getenv("FORLEX_API_KEY")
+    resolved_key = _connection.api_credential(args.key)
     if not resolved_key:
         raise ValueError(
-            "API key required: pass --key fwk_... or export FORWARD_API_KEY / FORLEX_API_KEY "
+            "API key required: pass --key fwk_... or export FWDI_API_KEY / FORWARD_API_KEY / FORLEX_API_KEY "
             "(generate scoped keys at https://console.fwdi.ai/keys)."
         )
-    cfg_data: dict[str, str] = {"api_key": resolved_key, "base_url": args.url, "grid_base_url": args.login_grid_url}
+    base = _connection.api_base(args.url or getattr(args, "base_url", None))
+    grid = _connection.control_plane(base, args.login_grid_url or getattr(args, "grid_url", None))
+    cfg_data: dict[str, str] = {"api_key": resolved_key, "base_url": base, "grid_base_url": grid}
     if args.login_grid_token:
         cfg_data["grid_token"] = args.login_grid_token
     if args.login_org_id:
@@ -1789,8 +1830,8 @@ def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict
         "profile": profile_name,
         "configPath": str(saved),
         "apiKeyMasked": mask_secret(resolved_key),
-        "baseUrl": args.url,
-        "gridBaseUrl": args.login_grid_url,
+        "baseUrl": base,
+        "gridBaseUrl": grid,
         "orgId": args.login_org_id,
         "hasGridToken": bool(args.login_grid_token),
     }
@@ -1873,7 +1914,8 @@ def _handle_clusters_auth_oidc(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, Any]:
-    state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+    # The suggested login and kubectl's exec plugin may run from a different directory.
+    state_dir = Path(args.state_dir).expanduser().resolve() if getattr(args, "state_dir", None) else None
     is_oikos = args.auth_mode == "oikos_oidc"
     if not args.api_server:
         raise ValueError(f"--api-server is required when using `--auth-mode {args.auth_mode}`.")
@@ -3393,6 +3435,10 @@ def _run_parsed_args(
                     "seeds": args.seeds,
                     "targetProvider": args.provider,
                 }
+                if args.max_tasks is not None:
+                    if not 1 <= args.max_tasks <= 2000:
+                        raise ValueError("--max-tasks must be between 1 and 2000")
+                    eval_payload["maxTasks"] = args.max_tasks
                 if args.concurrency is not None:
                     eval_payload["concurrency"] = args.concurrency
                 if args.baseline:
