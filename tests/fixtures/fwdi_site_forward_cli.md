@@ -169,6 +169,10 @@ forward policy governance get
 forward audit export --export-format jsonl
 forward status
 forward support bundle --request-id "$REQUEST_ID"
+forward support create --subject "Inference timeout" --message "Observed 504 on batch job" --request-id "$REQUEST_ID" --preview
+forward support create --subject "Inference timeout" --message "Observed 504 on batch job" --request-id "$REQUEST_ID" --confirm
+forward support list
+forward support get "$SUPPORT_REQUEST_ID"
 
 # Authorized Exchange listings, preview-first server leases, external AWS grants, and Mode 2B reseller allocations
 forward marketplace listings

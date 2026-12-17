@@ -809,9 +809,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_wh_set.add_argument("url")
     wh_q_sub.add_parser("test", help="Send a test alert event to the registered customer quota webhook")
 
-    # status & support (FCLI-15)
+    # status & support (FCLI-15 / FCLI-19c)
     sub.add_parser("status", help="Inspect public Forward service health status")
-    p_sup = sub.add_parser("support", help="Generate default-deny redacted diagnostic support bundles")
+    p_sup = sub.add_parser(
+        "support", help="Preview redacted diagnostic bundles and manage org-scoped Forward Support requests"
+    )
     sup_sub = p_sup.add_subparsers(dest="action", required=True)
     p_sup_bun = sup_sub.add_parser("bundle", help="Preview or save a redacted diagnostic bundle for a request ID")
     p_sup_bun.add_argument("--request-id", required=True, help="Request or tracking ID to diagnose")
@@ -819,6 +821,46 @@ def build_parser() -> argparse.ArgumentParser:
     p_sup_bun.add_argument("--reason", default=None, help="Optional redacted failure symptom note")
     p_sup_bun.add_argument("--offline", action="store_true", default=False)
     p_sup_bun.add_argument("--out", dest="output_path", default=None, help="Write 0600 bundle JSON after preview")
+    p_sup_create = sup_sub.add_parser(
+        "create",
+        help="Preview (default) or submit (--confirm) an org-scoped Forward Support request backed by Oikos/Pylon",
+    )
+    p_sup_create.add_argument("--subject", required=True, help="Short summary of the issue")
+    p_sup_create.add_argument("--message", required=True, help="Detailed issue description (auto-scrubbed)")
+    p_sup_create.add_argument(
+        "--severity",
+        choices=("low", "normal", "high", "urgent"),
+        default="normal",
+        help="Support severity tier (default: normal)",
+    )
+    p_sup_create.add_argument("--cluster", dest="cluster_id", default=None, help="Optional Dedicated Cluster ID")
+    p_sup_create.add_argument(
+        "--request-id",
+        dest="correlated_request_id",
+        default=None,
+        help="Optional correlated request ID (attaches an allowlisted redacted diagnostic bundle)",
+    )
+    p_sup_create.add_argument(
+        "--bundle-file",
+        dest="bundle_file",
+        default=None,
+        help="Optional path to a saved redacted bundle JSON produced by `forward support bundle --out`",
+    )
+    p_sup_create.add_argument("--offline", action="store_true", default=False)
+    p_sup_create.add_argument(
+        "--preview", action="store_true", default=False, help="Preview payload without submitting"
+    )
+    p_sup_create.add_argument(
+        "--confirm",
+        action="store_true",
+        default=False,
+        help="Confirm and submit the redacted support request to Forward Support",
+    )
+    p_sup_list = sup_sub.add_parser("list", help="List support requests scoped to your organization")
+    p_sup_list.add_argument("--limit", type=int, default=50)
+    p_sup_list.add_argument("--offset", type=int, default=0)
+    p_sup_get = sup_sub.add_parser("get", help="Inspect a single organization-scoped support request by receipt ID")
+    p_sup_get.add_argument("support_request_id", help="Durable support receipt ID (scr_...)")
 
     # agent (FCLI-05 / FCLI-10)
     p_agt = sub.add_parser("agent", help="Estimate, delegate, inspect receipts, cancel, and resume Forward Agent runs")
@@ -1806,6 +1848,132 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _handle_support_command(
+    args: argparse.Namespace,
+    *,
+    client: ForwardClient,
+    config_path: Path | None,
+) -> dict[str, Any]:
+    from fwdi.workspace_ops import prepare_support_request_payload
+
+    if args.action == "bundle":
+        info = _resolve_credentials_info(args, config_path=config_path)
+        health_doc: dict[str, Any] | None = None
+        status_doc: dict[str, Any] | None = None
+        if not args.offline:
+            try:
+                health_doc = client.health()
+            except Exception as exc:
+                health_doc = {"error": sanitize_support_text(str(exc))}
+            try:
+                status_doc = client.get_public_status()
+            except Exception as exc:
+                status_doc = {"error": sanitize_support_text(str(exc))}
+        return build_support_bundle(
+            request_id=args.request_id,
+            cli_version=__version__,
+            profile_info=info,
+            base_url=client.base_url,
+            grid_base_url=client.grid_base_url,
+            health_payload=health_doc,
+            public_status_payload=status_doc,
+            route_class=args.route_class,
+            failure_reason=args.reason,
+            output_path=Path(args.output_path) if args.output_path else None,
+        )
+    if args.action == "create":
+        if args.preview and args.confirm:
+            raise ValueError("INVALID_SUPPORT_FLAGS: pass either --preview or --confirm, not both.")
+        diag_bundle: dict[str, Any] | None = None
+        bundle_sha: str | None = None
+        if args.bundle_file:
+            bundle_path = Path(args.bundle_file).expanduser()
+            if not bundle_path.is_file():
+                raise FileNotFoundError(f"Support bundle file not found: {bundle_path}")
+            loaded_bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded_bundle, dict):
+                raise ValueError("INVALID_SUPPORT_BUNDLE: --bundle-file must contain a JSON object.")
+            diag_bundle = loaded_bundle
+            nested_bundle = loaded_bundle.get("bundle")
+            bundle_sha = (
+                str(
+                    loaded_bundle.get("bundleSha256")
+                    or (nested_bundle.get("bundleSha256") if isinstance(nested_bundle, dict) else "")
+                    or ""
+                ).strip()
+                or None
+            )
+        elif args.correlated_request_id:
+            info = _resolve_credentials_info(args, config_path=config_path)
+            health_doc = None
+            status_doc = None
+            if not args.offline:
+                try:
+                    health_doc = client.health()
+                except Exception as exc:
+                    health_doc = {"error": sanitize_support_text(str(exc))}
+                try:
+                    status_doc = client.get_public_status()
+                except Exception as exc:
+                    status_doc = {"error": sanitize_support_text(str(exc))}
+            built = build_support_bundle(
+                request_id=args.correlated_request_id,
+                cli_version=__version__,
+                profile_info=info,
+                base_url=client.base_url,
+                grid_base_url=client.grid_base_url,
+                health_payload=health_doc,
+                public_status_payload=status_doc,
+                failure_reason=args.subject,
+            )
+            diag_bundle = built["bundle"]
+            bundle_sha = str(built["bundleSha256"])
+
+        support_payload, idem = prepare_support_request_payload(
+            subject=args.subject,
+            message=args.message,
+            severity=args.severity,
+            cluster_id=args.cluster_id,
+            correlated_request_id=args.correlated_request_id,
+            bundle_sha256=bundle_sha,
+            diagnostic_bundle=diag_bundle,
+            idempotency_key=getattr(args, "idempotency_key", None),
+        )
+        if not args.confirm or args.preview:
+            return {
+                "status": "preview_only",
+                "submitted": False,
+                "idempotencyKey": idem,
+                "bundleSha256": support_payload.get("bundleSha256"),
+                "payload": support_payload,
+                "confirmHint": (
+                    "Review this redacted preview, then re-run with --confirm to transmit to Forward Support."
+                ),
+            }
+        receipt = client.create_support_request(
+            subject=support_payload["subject"],
+            message=support_payload["message"],
+            severity=support_payload["severity"],
+            cluster_id=support_payload.get("clusterId"),
+            correlated_request_id=support_payload.get("correlatedRequestId"),
+            bundle_sha256=support_payload.get("bundleSha256"),
+            diagnostic_bundle=support_payload.get("diagnosticBundle"),
+            source=support_payload["source"],
+            idempotency_key=idem,
+        )
+        return {
+            "submitted": True,
+            "receiptId": receipt["id"],
+            "idempotencyKey": idem,
+            **receipt,
+        }
+    if args.action == "list":
+        return client.list_support_requests(limit=args.limit, offset=args.offset)
+    if args.action == "get":
+        return client.get_support_request(args.support_request_id)
+    raise ValueError(f"Unsupported support action: {args.action!r}")
+
+
 def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict[str, Any]:
     resolved_key = _connection.api_credential(args.key)
     if not resolved_key:
@@ -2632,31 +2800,8 @@ def _run_parsed_args(
         if args.command == "status":
             return client.get_public_status()
 
-        if args.command == "support" and args.action == "bundle":
-            info = _resolve_credentials_info(args, config_path=config_path)
-            health_doc: dict[str, Any] | None = None
-            status_doc: dict[str, Any] | None = None
-            if not args.offline:
-                try:
-                    health_doc = client.health()
-                except Exception as exc:
-                    health_doc = {"error": sanitize_support_text(str(exc))}
-                try:
-                    status_doc = client.get_public_status()
-                except Exception as exc:
-                    status_doc = {"error": sanitize_support_text(str(exc))}
-            return build_support_bundle(
-                request_id=args.request_id,
-                cli_version=__version__,
-                profile_info=info,
-                base_url=client.base_url,
-                grid_base_url=client.grid_base_url,
-                health_payload=health_doc,
-                public_status_payload=status_doc,
-                route_class=args.route_class,
-                failure_reason=args.reason,
-                output_path=Path(args.output_path) if args.output_path else None,
-            )
+        if args.command == "support":
+            return _handle_support_command(args, client=client, config_path=config_path)
 
         if args.command == "agent":
             if args.action == "catalog":
