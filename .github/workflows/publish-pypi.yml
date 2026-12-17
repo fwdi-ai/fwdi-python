@@ -28,11 +28,6 @@ on:
         required: false
         default: true
         type: boolean
-      attestations:
-        description: "Emit PEP 740 Sigstore attestations (enable once repository is public)"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -52,6 +47,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Bind production uploads to accepted source and package version
+        if: github.event_name == 'push' || (inputs.dry_run == false && inputs.target == 'pypi')
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "pypi-v$version"
+          else
+            test "$GITHUB_REF" = refs/heads/main
+          fi
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -123,6 +131,4 @@ jobs:
         with:
           repository-url: ${{ (github.event_name == 'push' || inputs.target == 'pypi') && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
           packages-dir: dist/${{ matrix.pkg }}/
-          skip-existing: true
-          # Private incubation: keep attestations disabled until the repo flips public.
-          attestations: ${{ github.event_name == 'workflow_dispatch' && inputs.attestations || false }}
+          attestations: true
