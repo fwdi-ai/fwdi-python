@@ -22,19 +22,10 @@ def main() -> int:
         sibling_site = parent / "fwdi.site"
         sibling_docs = sibling_site / "content" / "docs"
         if sibling_docs.is_dir():
-            for name in (
-                "forward-cli.md",
-                "sandboxes.md",
-                "elastic-yield.md",
-                "traces.md",
-                "environments-and-verifiers.md",
-            ):
-                doc_file = sibling_docs / name
-                if doc_file.is_file():
-                    paths.append(doc_file)
-            mf_vue = sibling_site / "app" / "pages" / "model-factory.vue"
-            if mf_vue.is_file():
-                paths.append(mf_vue)
+            paths.extend(sorted(sibling_docs.glob("*.md")))
+            paths.extend(sorted((sibling_site / "content" / "guides").glob("*/*.md")))
+            paths.extend(sorted((sibling_site / "app" / "pages").rglob("*.vue")))
+            paths.append(sibling_site / "public" / "skill.md")
             break
 
     report = verify_docs_parity(paths, parser_factory=build_parser)

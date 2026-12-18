@@ -62,3 +62,28 @@ forward traces export-env --filter "reward<0.5" --out ./hard-cases`
     assert report["ok"] is True, report
     assert report["failedCount"] == 0
     assert report["commandsChecked"] == 7
+
+
+def test_quoted_capability_commands_are_checked_including_filters_and_deployments(tmp_path: Path) -> None:
+    page = tmp_path / "capabilities.vue"
+    page.write_text(
+        r"""<script setup lang="ts">
+const cards = [
+  { command: 'forward eval run org/sample --model "$GRID_MODEL_ID" --hosted' },
+  { command: "fwdi sandbox exec '$SANDBOX_ID' -- echo ready" },
+  { command: 'forward traces export-env --filter "reward<0.5 OR hitl_edited=true" --out ./cases' },
+  { lines: ['action: forward train deploy "$RUN_ID" --mode multi-lora', 'forward sandbox list'] },
+  { command: "forward train status \"$RUN_ID\"" },
+]
+</script>""",
+        encoding="utf-8",
+    )
+    report = verify_docs_parity([page], parser_factory=build_parser)
+    assert report["ok"] is False
+    assert [(error["line"], error["command"].split()[1]) for error in report["failures"]] == [
+        (5, "traces"),
+        (6, "train"),
+    ]
+    assert "hitl_edited=true" in report["failures"][0]["error"]
+    assert report["commandsChecked"] == 4
+    assert extract_cli_commands_from_vue(page.read_text(encoding="utf-8"))[-1] == (7, 'forward train status "$RUN_ID"')

@@ -88,7 +88,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.5.4"
+    __version__ = "0.5.5"
 
 DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
 DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL
@@ -1436,7 +1436,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inf_test.add_argument("--prompt", required=True)
 
     # sandbox
-    p_sbx = sub.add_parser("sandbox", help="Manage Forward Sandboxes (1,024 microVMs, live forking, OpenShell)")
+    p_sbx = sub.add_parser("sandbox", help="Manage Forward Sandboxes within your workspace's runtime limits")
     sbx_sub = p_sbx.add_subparsers(dest="action", required=True)
     sbx_sub.add_parser("list", help="List sandboxes")
     p_sbx_create = sbx_sub.add_parser("create", help="Create a sandbox")
@@ -1459,10 +1459,10 @@ def build_parser() -> argparse.ArgumentParser:
     for op in ("pause", "resume", "checkpoint", "terminate"):
         p_op = sbx_sub.add_parser(op, help=f"{op.capitalize()} a sandbox")
         p_op.add_argument("sandbox_id")
-    p_sbx_snap = sbx_sub.add_parser("snapshot", help="Snapshot a sandbox disk state")
+    p_sbx_snap = sbx_sub.add_parser("snapshot", help="Snapshot a sandbox on a supported runtime")
     p_sbx_snap.add_argument("sandbox_id")
     p_sbx_snap.add_argument("--name", default=None, help="Optional snapshot label")
-    p_sbx_fork = sbx_sub.add_parser("fork", help="Live-fork a sandbox (copy-on-write memory)")
+    p_sbx_fork = sbx_sub.add_parser("fork", help="Fork a sandbox (live memory requires a compatible runtime)")
     p_sbx_fork.add_argument("sandbox_id")
     p_sbx_fork.add_argument("--count", type=int, default=1)
     p_sbx_fork.add_argument("--with-memory", action="store_true", default=True)
@@ -2293,16 +2293,15 @@ def _run_parsed_args(
         if args.action == "docs-parity":
             doc_paths = [Path(p).expanduser() for p in (args.docs_paths or [])]
             if not doc_paths:
-                repo_root = Path(__file__).resolve().parents[2]
-                for candidate in (
-                    repo_root / "README.md",
-                    repo_root / "tests" / "fixtures" / "fwdi_site_forward_cli.md",
-                ):
-                    if candidate.is_file():
-                        doc_paths.append(candidate)
-                recipes_dir = repo_root / "recipes"
-                if recipes_dir.is_dir():
-                    doc_paths.extend(sorted(recipes_dir.glob("*.sh")))
+                # Installed wheels have no checkout. Never silently validate
+                # unrelated files from the caller's working directory.
+                package = Path(__file__).resolve().parent
+                root = package / "_examples"
+                guide = root / "forward-cli.md"
+                if not root.exists() and package.parent.name == "src":
+                    root = package.parent.parent
+                    guide = root / "tests" / "fixtures" / "fwdi_site_forward_cli.md"
+                doc_paths = [root / "README.md", guide, *sorted((root / "recipes").glob("*.sh"))]
             return verify_docs_parity(doc_paths, parser_factory=build_parser)
 
     if args.command == "clusters" and args.action == "helm" and args.helm_action in {"preflight", "check"}:
@@ -3396,18 +3395,21 @@ def _run_parsed_args(
             if args.action == "list":
                 return client.list_sandboxes()
             if args.action == "create":
-                resolved_image = args.image_opt or args.image_pos or "forward/sandbox-python:3.13"
-                resolved_name = args.name or _slug_name_from_token("sbx", resolved_image)
+                resolved_image = args.image_opt or args.image_pos
+                resolved_name = args.name or _slug_name_from_token("sbx", resolved_image or "python")
                 mem_gib = parse_size_gib(args.memory_gib)
                 disk_gib = max(1, int(round(parse_size_gib(args.disk_gib))))
                 payload: dict[str, Any] = {
                     "name": resolved_name,
-                    "image": resolved_image,
                     "vcpus": args.vcpus,
                     "memoryGib": int(mem_gib) if mem_gib.is_integer() else mem_gib,
                     "diskGib": disk_gib,
                     "gpuCount": args.gpu_count,
                 }
+                # A missing image selects the service's regional runtime. Never
+                # turn a logical default into an unqualified public image pull.
+                if resolved_image:
+                    payload["image"] = resolved_image
                 if args.tags:
                     payload["networkTags"] = list(args.tags)
                 if args.gpu_type:
