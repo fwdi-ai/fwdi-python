@@ -720,10 +720,109 @@ def suggest_helm_values_diff(
     }
 
 
-def _find_managed_addon(name: str) -> dict[str, Any]:
+_HOSTILE_ADDON_VALUE_KEYS_NORMALIZED: frozenset[str] = frozenset(
+    {
+        "charturl",
+        "repourl",
+        "image",
+        "imagerepository",
+        "imagetag",
+        "postrenderer",
+        "helmplugins",
+        "serviceaccountannotations",
+        "clusterrolerules",
+        "apiserverproxyconfig",
+        "allowimpersonation",
+        "oauthclientsecret",
+    }
+)
+_ADDON_KEY_NORM_RE = re.compile(r"[\s\-_]+")
+
+
+def validate_addon_override_values(values: Mapping[str, Any] | None, *, depth: int = 0) -> dict[str, Any]:
+    """Fail-closed client-side validation rejecting hostile managed add-on override keys."""
+    if values is None:
+        return {}
+    if depth > 6:
+        raise ValueError("ADDON_VALUES_TOO_DEEP: add-on override values exceed maximum nesting depth.")
+    out: dict[str, Any] = {}
+    for k, v in values.items():
+        key_str = str(k).strip()
+        norm = _ADDON_KEY_NORM_RE.sub("", key_str.lower())
+        if norm in _HOSTILE_ADDON_VALUE_KEYS_NORMALIZED:
+            raise ValueError(
+                f"HOSTILE_ADDON_INPUT_FORBIDDEN: key '{key_str}' cannot be passed to platform-managed add-ons."
+            )
+        if isinstance(v, Mapping):
+            out[key_str] = validate_addon_override_values(v, depth=depth + 1)
+        elif isinstance(v, list):
+            for item in v:
+                if isinstance(item, Mapping):
+                    validate_addon_override_values(item, depth=depth + 1)
+            out[key_str] = list(v)
+        else:
+            out[key_str] = v
+    return out
+
+
+def parse_addon_override_values(
+    *,
+    values_source: str | None = None,
+    set_items: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Parse `--values` (file path or inline JSON/YAML) and `--set key=value` overrides fail-closed."""
+    merged: dict[str, Any] = {}
+    if values_source and values_source.strip():
+        src = values_source.strip()
+        candidate = Path(src).expanduser()
+        if candidate.is_file():
+            raw_text = candidate.read_text(encoding="utf-8")
+        else:
+            raw_text = src
+        parsed = yaml.safe_load(raw_text)
+        if parsed is not None:
+            if not isinstance(parsed, Mapping):
+                raise ValueError("INVALID_ADDON_VALUES: --values must decode to a JSON/YAML mapping.")
+            merged.update({str(k): v for k, v in parsed.items()})
+    for item in set_items:
+        if "=" not in item:
+            raise ValueError(f"INVALID_SET_OVERRIDE: expected key=value, got '{item}'.")
+        k, raw_v = item.split("=", 1)
+        key_clean = k.strip()
+        if not key_clean:
+            raise ValueError(f"INVALID_SET_OVERRIDE: empty key in '{item}'.")
+        val_clean = raw_v.strip()
+        low = val_clean.lower()
+        if low == "true":
+            coerced: Any = True
+        elif low == "false":
+            coerced = False
+        else:
+            try:
+                coerced = int(val_clean)
+            except ValueError:
+                try:
+                    coerced = json.loads(val_clean)
+                except ValueError:
+                    coerced = val_clean
+        merged[key_clean] = coerced
+    return validate_addon_override_values(merged)
+
+
+def resolve_managed_addon_id(name: str) -> str:
+    """Resolve an add-on name or alias to its canonical catalog ID, failing closed if unknown."""
     cleaned = name.strip().lower()
-    aliases = {"kuberay": "kuberay-crds", "eso": "external-secrets"}
+    aliases = {"kuberay": "kuberay-crds", "eso": "external-secrets", "tailscale": "tailscale-operator"}
     target = aliases.get(cleaned, cleaned)
+    for addon in MANAGED_ADDON_SUMMARY:
+        if str(addon["addonId"]).lower() == target:
+            return str(addon["addonId"])
+    valid = [str(a["addonId"]) for a in MANAGED_ADDON_SUMMARY]
+    raise ValueError(f"UNKNOWN_MANAGED_ADDON: '{name}' is not in the digest-pinned catalog {valid}.")
+
+
+def _find_managed_addon(name: str) -> dict[str, Any]:
+    target = resolve_managed_addon_id(name)
     for addon in MANAGED_ADDON_SUMMARY:
         if str(addon["addonId"]).lower() == target:
             return dict(addon)
@@ -737,14 +836,16 @@ def build_addon_lifecycle_plan(
     addon_name: str,
     cluster_id: str | None = None,
     target_version: str | None = None,
+    values: Mapping[str, Any] | None = None,
     installed_crds: Sequence[str] | None = None,
     cluster_record: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Plan or preview a Plane 2B platform-managed add-on lifecycle action (`FCLI-15` / `DAC-22`)."""
+    """Plan or preview a Plane 2B platform-managed add-on lifecycle action (`FCLI-15` / `FCLI-19a` / `DAC-22`)."""
     valid_actions = {"preview", "enable", "upgrade", "rollback", "disable"}
     if action not in valid_actions:
         raise ValueError(f"Unsupported add-on action {action!r}; valid: {sorted(valid_actions)}")
 
+    sanitized_values = validate_addon_override_values(values)
     addon = _find_managed_addon(addon_name)
     addon_id = str(addon["addonId"])
     protected_ns = str(addon["protectedNamespace"])
@@ -756,11 +857,15 @@ def build_addon_lifecycle_plan(
     )
 
     resolved_version = target_version or str(addon["version"])
-    status = "preview_ready" if action == "preview" else "control_plane_handoff_required"
+    if action != "preview":
+        raise ValueError(
+            f"CLUSTER_REQUIRED: mutating add-on action '{action}' requires `--cluster <cluster_id>` "
+            "and executes through Grid API (`POST /v1/clusters/{cluster_id}/addons/{addon_id}:" + action + "`)."
+        )
 
     return {
         "action": action,
-        "status": status,
+        "status": "preview_ready",
         "clusterId": cluster_id,
         "clusterStatus": (cluster_record or {}).get("status") if cluster_record else None,
         "addon": {
@@ -776,25 +881,13 @@ def build_addon_lifecycle_plan(
             "digestPinned": True,
             "allowedTenantCrds": required_crds,
         },
+        "sanitizedValues": sanitized_values,
         "liveCrdDiscovery": {
             "inspected": installed_crds is not None,
             "presentCrds": present_crds,
             "missingCrds": missing_crds,
             "alreadyInstalled": installed_crds is not None and len(missing_crds) == 0,
         },
-        "handoff": (
-            None
-            if action == "preview"
-            else {
-                "requiresControlPlaneExecution": True,
-                "reason": (
-                    "Platform-managed Plane 2B add-ons install into protected system namespaces "
-                    f"('{protected_ns}') and require signed control-plane reconciliation (DAC-22 / ENG-9217)."
-                ),
-                "safeCliPreviewCommand": f"forward clusters addons preview {addon_id}"
-                + (f" --cluster {cluster_id}" if cluster_id else ""),
-            }
-        ),
     }
 
 
@@ -826,10 +919,11 @@ def build_cluster_namespace_delegation(
     tier: str = "direct_customer",
     child_org_id: str | None = None,
     apply_live: bool = False,
+    write_ledger: bool = True,
     kubeconfig_path: Path | None = None,
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Create a fail-closed namespace-scoped OIDC RBAC delegation manifest (`FCLI-16` / `DAC-07`).
+    """Create a fail-closed namespace-scoped OIDC RBAC delegation manifest (`FCLI-16` / `FCLI-19b` / `DAC-07`).
 
     Strictly prohibits protected system namespaces, cluster-admin / org-admin bindings,
     and static kubeconfig zip distribution.
@@ -837,7 +931,7 @@ def build_cluster_namespace_delegation(
     cleaned_ns = namespace.strip()
     if not cleaned_ns or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", cleaned_ns):
         raise ValueError(f"INVALID_NAMESPACE: '{namespace}' is not a valid RFC-1123 Kubernetes namespace.")
-    if cleaned_ns in PROTECTED_SYSTEM_NAMESPACES or cleaned_ns.startswith(("kube-", "forward-", "vcluster-")):
+    if cleaned_ns in PROTECTED_SYSTEM_NAMESPACES or cleaned_ns.startswith(("kube-", "forward-", "vcluster-", "fwdi-")):
         raise ValueError(
             f"PROTECTED_NAMESPACE_FORBIDDEN: cannot delegate access to protected system namespace '{cleaned_ns}'."
         )
@@ -856,6 +950,11 @@ def build_cluster_namespace_delegation(
         raise ValueError("INVALID_SUBJECT_KIND: must be 'User' or 'Group'.")
     if tier not in _DAC07_AUTHORITY_MATRIX:
         raise ValueError(f"INVALID_TIER: must be one of {sorted(_DAC07_AUTHORITY_MATRIX)}.")
+    cleaned_child = child_org_id.strip() if isinstance(child_org_id, str) and child_org_id.strip() else None
+    if tier in {"reseller_managed", "end_customer_scoped"} and not cleaned_child:
+        raise ValueError(f"CHILD_ORG_ID_REQUIRED: tier '{tier}' requires --child-org-id.")
+    if tier == "direct_customer" and cleaned_child is not None:
+        raise ValueError("DIRECT_CUSTOMER_CHILD_ORG_FORBIDDEN: direct_customer cannot set --child-org-id.")
 
     slug = hashlib.sha256(
         f"{cluster_id}:{cleaned_ns}:{subject_kind}:{cleaned_subject}:{cleaned_role}".encode()
@@ -984,16 +1083,17 @@ def build_cluster_namespace_delegation(
         "roleName": role_name,
         "bindingName": binding_name,
         "tier": tier,
-        "childOrgId": child_org_id,
+        "childOrgId": cleaned_child,
         "authMode": "oidc_sso_only",
         "staticKubeconfigExportAllowed": False,
         "appliedLive": applied,
         "createdAt": datetime.now(UTC).isoformat(),
     }
-    ledger_path = _delegation_ledger_path(cluster_id, base_dir=base_dir)
-    entries = [e for e in _load_delegation_ledger(ledger_path) if e.get("delegationId") != record["delegationId"]]
-    entries.append(record)
-    _atomic_write_private(ledger_path, json.dumps(entries, indent=2) + "\n")
+    if write_ledger:
+        ledger_path = _delegation_ledger_path(cluster_id, base_dir=base_dir)
+        entries = [e for e in _load_delegation_ledger(ledger_path) if e.get("delegationId") != record["delegationId"]]
+        entries.append(record)
+        _atomic_write_private(ledger_path, json.dumps(entries, indent=2) + "\n")
 
     return {
         "status": "applied" if applied else "planned_dry_run",

@@ -263,7 +263,7 @@ def test_fcli16_clusters_access_namespace_delegation_and_security_guards(tmp_pat
             ]
         )
 
-    # Valid reseller -> end-customer namespace delegation generates Role + RoleBinding only (no static kubeconfig).
+    # Valid reseller -> end-customer delegation dry-run emits Role + RoleBinding only (no disk write or kubeconfig).
     inv = run_cli(
         [
             "clusters",
@@ -280,8 +280,7 @@ def test_fcli16_clusters_access_namespace_delegation_and_security_guards(tmp_pat
             "reseller_managed",
             "--child-org-id",
             "org_end_1",
-            "--state-dir",
-            str(state_dir),
+            "--dry-run",
         ]
     )
     assert inv["status"] == "planned_dry_run"
@@ -291,13 +290,54 @@ def test_fcli16_clusters_access_namespace_delegation_and_security_guards(tmp_pat
     assert "kind: RoleBinding\n" in inv["manifestYaml"]
     assert "ClusterRole" not in inv["manifestYaml"]
 
-    listed = run_cli(["clusters", "access", "list", "clu-private-demo", "--state-dir", str(state_dir)])
+    # Explicit offline break-glass diagnostic mode still supports local ledger inspection/revocation when opted in.
+    bg_inv = run_cli(
+        [
+            "clusters",
+            "access",
+            "invite",
+            "clu-private-demo",
+            "--subject",
+            "alice@endcustomer.example",
+            "--namespace",
+            "endcustomer-train",
+            "--role",
+            "developer",
+            "--tier",
+            "reseller_managed",
+            "--child-org-id",
+            "org_end_1",
+            "--offline-break-glass",
+            "--state-dir",
+            str(state_dir),
+        ]
+    )
+    assert bg_inv["status"] == "planned_dry_run"
+    listed = run_cli(
+        ["clusters", "access", "list", "clu-private-demo", "--offline-break-glass", "--state-dir", str(state_dir)]
+    )
     assert listed["count"] == 1
     del_id = listed["delegations"][0]["delegationId"]
 
-    revoked = run_cli(["clusters", "access", "revoke", "clu-private-demo", del_id, "--state-dir", str(state_dir)])
+    revoked = run_cli(
+        [
+            "clusters",
+            "access",
+            "revoke",
+            "clu-private-demo",
+            del_id,
+            "--offline-break-glass",
+            "--state-dir",
+            str(state_dir),
+        ]
+    )
     assert revoked["status"] == "revoked"
-    assert run_cli(["clusters", "access", "list", "clu-private-demo", "--state-dir", str(state_dir)])["count"] == 0
+    assert (
+        run_cli(
+            ["clusters", "access", "list", "clu-private-demo", "--offline-break-glass", "--state-dir", str(state_dir)]
+        )["count"]
+        == 0
+    )
 
     # Grafana viewer subcommands route cleanly to cluster_observability.py
     def handler(request: httpx.Request) -> httpx.Response:

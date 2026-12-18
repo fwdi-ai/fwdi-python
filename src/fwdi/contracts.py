@@ -202,6 +202,12 @@ def classify_exception(exc: BaseException) -> StructuredCliError:
             exit_code=CLIExitCode.TRANSIENT,
             remediation="Verify connectivity and endpoints with `forward doctor`.",
         )
+    if isinstance(exc, PermissionError):
+        return StructuredCliError(
+            code="PERMISSION_DENIED",
+            message=str(exc),
+            exit_code=CLIExitCode.ENTITLEMENT,
+        )
     if isinstance(exc, (ValueError, FileNotFoundError)):
         return StructuredCliError(
             code="INVALID_INPUT",

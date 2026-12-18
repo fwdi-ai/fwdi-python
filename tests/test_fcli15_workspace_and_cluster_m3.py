@@ -497,15 +497,23 @@ def test_fcli15_clusters_helm_suggest_values_addons_health_events_sla_and_mainte
     assert "namespaceOverride: ml-team" in suggested["suggestedValuesYaml"]
     assert "values.plane2b-suggested.yaml" in suggested["valuesDiff"]
 
-    addon_prev = run_cli(["clusters", "addons", "preview", "kuberay", "--cluster", "clu_demo"])
+    addon_prev = run_cli(["clusters", "addons", "preview", "kuberay", "--dry-run"])
     assert addon_prev["status"] == "preview_ready"
     assert addon_prev["addon"]["digestPinned"] is True
 
-    addon_en = run_cli(["clusters", "addons", "enable", "kueue", "--cluster", "clu_demo"])
-    assert addon_en["status"] == "control_plane_handoff_required"
-    assert addon_en["handoff"]["requiresControlPlaneExecution"] is True
-
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/clusters/clu_demo/addons/kueue:enable":
+            return httpx.Response(
+                200,
+                json={
+                    "operationId": "addonop-kueue-01",
+                    "addonId": "kueue",
+                    "action": "enable",
+                    "status": "succeeded",
+                    "protectedNamespace": "forward-addon-kueue",
+                    "chartSha256": "sha256:7089ba847e397b7552c58b7cdf1311bbabdb7ac687134fecafe52d8e1fdc1d02",
+                },
+            )
         if request.method == "GET" and request.url.path == "/v1/clusters/clu_demo/observability":
             return httpx.Response(200, json={"datadogEnabled": True, "gpuNodesHealthy": 8})
         if request.method == "GET" and request.url.path == "/v1/clusters/clu_demo/provisioning-status":
@@ -534,6 +542,13 @@ def test_fcli15_clusters_helm_suggest_values_addons_health_events_sla_and_mainte
         transport=httpx.MockTransport(handler),
     )
     try:
+        addon_en = run_cli(
+            ["clusters", "addons", "enable", "kueue", "--cluster", "clu_demo"],
+            client_override=client,
+        )
+        assert addon_en["status"] == "succeeded"
+        assert addon_en["operationId"] == "addonop-kueue-01"
+
         health = run_cli(["clusters", "health", "clu_demo"], client_override=client)
         assert health["observability"]["gpuNodesHealthy"] == 8
         assert health["provisioningStatus"]["stage"] == "ready"

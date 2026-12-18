@@ -301,8 +301,14 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
             "forward clusters helm check|post-renderer|install / "
             "forward clusters addons|health|events|sla|maintenance|access"
         ),
-        sdk_method="fwdi.helm_preflight.analyze_rendered_helm_text",
+        sdk_method="ForwardClient.run_cluster_addon_action",
         api_endpoints=(
+            "GET /v1/clusters/{id}/addons",
+            "POST /v1/clusters/{id}/addons/{addon}:{action}",
+            "GET /v1/clusters/{id}/addons/operations/{op_id}",
+            "GET /v1/clusters/{id}/access/delegations",
+            "POST /v1/clusters/{id}/access/delegations",
+            "DELETE /v1/clusters/{id}/access/delegations/{delegation_id}",
             "GET /v1/clusters/{id}/observability",
             "GET /v1/clusters/{id}/contract-delivery/snapshot",
             "GET /v1/clusters/{id}/upgrade-paths",
