@@ -2,13 +2,36 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import time
+import uuid
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from fwdi import _connection
+
+
+def _raise_for_cluster_control_plane_status(resp: httpx.Response, *, feature_name: str) -> None:
+    """Raise an actionable error if an older environment returns an unmatched 404 or 501."""
+    if resp.status_code == 501:
+        raise RuntimeError(
+            f"{feature_name}_NOT_IMPLEMENTED: target Grid API returned HTTP 501; "
+            "upgrade the target environment or inspect `forward status`."
+        )
+    if resp.status_code == 404:
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if isinstance(body, Mapping) and body.get("detail") == "Not Found":
+            raise RuntimeError(
+                f"{feature_name}_ROUTE_UNAVAILABLE: target Grid API returned unmatched HTTP 404 for "
+                f"{resp.request.method} {resp.request.url.path}; this environment does not yet expose the "
+                "signed Plane 2B control-plane endpoint."
+            )
+    resp.raise_for_status()
 
 
 def _build_estimate_payload(
@@ -1313,6 +1336,173 @@ class ForwardClient:
         r.raise_for_status()
         return r.json() if r.content else {"clusterId": cluster_id, "viewerId": viewer_id, "status": "revoked"}
 
+    # --- Cluster Two-Tier Namespace RBAC Delegation (FCLI-19b / ENG-9251 / DAC-07) ---
+
+    def list_cluster_access_delegations(
+        self,
+        cluster_id: str,
+        *,
+        child_org_id: str | None = None,
+        namespace: str | None = None,
+        include_revoked: bool = False,
+    ) -> dict[str, Any]:
+        """List authoritative namespace-scoped OIDC RBAC delegations for a cluster."""
+        params: dict[str, Any] = {}
+        if child_org_id:
+            params["childOrgId"] = child_org_id
+        if namespace:
+            params["namespace"] = namespace
+        if include_revoked:
+            params["includeRevoked"] = "true"
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/access/delegations", params=params or None)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_ACCESS_DELEGATION")
+        return r.json()
+
+    def create_cluster_access_delegation(
+        self,
+        cluster_id: str,
+        *,
+        subject: str,
+        namespace: str,
+        role: str = "developer",
+        subject_kind: str = "User",
+        tier: str = "direct_customer",
+        child_org_id: str | None = None,
+        child_delegation_envelope: dict[str, Any] | str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Create and reconcile an authoritative namespace-scoped OIDC RBAC delegation."""
+        from fwdi.workspace_ops import build_cluster_namespace_delegation
+
+        # Fail closed locally on invalid/protected namespaces or disallowed roles.
+        build_cluster_namespace_delegation(
+            cluster_id=cluster_id,
+            subject=subject,
+            namespace=namespace,
+            role=role,
+            subject_kind=subject_kind,
+            tier=tier,
+            child_org_id=child_org_id,
+            apply_live=False,
+            write_ledger=False,
+        )
+        effective_idem = (idempotency_key or "").strip() or f"del-{uuid.uuid4().hex[:16]}"
+        body: dict[str, Any] = {
+            "subject": subject.strip(),
+            "subjectKind": subject_kind,
+            "namespace": namespace.strip(),
+            "role": role.strip().lower(),
+            "tier": tier,
+        }
+        if child_org_id:
+            body["childOrgId"] = child_org_id.strip()
+        if child_delegation_envelope is not None:
+            body["childDelegationEnvelope"] = child_delegation_envelope
+        r = self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/access/delegations",
+            json=body,
+            headers={"Idempotency-Key": effective_idem},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_ACCESS_DELEGATION")
+        return r.json()
+
+    def revoke_cluster_access_delegation(
+        self,
+        cluster_id: str,
+        delegation_id: str,
+        *,
+        child_org_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Revoke an authoritative namespace-scoped OIDC RBAC delegation idempotently."""
+        params = {"childOrgId": child_org_id.strip()} if child_org_id and child_org_id.strip() else None
+        r = self._grid_client.delete(
+            f"/v1/clusters/{cluster_id}/access/delegations/{delegation_id}",
+            params=params,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_ACCESS_DELEGATION")
+        return r.json()
+
+    # --- Cluster Platform-Managed Add-ons Lifecycle (FCLI-19a / ENG-9253 / DAC-22) ---
+
+    def list_cluster_addons(self, cluster_id: str) -> dict[str, Any]:
+        """Read authoritative digest-pinned managed add-ons catalog and installed state for a cluster."""
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/addons")
+        _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
+        return r.json()
+
+    def run_cluster_addon_action(
+        self,
+        cluster_id: str,
+        addon_id: str,
+        action: str,
+        *,
+        target_version: str | None = None,
+        values: Mapping[str, Any] | None = None,
+        active_dependent_cr_count: int = 0,
+        allow_compatible_rollback: bool = False,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute a digest-pinned managed add-on lifecycle action (`preview|enable|upgrade|rollback|disable`)."""
+        from fwdi.workspace_ops import resolve_managed_addon_id, validate_addon_override_values
+
+        valid_actions = {"preview", "enable", "upgrade", "rollback", "disable"}
+        if action not in valid_actions:
+            raise ValueError(f"Unsupported add-on action {action!r}; valid: {sorted(valid_actions)}")
+        canonical_addon = resolve_managed_addon_id(addon_id)
+        sanitized_values = validate_addon_override_values(values)
+
+        body: dict[str, Any] = {
+            "values": sanitized_values,
+            "activeDependentCrCount": int(active_dependent_cr_count),
+            "allowCompatibleRollback": bool(allow_compatible_rollback),
+        }
+        if target_version:
+            body["targetVersion"] = target_version.strip()
+
+        headers: dict[str, str] | None = None
+        if action != "preview":
+            effective_idem = (
+                idempotency_key or ""
+            ).strip() or f"addon-{canonical_addon}-{action}-{uuid.uuid4().hex[:12]}"
+            headers = {"Idempotency-Key": effective_idem}
+
+        r = self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/addons/{canonical_addon}:{action}",
+            json=body,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
+        return r.json()
+
+    def get_cluster_addon_operation(self, cluster_id: str, operation_id: str) -> dict[str, Any]:
+        """Poll a managed add-on lifecycle operation receipt."""
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/addons/operations/{operation_id}")
+        _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
+        return r.json()
+
+    def wait_cluster_addon_operation(
+        self,
+        cluster_id: str,
+        operation_id: str,
+        *,
+        poll_interval: float = 2.0,
+        timeout: float = 300.0,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> dict[str, Any]:
+        """Poll a managed add-on operation until terminal (`succeeded`, `failed`, `preview_ready`)."""
+        sleeper = sleep_fn or time.sleep
+        deadline = time.monotonic() + max(timeout, 0.0)
+        terminal = {"succeeded", "failed", "preview_ready", "completed", "cancelled"}
+        while True:
+            receipt = self.get_cluster_addon_operation(cluster_id, operation_id)
+            if str(receipt.get("status") or "").strip().lower() in terminal:
+                return receipt
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Timed out after {timeout:.1f}s waiting for add-on operation '{operation_id}' on '{cluster_id}'."
+                )
+            sleeper(max(poll_interval, 0.05))
+
     def get_cluster_contract_delivery_snapshot(
         self,
         cluster_id: str,
@@ -2128,6 +2318,145 @@ class AsyncForwardClient:
             raise ValueError("support_request_id must be non-empty.")
         r = await self._grid_client.get(f"/v1/support/requests/{sid}")
         r.raise_for_status()
+        return r.json()
+
+    async def list_cluster_access_delegations(
+        self,
+        cluster_id: str,
+        *,
+        child_org_id: str | None = None,
+        namespace: str | None = None,
+        include_revoked: bool = False,
+    ) -> dict[str, Any]:
+        """List authoritative namespace-scoped OIDC RBAC delegations for a cluster."""
+        params: dict[str, Any] = {}
+        if child_org_id:
+            params["childOrgId"] = child_org_id
+        if namespace:
+            params["namespace"] = namespace
+        if include_revoked:
+            params["includeRevoked"] = "true"
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/access/delegations", params=params or None)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_ACCESS_DELEGATION")
+        return r.json()
+
+    async def create_cluster_access_delegation(
+        self,
+        cluster_id: str,
+        *,
+        subject: str,
+        namespace: str,
+        role: str = "developer",
+        subject_kind: str = "User",
+        tier: str = "direct_customer",
+        child_org_id: str | None = None,
+        child_delegation_envelope: dict[str, Any] | str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Create and reconcile an authoritative namespace-scoped OIDC RBAC delegation."""
+        from fwdi.workspace_ops import build_cluster_namespace_delegation
+
+        build_cluster_namespace_delegation(
+            cluster_id=cluster_id,
+            subject=subject,
+            namespace=namespace,
+            role=role,
+            subject_kind=subject_kind,
+            tier=tier,
+            child_org_id=child_org_id,
+            apply_live=False,
+            write_ledger=False,
+        )
+        effective_idem = (idempotency_key or "").strip() or f"del-{uuid.uuid4().hex[:16]}"
+        body: dict[str, Any] = {
+            "subject": subject.strip(),
+            "subjectKind": subject_kind,
+            "namespace": namespace.strip(),
+            "role": role.strip().lower(),
+            "tier": tier,
+        }
+        if child_org_id:
+            body["childOrgId"] = child_org_id.strip()
+        if child_delegation_envelope is not None:
+            body["childDelegationEnvelope"] = child_delegation_envelope
+        r = await self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/access/delegations",
+            json=body,
+            headers={"Idempotency-Key": effective_idem},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_ACCESS_DELEGATION")
+        return r.json()
+
+    async def revoke_cluster_access_delegation(
+        self,
+        cluster_id: str,
+        delegation_id: str,
+        *,
+        child_org_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Revoke an authoritative namespace-scoped OIDC RBAC delegation idempotently."""
+        params = {"childOrgId": child_org_id.strip()} if child_org_id and child_org_id.strip() else None
+        r = await self._grid_client.delete(
+            f"/v1/clusters/{cluster_id}/access/delegations/{delegation_id}",
+            params=params,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_ACCESS_DELEGATION")
+        return r.json()
+
+    async def list_cluster_addons(self, cluster_id: str) -> dict[str, Any]:
+        """Read authoritative digest-pinned managed add-ons catalog and installed state for a cluster."""
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/addons")
+        _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
+        return r.json()
+
+    async def run_cluster_addon_action(
+        self,
+        cluster_id: str,
+        addon_id: str,
+        action: str,
+        *,
+        target_version: str | None = None,
+        values: Mapping[str, Any] | None = None,
+        active_dependent_cr_count: int = 0,
+        allow_compatible_rollback: bool = False,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute a digest-pinned managed add-on lifecycle action (`preview|enable|upgrade|rollback|disable`)."""
+        from fwdi.workspace_ops import resolve_managed_addon_id, validate_addon_override_values
+
+        valid_actions = {"preview", "enable", "upgrade", "rollback", "disable"}
+        if action not in valid_actions:
+            raise ValueError(f"Unsupported add-on action {action!r}; valid: {sorted(valid_actions)}")
+        canonical_addon = resolve_managed_addon_id(addon_id)
+        sanitized_values = validate_addon_override_values(values)
+
+        body: dict[str, Any] = {
+            "values": sanitized_values,
+            "activeDependentCrCount": int(active_dependent_cr_count),
+            "allowCompatibleRollback": bool(allow_compatible_rollback),
+        }
+        if target_version:
+            body["targetVersion"] = target_version.strip()
+
+        headers: dict[str, str] | None = None
+        if action != "preview":
+            effective_idem = (
+                idempotency_key or ""
+            ).strip() or f"addon-{canonical_addon}-{action}-{uuid.uuid4().hex[:12]}"
+            headers = {"Idempotency-Key": effective_idem}
+
+        r = await self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/addons/{canonical_addon}:{action}",
+            json=body,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
+        return r.json()
+
+    async def get_cluster_addon_operation(self, cluster_id: str, operation_id: str) -> dict[str, Any]:
+        """Poll a managed add-on lifecycle operation receipt."""
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/addons/operations/{operation_id}")
+        _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
         return r.json()
 
     async def aclose(self) -> None:

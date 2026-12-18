@@ -96,11 +96,16 @@ forward clusters explain 'ValidatingAdmissionPolicy "forward-private-node-cluste
 
 # Suggest Plane 2B values overrides, preview managed add-ons, inspect SLA/maintenance, and delegate namespace access
 forward clusters helm check rendered.yaml --cluster "$CLUSTER_ID" --suggest-values --namespace workloads
+forward clusters addons list --cluster "$CLUSTER_ID"
 forward clusters addons preview kuberay --cluster "$CLUSTER_ID"
+forward clusters addons enable tailscale-operator --cluster "$CLUSTER_ID" --follow
 forward clusters health "$CLUSTER_ID"
 forward clusters sla "$CLUSTER_ID"
 forward clusters maintenance list "$CLUSTER_ID"
+forward clusters access invite "$CLUSTER_ID" --subject dev@customer.example --namespace workloads --role developer --dry-run
 forward clusters access invite "$CLUSTER_ID" --subject dev@customer.example --namespace workloads --role developer
+forward clusters access list "$CLUSTER_ID"
+forward clusters access revoke "$CLUSTER_ID" "$DELEGATION_ID"
 ```
 
 ## Quickstart — Workspace Servicing, Marketplace, Reseller & Qualification

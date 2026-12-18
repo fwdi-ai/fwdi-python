@@ -77,7 +77,9 @@ from fwdi.workspace_ops import (
     compute_policy_diff,
     compute_yield_policy_diff,
     list_cluster_namespace_delegations,
+    parse_addon_override_values,
     parse_usage_export,
+    resolve_managed_addon_id,
     revoke_cluster_namespace_delegation,
     rotate_workspace_key,
     sanitize_support_text,
@@ -1218,18 +1220,66 @@ def build_parser() -> argparse.ArgumentParser:
         p_clu_helm_live.add_argument("--wait", action="store_true", default=False)
         p_clu_helm_live.add_argument("--timeout", default=None)
     p_clu_addons = clu_sub.add_parser(
-        "addons", help="Inspect & plan platform-managed Plane 2B add-ons & CRD prerequisites"
+        "addons", help="Manage digest-pinned platform-managed Plane 2B add-ons & CRD prerequisites (DAC-22)"
     )
     clu_addons_sub = p_clu_addons.add_subparsers(dest="addons_action", required=True)
-    clu_addons_sub.add_parser("list", help="List digest-pinned platform-managed add-ons and CRD prerequisites")
+    p_ad_ls = clu_addons_sub.add_parser("list", help="List digest-pinned platform-managed add-ons and installed state")
+    p_ad_ls.add_argument(
+        "--cluster",
+        dest="cluster_id",
+        default=None,
+        help="Optional cluster ID to query authoritative catalog digests and installed state from Grid API",
+    )
     for addon_verb in ("preview", "enable", "upgrade", "rollback", "disable"):
         p_ad_v = clu_addons_sub.add_parser(
             addon_verb,
             help=f"{addon_verb.capitalize()} a digest-pinned Plane 2B managed add-on (DAC-22)",
         )
-        p_ad_v.add_argument("addon_name", help="Managed add-on name (kuberay, jobset, kueue, external-secrets)")
-        p_ad_v.add_argument("--cluster", dest="cluster_id", default=None)
-        p_ad_v.add_argument("--version", dest="target_version", default=None)
+        p_ad_v.add_argument(
+            "addon_name",
+            help="Managed add-on name (kuberay-crds|kuberay, jobset, kueue, external-secrets|eso, tailscale-operator)",
+        )
+        p_ad_v.add_argument("--cluster", dest="cluster_id", default=None, help="Target Dedicated AI Cluster ID")
+        p_ad_v.add_argument("--version", "--target-version", dest="target_version", default=None)
+        p_ad_v.add_argument(
+            "--values",
+            dest="addon_values",
+            default=None,
+            help="Optional constrained values file path or inline JSON/YAML mapping",
+        )
+        p_ad_v.add_argument(
+            "--set",
+            dest="addon_set",
+            action="append",
+            default=[],
+            help="Optional constrained key=value override (hostile keys fail closed)",
+        )
+        p_ad_v.add_argument(
+            "--active-dependent-cr-count",
+            type=int,
+            default=0,
+            help="Observed active tenant custom resource count for rollback/disable safety checks",
+        )
+        p_ad_v.add_argument(
+            "--allow-compatible-rollback",
+            action="store_true",
+            default=False,
+            help="Attest schema compatibility when rolling back with active dependent CRs",
+        )
+        p_ad_v.add_argument(
+            "--dry-run",
+            action="store_true",
+            default=False,
+            help="Force local non-mutating preview without contacting Grid API (preview only)",
+        )
+        p_ad_v.add_argument(
+            "--follow",
+            action="store_true",
+            default=False,
+            help="Poll the control-plane operation until it reaches a terminal state",
+        )
+        p_ad_v.add_argument("--poll-interval", type=float, default=2.0)
+        p_ad_v.add_argument("--timeout", type=float, default=300.0)
         p_ad_v.add_argument("--kubeconfig", default=None)
 
     p_clu_health = clu_sub.add_parser(
@@ -1312,15 +1362,38 @@ def build_parser() -> argparse.ArgumentParser:
         "--tier", choices=["direct_customer", "reseller_managed", "end_customer_scoped"], default="direct_customer"
     )
     p_acc_inv.add_argument("--child-org-id", default=None)
+    p_acc_inv.add_argument(
+        "--child-delegation-envelope",
+        default=None,
+        help="Optional signed Mode 2B child delegation envelope for reseller verification",
+    )
+    p_acc_inv.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview namespace-scoped Role/RoleBinding manifests locally without mutating control-plane or disk state",
+    )
+    p_acc_inv.add_argument(
+        "--offline-break-glass",
+        action="store_true",
+        default=False,
+        help="Explicit opt-in for offline break-glass local ledger/kubectl diagnostics (never used by default)",
+    )
     p_acc_inv.add_argument("--apply", dest="apply_live", action="store_true", default=False)
     p_acc_inv.add_argument("--kubeconfig", default=None)
     p_acc_inv.add_argument("--state-dir", default=None)
-    p_acc_ls = clu_acc_sub.add_parser("list", help="List namespace-scoped cluster delegations")
+    p_acc_ls = clu_acc_sub.add_parser("list", help="List authoritative namespace-scoped cluster delegations")
     p_acc_ls.add_argument("cluster_id")
+    p_acc_ls.add_argument("--child-org-id", default=None)
+    p_acc_ls.add_argument("-n", "--namespace", default=None)
+    p_acc_ls.add_argument("--include-revoked", action="store_true", default=False)
+    p_acc_ls.add_argument("--offline-break-glass", action="store_true", default=False)
     p_acc_ls.add_argument("--state-dir", default=None)
-    p_acc_rev = clu_acc_sub.add_parser("revoke", help="Revoke a namespace-scoped cluster delegation")
+    p_acc_rev = clu_acc_sub.add_parser("revoke", help="Revoke an authoritative namespace-scoped cluster delegation")
     p_acc_rev.add_argument("cluster_id")
     p_acc_rev.add_argument("delegation_id")
+    p_acc_rev.add_argument("--child-org-id", default=None)
+    p_acc_rev.add_argument("--offline-break-glass", action="store_true", default=False)
     p_acc_rev.add_argument("--apply", dest="apply_live", action="store_true", default=False)
     p_acc_rev.add_argument("--kubeconfig", default=None)
     p_acc_rev.add_argument("--state-dir", default=None)
@@ -2168,6 +2241,206 @@ def _handle_clusters_connect_direct_oidc(args: argparse.Namespace) -> dict[str, 
     return res_oidc
 
 
+def _maybe_handle_clusters_addons_offline(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Validate and optionally handle local/dry-run `forward clusters addons` actions without API auth."""
+    if args.addons_action == "list" and not getattr(args, "cluster_id", None):
+        return {"addons": list(MANAGED_ADDON_SUMMARY)}
+    if args.addons_action == "list":
+        return None
+    parsed_values = parse_addon_override_values(
+        values_source=getattr(args, "addon_values", None),
+        set_items=getattr(args, "addon_set", ()),
+    )
+    resolve_managed_addon_id(args.addon_name)
+    if args.addons_action == "preview" and (
+        bool(getattr(args, "dry_run", False)) or not getattr(args, "cluster_id", None)
+    ):
+        kc_addon = Path(args.kubeconfig).expanduser() if getattr(args, "kubeconfig", None) else None
+        if kc_addon is None and getattr(args, "cluster_id", None):
+            kc_addon = cluster_kubeconfig_path(args.cluster_id)
+        live_crds = _discover_live_cluster_crds(kc_addon)
+        return build_addon_lifecycle_plan(
+            action="preview",
+            addon_name=args.addon_name,
+            cluster_id=getattr(args, "cluster_id", None),
+            target_version=getattr(args, "target_version", None),
+            values=parsed_values,
+            installed_crds=live_crds,
+        )
+    if args.addons_action != "preview" and bool(getattr(args, "dry_run", False)):
+        raise ValueError(f"Use `forward clusters addons preview {args.addon_name}` for non-mutating previews.")
+    if args.addons_action != "preview" and not getattr(args, "cluster_id", None):
+        raise ValueError(
+            f"CLUSTER_REQUIRED: `forward clusters addons {args.addons_action}` requires `--cluster <cluster_id>`."
+        )
+    return None
+
+
+def _maybe_handle_clusters_access_offline(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Validate and optionally handle `--dry-run` or explicit `--offline-break-glass` cluster access commands."""
+    if args.access_action == "invite":
+        if bool(getattr(args, "dry_run", False)):
+            return build_cluster_namespace_delegation(
+                cluster_id=args.cluster_id,
+                subject=args.subject,
+                namespace=args.namespace,
+                role=args.role,
+                subject_kind=args.subject_kind,
+                tier=args.tier,
+                child_org_id=args.child_org_id,
+                apply_live=False,
+                write_ledger=False,
+            )
+        if bool(getattr(args, "offline_break_glass", False)):
+            state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+            kc_acc = (
+                Path(args.kubeconfig).expanduser()
+                if getattr(args, "kubeconfig", None)
+                else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir)
+            )
+            return build_cluster_namespace_delegation(
+                cluster_id=args.cluster_id,
+                subject=args.subject,
+                namespace=args.namespace,
+                role=args.role,
+                subject_kind=args.subject_kind,
+                tier=args.tier,
+                child_org_id=args.child_org_id,
+                apply_live=bool(args.apply_live),
+                write_ledger=True,
+                kubeconfig_path=kc_acc,
+                base_dir=state_dir,
+            )
+        if bool(getattr(args, "apply_live", False)):
+            raise ValueError(
+                "LOCAL_KUBECTL_APPLY_DISABLED: `forward clusters access invite` reconciles RBAC via Grid API "
+                "by default; pass `--offline-break-glass --apply` only for explicit offline diagnostics."
+            )
+        build_cluster_namespace_delegation(
+            cluster_id=args.cluster_id,
+            subject=args.subject,
+            namespace=args.namespace,
+            role=args.role,
+            subject_kind=args.subject_kind,
+            tier=args.tier,
+            child_org_id=args.child_org_id,
+            apply_live=False,
+            write_ledger=False,
+        )
+        return None
+    if bool(getattr(args, "offline_break_glass", False)):
+        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        if args.access_action == "list":
+            return list_cluster_namespace_delegations(args.cluster_id, base_dir=state_dir)
+        kc_acc = (
+            Path(args.kubeconfig).expanduser()
+            if getattr(args, "kubeconfig", None)
+            else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir)
+        )
+        return revoke_cluster_namespace_delegation(
+            args.cluster_id,
+            args.delegation_id,
+            apply_live=bool(args.apply_live),
+            kubeconfig_path=kc_acc,
+            base_dir=state_dir,
+        )
+    if args.access_action == "revoke" and bool(getattr(args, "apply_live", False)):
+        raise ValueError(
+            "LOCAL_KUBECTL_DELETE_DISABLED: `forward clusters access revoke` revokes RBAC via Grid API "
+            "by default; pass `--offline-break-glass --apply` only for explicit offline diagnostics."
+        )
+    return None
+
+
+def _handle_clusters_addons_online(
+    args: argparse.Namespace,
+    client: ForwardClient,
+    *,
+    idem_key: str | None,
+    sleep_fn: Callable[[float], None] | None,
+) -> dict[str, Any]:
+    if args.addons_action == "list":
+        return client.list_cluster_addons(args.cluster_id)
+    parsed_values = parse_addon_override_values(
+        values_source=getattr(args, "addon_values", None),
+        set_items=getattr(args, "addon_set", ()),
+    )
+    receipt = client.run_cluster_addon_action(
+        args.cluster_id,
+        args.addon_name,
+        args.addons_action,
+        target_version=getattr(args, "target_version", None),
+        values=parsed_values,
+        active_dependent_cr_count=int(getattr(args, "active_dependent_cr_count", 0) or 0),
+        allow_compatible_rollback=bool(getattr(args, "allow_compatible_rollback", False)),
+        idempotency_key=idem_key,
+    )
+    if args.addons_action == "preview":
+        kc_addon = Path(args.kubeconfig).expanduser() if getattr(args, "kubeconfig", None) else None
+        if kc_addon is not None:
+            live_crds = _discover_live_cluster_crds(kc_addon)
+            if live_crds is not None:
+                allowed = [str(c) for c in receipt.get("allowedTenantCrds", ())]
+                installed_set = {c.strip().lower() for c in live_crds if c.strip()}
+                receipt["liveCrdDiscovery"] = {
+                    "inspected": True,
+                    "presentCrds": [c for c in allowed if c.lower() in installed_set],
+                    "missingCrds": [c for c in allowed if c.lower() not in installed_set],
+                }
+    elif bool(getattr(args, "follow", False)):
+        op_id = str(receipt.get("operationId") or "").strip()
+        op_status = str(receipt.get("status") or "").strip().lower()
+        if op_id and op_status not in {"succeeded", "failed", "preview_ready", "completed", "cancelled"}:
+            receipt = client.wait_cluster_addon_operation(
+                args.cluster_id,
+                op_id,
+                poll_interval=float(getattr(args, "poll_interval", 2.0)),
+                timeout=float(getattr(args, "timeout", 300.0)),
+                sleep_fn=sleep_fn,
+            )
+    return receipt
+
+
+def _handle_clusters_access_online(
+    args: argparse.Namespace,
+    client: ForwardClient,
+    *,
+    idem_key: str | None,
+) -> dict[str, Any]:
+    if args.access_action == "list":
+        return client.list_cluster_access_delegations(
+            args.cluster_id,
+            child_org_id=getattr(args, "child_org_id", None),
+            namespace=getattr(args, "namespace", None),
+            include_revoked=bool(getattr(args, "include_revoked", False)),
+        )
+    if args.access_action == "invite":
+        return client.create_cluster_access_delegation(
+            args.cluster_id,
+            subject=args.subject,
+            namespace=args.namespace,
+            role=args.role,
+            subject_kind=args.subject_kind,
+            tier=args.tier,
+            child_org_id=getattr(args, "child_org_id", None),
+            child_delegation_envelope=getattr(args, "child_delegation_envelope", None),
+            idempotency_key=idem_key,
+        )
+    if args.access_action == "revoke":
+        return client.revoke_cluster_access_delegation(
+            args.cluster_id,
+            args.delegation_id,
+            child_org_id=getattr(args, "child_org_id", None),
+        )
+    if args.viewers_action == "list":
+        return client.list_cluster_grafana_viewers(args.cluster_id)
+    if args.viewers_action == "members":
+        return client.list_cluster_grafana_members(args.cluster_id)
+    if args.viewers_action == "grant":
+        return client.grant_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
+    return client.revoke_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
+
+
 def _run_parsed_args(
     args: argparse.Namespace,
     *,
@@ -2498,49 +2771,14 @@ def _run_parsed_args(
         }
 
     if args.command == "clusters" and args.action == "addons":
-        if args.addons_action == "list":
-            return {"addons": list(MANAGED_ADDON_SUMMARY)}
-        kc_addon = Path(args.kubeconfig).expanduser() if getattr(args, "kubeconfig", None) else None
-        if kc_addon is None and getattr(args, "cluster_id", None):
-            kc_addon = cluster_kubeconfig_path(args.cluster_id)
-        live_crds = _discover_live_cluster_crds(kc_addon)
-        return build_addon_lifecycle_plan(
-            action=args.addons_action,
-            addon_name=args.addon_name,
-            cluster_id=getattr(args, "cluster_id", None),
-            target_version=getattr(args, "target_version", None),
-            installed_crds=live_crds,
-        )
+        offline_addon = _maybe_handle_clusters_addons_offline(args)
+        if offline_addon is not None:
+            return offline_addon
 
     if args.command == "clusters" and args.action == "access" and args.access_action in {"invite", "list", "revoke"}:
-        state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
-        if args.access_action == "list":
-            return list_cluster_namespace_delegations(args.cluster_id, base_dir=state_dir)
-        kc_acc = (
-            Path(args.kubeconfig).expanduser()
-            if getattr(args, "kubeconfig", None)
-            else cluster_kubeconfig_path(args.cluster_id, base_dir=state_dir)
-        )
-        if args.access_action == "invite":
-            return build_cluster_namespace_delegation(
-                cluster_id=args.cluster_id,
-                subject=args.subject,
-                namespace=args.namespace,
-                role=args.role,
-                subject_kind=args.subject_kind,
-                tier=args.tier,
-                child_org_id=args.child_org_id,
-                apply_live=bool(args.apply_live),
-                kubeconfig_path=kc_acc,
-                base_dir=state_dir,
-            )
-        return revoke_cluster_namespace_delegation(
-            args.cluster_id,
-            args.delegation_id,
-            apply_live=bool(args.apply_live),
-            kubeconfig_path=kc_acc,
-            base_dir=state_dir,
-        )
+        offline_access = _maybe_handle_clusters_access_offline(args)
+        if offline_access is not None:
+            return offline_access
 
     client = _resolve_client(args, client_override=client_override, config_path=config_path)
     should_close = client_override is None
@@ -3154,15 +3392,10 @@ def _run_parsed_args(
                             ),
                         }
                     return client.rollback_cluster_upgrade(args.cluster_id, args.upgrade_id)
-            if args.action == "access" and args.access_action == "viewers":
-                if args.viewers_action == "list":
-                    return client.list_cluster_grafana_viewers(args.cluster_id)
-                if args.viewers_action == "members":
-                    return client.list_cluster_grafana_members(args.cluster_id)
-                if args.viewers_action == "grant":
-                    return client.grant_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
-                if args.viewers_action == "revoke":
-                    return client.revoke_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
+            if args.action == "addons":
+                return _handle_clusters_addons_online(args, client, idem_key=idem_key, sleep_fn=sleep_fn)
+            if args.action == "access":
+                return _handle_clusters_access_online(args, client, idem_key=idem_key)
             if args.action == "doctor":
                 ref_id = "diag-" + hashlib.sha256(f"{args.cluster_id}:{client.grid_base_url}".encode()).hexdigest()[:12]
                 doc_checks: list[dict[str, Any]] = []
