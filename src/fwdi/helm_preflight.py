@@ -254,6 +254,21 @@ MANAGED_ADDON_SUMMARY: tuple[dict[str, Any], ...] = (
         "protectedNamespace": "external-secrets",
         "allowedTenantCrds": ["externalsecrets.external-secrets.io", "secretstores.external-secrets.io"],
     },
+    {
+        "addonId": "tailscale-operator",
+        "kind": "managed_controller",
+        "version": "1.106.5",
+        "chartRef": "oci://us-central1-docker.pkg.dev/fwdi-grid-test/managed-addons/tailscale-operator",
+        "chartSha256": "sha256:73c70e42b97b4842a47345a19955e5fedc21930404fd88b122bb07b5970048ad",
+        "imageDigest": "sha256:bddda358922c3788b1da3d772249320fdb87e75b6955a1311ef2973e32565fce",
+        "verifiedEnvironments": ["test"],
+        "protectedNamespace": "tailscale",
+        "allowedTenantCrds": [
+            "connectors.tailscale.com",
+            "proxygroups.tailscale.com",
+            "tailnets.tailscale.com",
+        ],
+    },
 )
 
 
