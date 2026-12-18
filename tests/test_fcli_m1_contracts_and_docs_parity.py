@@ -90,7 +90,7 @@ def test_fcli01_published_fwdi_site_docs_commands_100pct_parseable() -> None:
             tokens = shlex.split(raw_cmd)
             assert tokens[0] in {"forward", "fwdi"}
             argv = [re.sub(r"\$[A-Z0-9_]+", "placeholder_val", tok) for tok in tokens[1:]]
-            if "--version" in argv:
+            if {"--version", "-V", "--help", "-h"}.intersection(argv):
                 with pytest.raises(SystemExit) as exc:
                     parser.parse_args(argv)
                 assert exc.value.code == 0

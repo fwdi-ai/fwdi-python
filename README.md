@@ -133,11 +133,33 @@ forward qualify docs-parity
 fwdi auth login --key "$FORLEX_API_KEY"
 fwdi models list
 fwdi inference test --model "$GRID_MODEL_ID" --prompt "Summarize clause 4.2."
-fwdi sandbox create --name eval-worker --vcpus 2 --memory-gib 4
 fwdi env install forward/enterprise-bench@1.0.0
 fwdi eval run --env forward/enterprise-bench --model "$GRID_MODEL_ID" --seeds 3
 fwdi compute launch --name h100-dev --sku h100 --gpus 2
 ```
+
+### Run a command in a sandbox
+
+Omit the image to use your region's configured runtime. Check the status of the
+sandbox you created, even if other sandboxes are already running.
+
+```bash
+fwdi sandbox create --name eval-worker --vcpus 2 --memory-gib 4
+fwdi sandbox list
+```
+
+Set `SANDBOX_ID` to the ID returned by `create`. Once its status is `running`,
+run a command and release the sandbox:
+
+```bash
+fwdi sandbox exec "$SANDBOX_ID" -- echo ready
+fwdi sandbox terminate "$SANDBOX_ID"
+```
+
+The [CI recipe](https://github.com/fwdi-ai/fwdi-python/blob/main/recipes/04_sandbox_exec_cleanup.sh) waits for that ID and runs
+cleanup even if the command fails. It defaults to `pytest -q`; pass an approved
+image and command as its two arguments to override them. Set `FWDI_SANDBOX_SNAPSHOT=1`
+only on runtimes with snapshot support.
 
 ## Python SDK
 

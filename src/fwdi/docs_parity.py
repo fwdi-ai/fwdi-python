@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any
 
 _VAR_RE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}?")
+# Match a whole JS string before looking for a command. The other quote
+# character belongs to the shell, e.g. 'forward train status "$RUN_ID"'.
+_VUE_STRING = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`""")
 
 
 def extract_cli_commands_from_markdown(text: str) -> list[tuple[int, str]]:
@@ -164,25 +167,20 @@ def extract_cli_commands_from_vue(text: str) -> list[tuple[int, str]]:
         stripped = raw_line.strip()
         if not in_template_literal:
             # Template literal blocks such as `const cliSnippet = \`...`
-            if re.search(r"=\s*`", stripped):
+            if re.search(r"=\s*`", stripped) and stripped.count("`") == 1:
                 after = stripped.split("`", 1)[1]
-                if "`" in after:
-                    body = after.split("`", 1)[0].strip()
-                    if body.startswith(("forward ", "fwdi ")):
-                        commands.append((lineno, body))
-                else:
-                    in_template_literal = True
-                    candidate = after.strip()
-                    if candidate.startswith(("forward ", "fwdi ")):
-                        if candidate.endswith("\\"):
-                            buf = candidate[:-1].strip()
-                            buf_line = lineno
-                        else:
-                            commands.append((lineno, candidate))
+                in_template_literal = True
+                candidate = after.strip()
+                if candidate.startswith(("forward ", "fwdi ")):
+                    if candidate.endswith("\\"):
+                        buf = candidate[:-1].strip()
+                        buf_line = lineno
+                    else:
+                        commands.append((lineno, candidate))
                 continue
-            # Single-quoted or double-quoted command string fields (e.g. command: 'forward ...', 'action: forward ...')
-            for match in re.finditer(r"""(['"])((?:action:\s*)?(?:forward|fwdi)\s+[^'"]+)\1""", stripped):
-                raw_val = match.group(2).strip()
+            for match in _VUE_STRING.finditer(stripped):
+                literal = match[0][1:-1]
+                raw_val = re.sub(r"""\\(['"`\\])""", r"\1", literal).strip()
                 if raw_val.lower().startswith("action:"):
                     raw_val = raw_val.split(":", 1)[1].strip()
                 if raw_val.startswith(("forward ", "fwdi ")):

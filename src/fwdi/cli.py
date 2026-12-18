@@ -1436,7 +1436,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inf_test.add_argument("--prompt", required=True)
 
     # sandbox
-    p_sbx = sub.add_parser("sandbox", help="Manage Forward Sandboxes (1,024 microVMs, live forking, OpenShell)")
+    p_sbx = sub.add_parser("sandbox", help="Manage Forward Sandboxes within your workspace's runtime limits")
     sbx_sub = p_sbx.add_subparsers(dest="action", required=True)
     sbx_sub.add_parser("list", help="List sandboxes")
     p_sbx_create = sbx_sub.add_parser("create", help="Create a sandbox")
@@ -1459,10 +1459,10 @@ def build_parser() -> argparse.ArgumentParser:
     for op in ("pause", "resume", "checkpoint", "terminate"):
         p_op = sbx_sub.add_parser(op, help=f"{op.capitalize()} a sandbox")
         p_op.add_argument("sandbox_id")
-    p_sbx_snap = sbx_sub.add_parser("snapshot", help="Snapshot a sandbox disk state")
+    p_sbx_snap = sbx_sub.add_parser("snapshot", help="Snapshot a sandbox on a supported runtime")
     p_sbx_snap.add_argument("sandbox_id")
     p_sbx_snap.add_argument("--name", default=None, help="Optional snapshot label")
-    p_sbx_fork = sbx_sub.add_parser("fork", help="Live-fork a sandbox (copy-on-write memory)")
+    p_sbx_fork = sbx_sub.add_parser("fork", help="Fork a sandbox (live memory requires a compatible runtime)")
     p_sbx_fork.add_argument("sandbox_id")
     p_sbx_fork.add_argument("--count", type=int, default=1)
     p_sbx_fork.add_argument("--with-memory", action="store_true", default=True)

@@ -384,8 +384,14 @@ def test_fcli14_full_30_of_30_scorecard_and_valid_ci_recipes() -> None:
     assert parsed_cmd_count >= 18
 
 
-def test_fcli14_recipe04_aborts_before_snapshot_on_nonzero_exec_exit_code(tmp_path: Path) -> None:
-    """Recipe 04 must check exec exitCode, skip snapshot on failure, and still run cleanup trap."""
+@pytest.mark.parametrize(
+    ("status", "exit_code", "snapshot", "expected"),
+    [("running", 1, True, 1), ("running", 0, False, 0), ("running", 0, True, 0), ("stopped", 0, False, 1)],
+)
+def test_fcli14_recipe04_checks_readiness_and_always_cleans_up(
+    tmp_path: Path, status: str, exit_code: int, snapshot: bool, expected: int
+) -> None:
+    """A different running sandbox cannot authorize execution or a snapshot of the new sandbox."""
     log_file = tmp_path / "calls.log"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -395,7 +401,10 @@ def test_fcli14_recipe04_aborts_before_snapshot_on_nonzero_exec_exit_code(tmp_pa
 echo "$*" >> "{log_file}"
 case "$*" in
   *"sandbox create"*) echo '{{"id":"sbx_recipe_04"}}' ;;
-  *"sandbox exec"*) echo '{{"exitCode":1,"stdout":"","stderr":"test failed"}}' ;;
+  *"sandbox list"*)
+    echo '{{"sandboxes":[{{"id":"other","status":"running"}},{{"id":"sbx_recipe_04","status":"{status}"}}]}}'
+    ;;
+  *"sandbox exec"*) echo '{{"exitCode":{exit_code}}}' ;;
   *) echo '{{"ok":true}}' ;;
 esac
 """,
@@ -407,12 +416,14 @@ esac
     env = dict(os.environ)
     env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
     env["FORWARD_API_KEY"] = "fwk_" + "recipe04_test"
+    env["FWDI_SANDBOX_SNAPSHOT"] = "1" if snapshot else "0"
     recipe = _RECIPES_DIR / "04_sandbox_exec_cleanup.sh"
     res = subprocess.run(["/bin/bash", str(recipe)], env=env, capture_output=True, text=True, check=False)
-    assert res.returncode == 1
+    assert res.returncode == expected, res.stderr
     logged = log_file.read_text(encoding="utf-8")
-    assert "sandbox exec sbx_recipe_04" in logged
-    assert "sandbox snapshot" not in logged
+    assert "python:3.12-slim" not in logged
+    assert ("sandbox exec sbx_recipe_04" in logged) == (status == "running")
+    assert ("sandbox snapshot" in logged) == (snapshot and expected == 0)
     assert "sandbox terminate sbx_recipe_04" in logged
 
 
