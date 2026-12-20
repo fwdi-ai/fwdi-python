@@ -479,11 +479,13 @@ def test_cluster_tunnel_lifecycle_with_mock_process(tmp_path: Path, monkeypatch:
         alive_pids.add(_FakeProc.pid)
         return _FakeProc()
 
+    def _fake_kill(pid: int, _sig: int) -> None:
+        killed_pids.append(pid)
+        alive_pids.discard(pid)
+
     monkeypatch.setattr("fwdi.cluster_ops._pid_is_alive", lambda pid: pid in alive_pids)
     monkeypatch.setattr("fwdi.cluster_ops.shutil.which", lambda name: "/usr/bin/ssh" if name == "ssh" else None)
-    monkeypatch.setattr(
-        "fwdi.cluster_ops.os.kill", lambda pid, _sig: (killed_pids.append(pid), alive_pids.discard(pid))
-    )
+    monkeypatch.setattr("fwdi.cluster_ops.os.kill", _fake_kill)
 
     started = start_cluster_tunnel(
         "clu-private-demo",

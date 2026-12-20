@@ -194,6 +194,18 @@ fwdi apps channels list "$APP_SLUG"
 fwdi agent traces list
 fwdi vector-maps jobs create --scope vault_chunks --method pca
 fwdi vector-maps query "$MAP_ID" --query "indemnity cap"
+
+# Model Factory Auto-Training, Artifacts & Compute Validation/Lifecycle
+fwdi train dataset-imports preview --spec-file import_spec.json
+fwdi train auto preview --spec-file auto_spec.json
+fwdi train artifacts list
+fwdi train scoreboard "$JOB_ID"
+fwdi traces export-rollouts --source inference --target-dataset rl-rollouts-v1
+fwdi clusters create --name dedicated-b200 --gpu b200 --gpus 8 --term-months 12
+fwdi clusters storage update "$CLUSTER_ID" --storage-tier rapid_zonal_elastic
+fwdi clusters firewall update "$CLUSTER_ID" --cidr 198.51.100.0/24
+fwdi clusters upgrade paths "$CLUSTER_ID" --track lts
+fwdi clusters validation list "$CLUSTER_ID"
 ```
 
 ### Local small-test & remote-parity emulator (`$0` cloud burn)

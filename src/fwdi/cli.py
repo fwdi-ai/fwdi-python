@@ -27,6 +27,7 @@ from fwdi._cli_phase1_local import (
     handle_phase1_command,
     register_phase1_and_local_parsers,
 )
+from fwdi._cli_phase2 import handle_phase2_command, register_phase2_parsers
 from fwdi.client import ForwardClient, _default_grid_base_url
 from fwdi.cluster_ops import (
     DEFAULT_GOOGLE_OIDC_ISSUER,
@@ -74,6 +75,7 @@ from fwdi.helm_preflight import (
 )
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, compute_coverage_scorecard
 from fwdi.qualification import evaluate_release_qualification, render_scorecard_markdown
+from fwdi.secops import handle_secops_command, register_secops_parsers
 from fwdi.workspace_ops import (
     ALLOWED_NAMESPACE_ROLES,
     build_addon_lifecycle_plan,
@@ -95,7 +97,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.6.0"
+    __version__ = "0.7.0"
 
 DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
 DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL
@@ -1824,6 +1826,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_yld_pn_ct.add_argument(
         "--input", dest="input_path", required=True, help="JSON file with 4-Gate certification inputs"
     )
+    p_yld_pn_wd = yld_pn_sub.add_parser(
+        "withdraw",
+        help="Withdraw and deregister an enrolled Mode 2 partner supply node",
+    )
+    p_yld_pn_wd.add_argument("node_id", help="Partner supply node ID to withdraw")
+    p_yld_pn_wd.add_argument(
+        "--profile",
+        dest="profile",
+        default=argparse.SUPPRESS,
+        help="Named local workspace profile from ~/.forward/config.json (env: FORWARD_PROFILE)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--base-url",
+        dest="base_url",
+        default=argparse.SUPPRESS,
+        help="Override Inference API base URL (default: https://api.fwdi.ai)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--grid-url",
+        dest="grid_url",
+        default=argparse.SUPPRESS,
+        help="Override Control Plane base URL (default: https://bff.fwdi.ai)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--api-key",
+        dest="api_key",
+        default=argparse.SUPPRESS,
+        help="Override Forward API key (env: FWDI_API_KEY, FORWARD_API_KEY or FORLEX_API_KEY)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--grid-token",
+        dest="grid_token",
+        default=argparse.SUPPRESS,
+        help="Optional Console session token for organization admin mutations",
+    )
+    p_yld_pn_wd.add_argument(
+        "--org-id",
+        dest="org_id",
+        default=argparse.SUPPRESS,
+        help="Optional organization ID (env: FORWARD_ORG_ID)",
+    )
 
     # marketplace (FCLI-16)
     p_mkt = sub.add_parser(
@@ -1924,6 +1967,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     register_phase1_and_local_parsers(sub, tpl_sub=tpl_sub, apps_sub=apps_sub, agt_sub=agt_sub)
+    register_phase2_parsers(
+        trn_sub=trn_sub,
+        trn_ds_sub=trn_ds_sub,
+        trc_sub=trc_sub,
+        clu_sub=clu_sub,
+        clu_val_sub=clu_val_sub,
+    )
+    register_secops_parsers(sub)
 
     return parser
 
@@ -3054,6 +3105,14 @@ def _run_parsed_args(
         phase1_res = handle_phase1_command(args, client=client, idem_key=idem_key)
         if phase1_res is not None:
             return phase1_res
+
+        phase2_res = handle_phase2_command(args, client=client, idem_key=idem_key)
+        if phase2_res is not None:
+            return phase2_res
+
+        secops_res = handle_secops_command(args, client=client, idem_key=idem_key)
+        if secops_res is not None:
+            return secops_res
 
         if args.command == "agent":
             if args.action == "catalog":
@@ -4210,6 +4269,8 @@ def _run_parsed_args(
                             "4-Gate attestation remains externally verified."
                         ),
                     }
+                if args.partner_action == "withdraw":
+                    return client.withdraw_partner_node(args.node_id)
 
         if args.command == "marketplace":
             if args.action == "listings":
