@@ -1701,6 +1701,572 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Forward Architect, Agent Studio & Reimaginer (`FCLI-20a` / `managed_agents_suite.py`) ---
+
+    def get_architect_workspace(self, *, persona_id: str | None = None, demo: bool = False) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if persona_id:
+            params["personaId"] = persona_id
+        if demo:
+            params["demo"] = "true"
+        r = self._grid_client.get("/v1/agents/architect/workspace", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def create_architect_plan(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/agents/architect/plan", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def build_architect_app(self, spec: Mapping[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/agents/architect/build", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def get_architect_admin_insights(self, *, demo: bool = False) -> dict[str, Any]:
+        params = {"demo": "true"} if demo else None
+        r = self._grid_client.get("/v1/agents/architect/admin/insights", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_studio_workspace(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/studio/workspace")
+        r.raise_for_status()
+        return r.json()
+
+    def list_studio_connectors(self) -> list[dict[str, Any]]:
+        r = self._grid_client.get("/v1/agents/studio/connectors")
+        r.raise_for_status()
+        data = r.json()
+        return data if isinstance(data, list) else list(data.get("connectors") or [])
+
+    def connect_studio_connector(
+        self,
+        provider_id: str,
+        *,
+        scopes: list[str] | None = None,
+        redirect_uri: str | None = None,
+        broker_tier: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if scopes is not None:
+            body["scopes"] = scopes
+        if redirect_uri:
+            body["redirectUri"] = redirect_uri
+        if broker_tier:
+            body["brokerTier"] = broker_tier
+        r = self._grid_client.post(f"/v1/agents/studio/connectors/{provider_id}:connect", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def complete_studio_connector(self, connection_id: str, *, state: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/studio/connectors/{connection_id}:complete", json={"state": state})
+        r.raise_for_status()
+        return r.json()
+
+    def disconnect_studio_connector(self, connection_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/studio/connectors/{connection_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def generate_studio_flow(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/agents/studio/flows:generate", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def save_studio_flow(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/agents/studio/flows", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def validate_studio_flow(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/agents/studio/flows:validate", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def publish_studio_flow(
+        self,
+        flow_id: str,
+        *,
+        simulation_run_id: str,
+        release_notes: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"simulationRunId": simulation_run_id}
+        if release_notes:
+            body["releaseNotes"] = release_notes
+        r = self._grid_client.post(f"/v1/agents/studio/flows/{flow_id}:publish", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def get_studio_flow_version(self, flow_id: str, version: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/studio/flows/{flow_id}/versions/{version}")
+        r.raise_for_status()
+        return r.json()
+
+    def update_studio_guardrail_policy(
+        self,
+        *,
+        name: str = "enterprise_default_policy",
+        apply_on: str = "input_and_output",
+        enabled_guardrails: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body = {
+            "name": name,
+            "applyOn": apply_on,
+            "enabledGuardrails": dict(enabled_guardrails or {}),
+        }
+        r = self._grid_client.put("/v1/agents/studio/guardrails/policy", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def test_studio_guardrails(
+        self,
+        sample_text: str,
+        *,
+        policy: Mapping[str, Any] | None = None,
+        tool_action: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"sampleText": sample_text}
+        if policy is not None:
+            body["policy"] = dict(policy)
+        if tool_action is not None:
+            body["toolAction"] = dict(tool_action)
+        r = self._grid_client.post("/v1/agents/studio/guardrails:test", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def run_studio_simulation(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/agents/studio/simulations:run", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def harden_studio_simulation(self, simulation_run_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/studio/simulations/{simulation_run_id}:harden")
+        r.raise_for_status()
+        return r.json()
+
+    def get_reimaginer_workspace(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/agents/reimaginer/workspace")
+        r.raise_for_status()
+        return r.json()
+
+    def create_reimaginer_engagement(
+        self,
+        spec: Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/agents/reimaginer/engagements", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def sign_off_reimaginer_stage(
+        self,
+        engagement_id: str,
+        *,
+        stage_id: str,
+        signer_name: str,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        body = {"stageId": stage_id, "signerName": signer_name, "notes": notes}
+        r = self._grid_client.post(f"/v1/agents/reimaginer/engagements/{engagement_id}:sign-off", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    # --- Templates, Installations, Packs & Rules of Engagement (`FCLI-20b` / `templates.py`) ---
+
+    def get_template(self, template_id: str, *, version: str | None = None) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        params = {"version": version} if version else None
+        r = self._grid_client.get(f"/v1/templates/{cleaned}", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def publish_template(
+        self,
+        spec: Mapping[str, Any],
+        *,
+        visibility: str = "tenant_private",
+        run_eval_gate: bool = True,
+    ) -> dict[str, Any]:
+        body = {"spec": dict(spec), "visibility": visibility, "runEvalGate": bool(run_eval_gate)}
+        r = self._grid_client.post("/v1/templates", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def instantiate_template(
+        self,
+        template_id: str,
+        spec: Mapping[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post(f"/v1/templates/{cleaned}:instantiate", json=dict(spec or {}), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def revoke_template_version(self, template_id: str, *, version: str, reason: str) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        r = self._grid_client.post(f"/v1/templates/{cleaned}:revoke", json={"version": version, "reason": reason})
+        r.raise_for_status()
+        return r.json()
+
+    def list_template_installations(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/templates/installations")
+        r.raise_for_status()
+        return r.json()
+
+    def get_template_installation(self, installation_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/templates/installations/{installation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def upgrade_template_installation(
+        self,
+        installation_id: str,
+        *,
+        target_version: str,
+        parameter_overrides: Mapping[str, Any] | None = None,
+        guardrail_overrides: Mapping[str, Any] | None = None,
+        roe_attestation_id: str | None = None,
+        run_eval_gate: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "targetVersion": target_version,
+            "parameterOverrides": dict(parameter_overrides or {}),
+            "runEvalGate": bool(run_eval_gate),
+        }
+        if guardrail_overrides is not None:
+            body["guardrailOverrides"] = dict(guardrail_overrides)
+        if roe_attestation_id:
+            body["roeAttestationId"] = roe_attestation_id
+        r = self._grid_client.post(f"/v1/templates/installations/{installation_id}:upgrade", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def rollback_template_installation(
+        self,
+        installation_id: str,
+        *,
+        reason: str = "operator_requested_rollback",
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/templates/installations/{installation_id}:rollback",
+            json={"reason": reason},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def submit_secops_shadow_feedback(self, installation_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/templates/installations/{installation_id}/secops-shadow:feedback",
+            json=dict(payload),
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def get_installation_roe(self, installation_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/templates/installations/{installation_id}/roe")
+        r.raise_for_status()
+        return r.json()
+
+    def request_installation_roe(self, installation_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/templates/installations/{installation_id}/roe:request",
+            json=dict(payload),
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def attest_installation_roe(self, installation_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/templates/installations/{installation_id}/roe:attest",
+            json=dict(payload),
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def revoke_installation_roe(self, installation_id: str, *, reason: str) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/templates/installations/{installation_id}/roe:revoke",
+            json={"reason": reason},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def request_template_roe(self, template_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        r = self._grid_client.post(f"/v1/templates/{cleaned}:roe-request", json=dict(payload))
+        r.raise_for_status()
+        return r.json()
+
+    def attest_template_roe(self, template_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        r = self._grid_client.post(f"/v1/templates/{cleaned}:roe-attest", json=dict(payload))
+        r.raise_for_status()
+        return r.json()
+
+    def get_roe_request(self, request_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/templates/roe/requests/{request_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_roe_attestation(self, attestation_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/templates/roe/{attestation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def revoke_roe_attestation(self, attestation_id: str, *, reason: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/templates/roe/{attestation_id}:revoke", json={"reason": reason})
+        r.raise_for_status()
+        return r.json()
+
+    def list_roe_audit_receipts(
+        self,
+        attestation_id: str,
+        *,
+        run_id: str | None = None,
+        temporal_workflow_id: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if run_id:
+            params["runId"] = run_id
+        if temporal_workflow_id:
+            params["temporalWorkflowId"] = temporal_workflow_id
+        r = self._grid_client.get(f"/v1/templates/roe/{attestation_id}/audit-receipts", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    # --- Hosted Apps Channels, Guest HITL, Embed, MCP, Traces & Rollback (`FCLI-20b` / `hosted_apps.py`) ---
+
+    def create_hosted_app(self, spec: Mapping[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/agents/apps", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def run_hosted_app(
+        self,
+        slug: str,
+        *,
+        prompt: str,
+        thread_id: str | None = None,
+        parameters: Mapping[str, Any] | None = None,
+        requested_tool: str | None = None,
+        require_approval: bool = False,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "prompt": prompt,
+            "parameters": dict(parameters or {}),
+            "requireApproval": bool(require_approval),
+        }
+        if thread_id:
+            body["threadId"] = thread_id
+        if requested_tool:
+            body["requestedTool"] = requested_tool
+        r = self._grid_client.post(f"/v1/agents/apps/{slug}/run", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def mint_guest_hitl_link(
+        self,
+        slug: str,
+        *,
+        approval_id: str,
+        ttl_seconds: int = 3600,
+        reviewer_email: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"approvalId": approval_id, "ttlSeconds": ttl_seconds}
+        if reviewer_email:
+            body["reviewerEmail"] = reviewer_email
+        r = self._grid_client.post(f"/v1/agents/apps/{slug}/guest-hitl-links", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def decide_guest_hitl(
+        self,
+        token: str,
+        *,
+        decision: str,
+        note: str | None = None,
+        decided_by: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"decision": decision}
+        if note is not None:
+            body["notes"] = note
+        if decided_by:
+            body["decidedBy"] = decided_by
+        r = self._grid_client.post(f"/v1/agents/apps/guest-hitl/{token}/decide", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def list_app_channels(self, slug: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/apps/{slug}/channels")
+        r.raise_for_status()
+        return r.json()
+
+    def upsert_app_channel(
+        self,
+        slug: str,
+        *,
+        channel_type: str,
+        enabled: bool = True,
+        config: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body = {"channelType": channel_type, "enabled": bool(enabled), "config": dict(config or {})}
+        r = self._grid_client.post(f"/v1/agents/apps/{slug}/channels", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def toggle_app_cron_channel(self, slug: str, *, paused: bool) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/apps/{slug}/channels/cron/toggle", json={"paused": bool(paused)})
+        r.raise_for_status()
+        return r.json()
+
+    def delete_app_channel(self, slug: str, channel_type: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/agents/apps/{slug}/channels/{channel_type}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_app_embed_metadata(
+        self,
+        slug: str,
+        *,
+        embed_token: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if embed_token:
+            headers["X-Forward-Embed-Token"] = embed_token
+        if origin:
+            headers["Origin"] = origin
+        r = self._grid_client.get(f"/v1/agents/apps/{slug}/embed", headers=headers or None)
+        r.raise_for_status()
+        return r.json()
+
+    def run_app_embed(
+        self,
+        slug: str,
+        *,
+        prompt: str,
+        embed_token: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if embed_token:
+            headers["X-Forward-Embed-Token"] = embed_token
+        if origin:
+            headers["Origin"] = origin
+        r = self._grid_client.post(
+            f"/v1/agents/apps/{slug}/embed/run",
+            json={"prompt": prompt},
+            headers=headers or None,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def get_app_embed_run(
+        self,
+        slug: str,
+        run_id: str,
+        *,
+        embed_token: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if embed_token:
+            headers["X-Forward-Embed-Token"] = embed_token
+        if origin:
+            headers["Origin"] = origin
+        r = self._grid_client.get(f"/v1/agents/apps/{slug}/embed/runs/{run_id}", headers=headers or None)
+        r.raise_for_status()
+        return r.json()
+
+    def call_app_mcp(self, slug: str, rpc_payload: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/apps/{slug}/mcp", json=dict(rpc_payload))
+        r.raise_for_status()
+        return r.json()
+
+    def list_agent_traces(
+        self,
+        *,
+        artifact_id: str | None = None,
+        artifact_kind: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if artifact_id:
+            params["artifactId"] = artifact_id
+        if artifact_kind:
+            params["artifactKind"] = artifact_kind
+        r = self._grid_client.get("/v1/agents/traces", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def propose_trace_correction(self, trace_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/traces/{trace_id}/correct", json=dict(payload))
+        r.raise_for_status()
+        return r.json()
+
+    def promote_trace_correction(
+        self,
+        correction_id: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/agents/corrections/{correction_id}/promote", json=dict(payload or {}))
+        r.raise_for_status()
+        return r.json()
+
+    def list_flow_versions(self, flow_id: str, *, artifact_kind: str | None = None) -> dict[str, Any]:
+        params = {"artifactKind": artifact_kind} if artifact_kind else None
+        r = self._grid_client.get(f"/v1/agents/flows/{flow_id}/versions", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def rollback_flow_version(
+        self,
+        flow_id: str,
+        target_version: int,
+        *,
+        artifact_kind: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"artifactKind": artifact_kind} if artifact_kind else None
+        r = self._grid_client.post(f"/v1/agents/flows/{flow_id}/rollback/{target_version}", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    # --- 3D Vector Maps (`FCLI-20b` / `vector_maps.py`) ---
+
+    def create_vector_map_job(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/agents/vector-maps/jobs", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_vector_map_job(self, job_id: str, *, source_backend: str | None = None) -> dict[str, Any]:
+        params = {"source_backend": source_backend} if source_backend else None
+        r = self._grid_client.get(f"/v1/agents/vector-maps/jobs/{job_id}", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_vector_map_points(self, map_id: str, *, response_format: str = "json") -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/agents/vector-maps/{map_id}/points", params={"format": response_format})
+        r.raise_for_status()
+        if response_format == "binary":
+            return {"mapId": map_id, "format": "binary", "byteLength": len(r.content)}
+        return r.json()
+
+    def query_vector_map_point(self, map_id: str, *, query: str, top_k: int = 10) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/agents/vector-maps/{map_id}/query-point",
+            json={"query": query, "top_k": int(top_k)},
+        )
+        r.raise_for_status()
+        return r.json()
+
     def close(self) -> None:
         self._client.close()
         self._grid_client.close()
@@ -2457,6 +3023,236 @@ class AsyncForwardClient:
         """Poll a managed add-on lifecycle operation receipt."""
         r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/addons/operations/{operation_id}")
         _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
+        return r.json()
+
+    # --- Forward Architect, Agent Studio, Reimaginer, Templates/RoE, Hosted Apps & Vector Maps (`FCLI-20`) ---
+
+    async def get_architect_workspace(self, *, persona_id: str | None = None, demo: bool = False) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if persona_id:
+            params["personaId"] = persona_id
+        if demo:
+            params["demo"] = "true"
+        r = await self._grid_client.get("/v1/agents/architect/workspace", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    async def create_architect_plan(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/agents/architect/plan", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def build_architect_app(
+        self, spec: Mapping[str, Any], *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/agents/architect/build", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_architect_admin_insights(self, *, demo: bool = False) -> dict[str, Any]:
+        params = {"demo": "true"} if demo else None
+        r = await self._grid_client.get("/v1/agents/architect/admin/insights", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_studio_workspace(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/agents/studio/workspace")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_studio_connectors(self) -> list[dict[str, Any]]:
+        r = await self._grid_client.get("/v1/agents/studio/connectors")
+        r.raise_for_status()
+        data = r.json()
+        return data if isinstance(data, list) else list(data.get("connectors") or [])
+
+    async def connect_studio_connector(
+        self,
+        provider_id: str,
+        *,
+        scopes: list[str] | None = None,
+        redirect_uri: str | None = None,
+        broker_tier: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if scopes is not None:
+            body["scopes"] = scopes
+        if redirect_uri:
+            body["redirectUri"] = redirect_uri
+        if broker_tier:
+            body["brokerTier"] = broker_tier
+        r = await self._grid_client.post(f"/v1/agents/studio/connectors/{provider_id}:connect", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def complete_studio_connector(self, connection_id: str, *, state: str) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/agents/studio/connectors/{connection_id}:complete", json={"state": state}
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def disconnect_studio_connector(self, connection_id: str) -> dict[str, Any]:
+        r = await self._grid_client.delete(f"/v1/agents/studio/connectors/{connection_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def generate_studio_flow(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/agents/studio/flows:generate", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def save_studio_flow(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/agents/studio/flows", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def validate_studio_flow(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/agents/studio/flows:validate", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def publish_studio_flow(
+        self, flow_id: str, *, simulation_run_id: str, release_notes: str | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"simulationRunId": simulation_run_id}
+        if release_notes:
+            body["releaseNotes"] = release_notes
+        r = await self._grid_client.post(f"/v1/agents/studio/flows/{flow_id}:publish", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_studio_flow_version(self, flow_id: str, version: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/agents/studio/flows/{flow_id}/versions/{version}")
+        r.raise_for_status()
+        return r.json()
+
+    async def update_studio_guardrail_policy(
+        self,
+        *,
+        name: str = "enterprise_default_policy",
+        apply_on: str = "input_and_output",
+        enabled_guardrails: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body = {"name": name, "applyOn": apply_on, "enabledGuardrails": dict(enabled_guardrails or {})}
+        r = await self._grid_client.put("/v1/agents/studio/guardrails/policy", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def test_studio_guardrails(
+        self,
+        sample_text: str,
+        *,
+        policy: Mapping[str, Any] | None = None,
+        tool_action: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"sampleText": sample_text}
+        if policy is not None:
+            body["policy"] = dict(policy)
+        if tool_action is not None:
+            body["toolAction"] = dict(tool_action)
+        r = await self._grid_client.post("/v1/agents/studio/guardrails:test", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def run_studio_simulation(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/agents/studio/simulations:run", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def harden_studio_simulation(self, simulation_run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/agents/studio/simulations/{simulation_run_id}:harden")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_reimaginer_workspace(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/agents/reimaginer/workspace")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_reimaginer_engagement(
+        self, spec: Mapping[str, Any], *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/agents/reimaginer/engagements", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def sign_off_reimaginer_stage(
+        self, engagement_id: str, *, stage_id: str, signer_name: str, notes: str = ""
+    ) -> dict[str, Any]:
+        body = {"stageId": stage_id, "signerName": signer_name, "notes": notes}
+        r = await self._grid_client.post(f"/v1/agents/reimaginer/engagements/{engagement_id}:sign-off", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_template(self, template_id: str, *, version: str | None = None) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        params = {"version": version} if version else None
+        r = await self._grid_client.get(f"/v1/templates/{cleaned}", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def publish_template(
+        self, spec: Mapping[str, Any], *, visibility: str = "tenant_private", run_eval_gate: bool = True
+    ) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            "/v1/templates",
+            json={"spec": dict(spec), "visibility": visibility, "runEvalGate": bool(run_eval_gate)},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def instantiate_template(
+        self, template_id: str, spec: Mapping[str, Any] | None = None, *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        cleaned = template_id.lstrip("/")
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post(f"/v1/templates/{cleaned}:instantiate", json=dict(spec or {}), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_template_installations(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/templates/installations")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_template_installation(self, installation_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/templates/installations/{installation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_hosted_app(self, spec: Mapping[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/agents/apps", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def run_hosted_app(self, slug: str, *, prompt: str, require_approval: bool = False) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/agents/apps/{slug}/run",
+            json={"prompt": prompt, "requireApproval": bool(require_approval)},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def create_vector_map_job(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/agents/vector-maps/jobs", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_vector_map_job(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/agents/vector-maps/jobs/{job_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def query_vector_map_point(self, map_id: str, *, query: str, top_k: int = 10) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/agents/vector-maps/{map_id}/query-point",
+            json={"query": query, "top_k": int(top_k)},
+        )
+        r.raise_for_status()
         return r.json()
 
     async def aclose(self) -> None:

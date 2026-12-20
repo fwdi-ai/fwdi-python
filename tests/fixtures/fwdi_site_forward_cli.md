@@ -189,6 +189,78 @@ forward reseller allocations list
 forward qualify docs-parity
 ```
 
+## Agent Factory, Reimaginer, and 3D Vector Maps
+
+Operate Forward Architect, Agent Studio, Reimaginer (RADAR), template installations & Dual-Approval Rules of Engagement (RoE), hosted apps, and 3D Vector Maps end to end:
+
+```bash
+# Forward Architect & Agent Studio
+forward architect workspace
+forward architect plan --prompt "Automate AP invoice triage"
+forward architect build --prompt "Automate AP invoice triage"
+forward architect insights
+forward studio workspace
+forward studio connectors list
+forward studio flows generate --prompt "Triage support escalations"
+forward studio flows save --file flow.json
+forward studio flows validate --file flow.json
+forward studio simulations run --target-id "$FLOW_ID" --target-name "Triage Flow"
+forward studio simulations harden "$SIM_RUN_ID"
+forward studio flows publish "$FLOW_ID" --simulation-run-id "$SIM_RUN_ID" --release-notes "v1.0"
+forward studio guardrails set --name enterprise_default_policy
+forward studio guardrails test --text "Contact alice@example.com"
+
+# Forward Reimaginer (RADAR engagements & stage sign-offs)
+forward reimaginer workspace
+forward reimaginer engagements create --process-name "Invoice Reconciliation" --department Finance --system sap
+forward reimaginer engagements sign-off "$ENGAGEMENT_ID" --stage research --signer "VP Finance"
+
+# Templates, Installations, RoE, Hosted Apps & 3D Vector Maps
+forward templates get "$TEMPLATE_ID"
+forward templates instantiate "$TEMPLATE_ID" --delivery-mode hosted_app
+forward templates installations list
+forward templates installations upgrade "$INSTALL_ID" --target-version 1.1.0
+forward templates installations rollback "$INSTALL_ID" --reason regression
+forward templates roe request --installation-id "$INSTALL_ID" --file roe.json
+forward templates roe attest --installation-id "$INSTALL_ID" --file roe.json
+forward templates roe audit-receipts "$ATTESTATION_ID"
+forward apps create --slug triage-bot --name "Triage Bot"
+forward apps run triage-bot --prompt "Investigate alert" --require-approval
+forward apps channels list triage-bot
+forward apps channels set triage-bot --type cron
+forward apps channels cron-toggle triage-bot --pause
+forward apps embed get triage-bot
+forward apps mcp triage-bot --method tools/list
+forward agent traces list
+forward agent traces correct "$TRACE_ID" --critique "Keep summary concise" --expected "1 sentence"
+forward agent corrections promote "$CORRECTION_ID"
+forward vector-maps jobs create --scope vault_chunks --method pca
+forward vector-maps points "$MAP_ID" --format json
+forward vector-maps query "$MAP_ID" --query "indemnity cap"
+```
+
+## Local small-test and remote-parity emulator
+
+Run `$0`-burn local tests across Model Factory, Agent Factory, Reimaginer, and Compute using identical schemas and receipts before promoting to remote `test` or `prod`:
+
+```bash
+forward local server --port 8787
+forward local dataset validate train.jsonl --task sft
+forward local env verify my_verifier.py --episodes 3
+forward local train --model open/qwen3.8-flash --method lora --steps 3
+forward local eval eval.jsonl --min-score 0.8
+forward local flow run flow.json --prompt "Post invoice 101" --hitl auto-approve
+forward local guardrails test --text "Contact alice@example.com"
+forward local roe-check roe.json --target-host api.staging.example --target-cidr 198.51.100.0/26
+forward local reimaginer shadow --baseline baseline.jsonl --candidate candidate.jsonl
+forward local sandbox create --name dev-sbx --runtime subprocess
+forward local sandbox exec "$LOCAL_SBX_ID" -- echo ready
+forward local sandbox snapshot "$LOCAL_SBX_ID" --name snap1
+forward local sandbox delete "$LOCAL_SBX_ID"
+forward local runs list
+forward local promote "$LOCAL_RUN_ID" --target test
+```
+
 ## Environment variables and troubleshooting
 
 | Variable | Purpose |

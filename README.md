@@ -166,14 +166,64 @@ cleanup even if the command fails. It defaults to `pytest -q`; pass an approved
 image and command as its two arguments to override them. Set `FWDI_SANDBOX_SNAPSHOT=1`
 only on runtimes with snapshot support.
 
+### Agent Factory, Reimaginer & 3D Vector Maps
+
+Operate Forward Architect, Agent Studio, Reimaginer (RADAR), template installations & Rules of Engagement (RoE), hosted apps, and 3D Vector Maps directly from `fwdi` / `forward`:
+
+```bash
+# Forward Architect & Agent Studio
+fwdi architect workspace
+fwdi architect plan --prompt "Automate AP invoice triage with CFO approval"
+fwdi studio workspace
+fwdi studio flows generate --prompt "Triage support escalations with guardrails"
+fwdi studio simulations run --target-id "$FLOW_ID" --target-name "Triage Flow"
+fwdi studio flows publish "$FLOW_ID" --simulation-run-id "$SIM_RUN_ID" --release-notes "v1.0"
+fwdi studio guardrails test --text "Contact alice@example.com"
+
+# Forward Reimaginer (RADAR FDE engagements & stage sign-offs)
+fwdi reimaginer workspace
+fwdi reimaginer engagements create --process-name "Invoice Reconciliation" --department Finance --system sap
+fwdi reimaginer engagements sign-off "$ENGAGEMENT_ID" --stage research --signer "VP Finance"
+
+# Templates, Installations, Rules of Engagement (RoE), Hosted Apps & Vector Maps
+fwdi templates installations list
+fwdi templates roe request --installation-id "$INSTALL_ID" --file roe.json
+fwdi templates roe attest --installation-id "$INSTALL_ID" --file roe.json
+fwdi apps run "$APP_SLUG" --prompt "Investigate anomaly" --require-approval
+fwdi apps channels list "$APP_SLUG"
+fwdi agent traces list
+fwdi vector-maps jobs create --scope vault_chunks --method pca
+fwdi vector-maps query "$MAP_ID" --query "indemnity cap"
+```
+
+### Local small-test & remote-parity emulator (`$0` cloud burn)
+
+Test datasets, verifiers, micro-training, Studio flows, guardrails, RoE scopes, Reimaginer shadow diffs, and sandboxes locally — or start the in-process multi-tenant mock server (`fwdi.testing.LocalForwardServer`) — before promoting to remote `test` or `prod`:
+
+```bash
+fwdi local server --port 8787
+fwdi local dataset validate train.jsonl --task sft
+fwdi local env verify my_verifier.py --episodes 3
+fwdi local train --model open/qwen3.8-flash --method lora --steps 3
+fwdi local eval eval.jsonl --min-score 0.8
+fwdi local flow run flow.json --prompt "Post invoice 101" --hitl auto-approve
+fwdi local guardrails test --text "Contact alice@example.com"
+fwdi local roe-check roe.json --target-host api.staging.example --target-cidr 198.51.100.0/26
+fwdi local reimaginer shadow --baseline baseline.jsonl --candidate candidate.jsonl
+fwdi local sandbox create --name dev-sbx --runtime subprocess
+fwdi local sandbox exec "$LOCAL_SBX_ID" -- echo ready
+fwdi local runs list
+fwdi local promote "$LOCAL_RUN_ID" --target test
+```
+
 ## Python SDK
 
 ```python
-from fwdi import ForwardClient
+from fwdi import ForwardClient, LocalForwardServer
 
-with ForwardClient(base_url="https://api.fwdi.ai", api_key="fwk_...") as client:
-    models = client.list_models()
-    print(models)
+with LocalForwardServer() as srv:
+    with ForwardClient(base_url=srv.base_url, api_key=srv.org_a_owner_key, grid_base_url=srv.base_url, grid_token=srv.org_a_owner_key, org_id=srv.org_a_id) as client:
+        print(client.list_models())
 ```
 
 ## License
