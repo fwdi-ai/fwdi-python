@@ -1,0 +1,1125 @@
+"""Zero-dependency in-process local Forward API contract emulator (`FCLI-22a`).
+
+Usage in pytest / SDK development::
+
+    from fwdi import ForwardClient
+    from fwdi.testing import LocalForwardServer
+
+    with LocalForwardServer() as srv:
+        client = ForwardClient(
+            api_key=srv.org_a_owner_key,
+            base_url=srv.base_url,
+            grid_url=srv.base_url,
+            grid_token=srv.org_a_owner_key,
+            org_id=srv.org_a_id,
+        )
+        assert client.health()["status"] == "ok"
+
+Or launch from the CLI::
+
+    fwdi local server --port 8787
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from fwdi.helm_preflight import MANAGED_ADDON_SUMMARY
+from fwdi.local_emulator import evaluate_local_guardrails, evaluate_local_roe
+
+_MANAGED_ADDONS_BY_ID: dict[str, dict[str, Any]] = {str(item["addonId"]): item for item in MANAGED_ADDON_SUMMARY}
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _canonical_hash(obj: Any) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+class _LocalForwardState:
+    """Thread-safe multi-tenant state backing `LocalForwardServer`."""
+
+    def __init__(
+        self,
+        *,
+        record_path: Path | None = None,
+        replay_path: Path | None = None,
+    ) -> None:
+        self.lock = threading.Lock()
+        self.record_path = record_path
+        self.replay_path = replay_path
+        self.replay_entries: list[dict[str, Any]] = []
+        if replay_path and replay_path.is_file():
+            for line in replay_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    self.replay_entries.append(json.loads(line))
+        self.replay_cursor: dict[tuple[str, str], int] = {}
+
+        # Default isolated 2-org synthetic identities for instant local multi-tenant testing.
+        self.tokens: dict[str, dict[str, str]] = {
+            "fwk_local_org_a_owner": {"org_id": "org_local_a", "user_id": "usr_local_a_owner", "role": "owner"},
+            "fwk_local_org_a_member": {"org_id": "org_local_a", "user_id": "usr_local_a_member", "role": "member"},
+            "fwk_local_org_b_owner": {"org_id": "org_local_b", "user_id": "usr_local_b_owner", "role": "owner"},
+        }
+
+        self.idempotency: dict[tuple[str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
+        self.support_requests: dict[str, dict[str, dict[str, Any]]] = {}
+        self.files: dict[str, dict[str, dict[str, Any]]] = {}
+        self.training_jobs: dict[str, dict[str, dict[str, Any]]] = {}
+        self.sandboxes: dict[str, dict[str, dict[str, Any]]] = {}
+        self.clusters: dict[str, dict[str, dict[str, Any]]] = {
+            "org_local_a": {
+                "clu_local_a_01": {
+                    "id": "clu_local_a_01",
+                    "name": "local-emulated-b200-a",
+                    "region": "us-central1",
+                    "status": "ACTIVE",
+                    "environment": "test",
+                    "organizationId": "org_local_a",
+                }
+            },
+            "org_local_b": {
+                "clu_local_b_01": {
+                    "id": "clu_local_b_01",
+                    "name": "local-emulated-b200-b",
+                    "region": "us-central1",
+                    "status": "ACTIVE",
+                    "environment": "test",
+                    "organizationId": "org_local_b",
+                }
+            },
+        }
+        self.cluster_addons: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+        self.cluster_delegations: dict[str, dict[str, dict[str, Any]]] = {}
+
+        # Agent Factory + Reimaginer state per tenant
+        self.architect_plans: dict[str, list[dict[str, Any]]] = {}
+        self.architect_apps: dict[str, list[dict[str, Any]]] = {}
+        self.studio_flows: dict[str, dict[str, dict[str, Any]]] = {}
+        self.studio_versions: dict[str, dict[str, dict[str, Any]]] = {}
+        self.studio_connectors: dict[str, dict[str, dict[str, Any]]] = {}
+        self.studio_policies: dict[str, dict[str, Any]] = {}
+        self.studio_simulations: dict[str, dict[str, dict[str, Any]]] = {}
+        self.reimaginer_engagements: dict[str, dict[str, dict[str, Any]]] = {}
+        self.templates: dict[str, dict[str, dict[str, Any]]] = {}
+        self.template_installations: dict[str, dict[str, dict[str, Any]]] = {}
+        self.roe_requests: dict[str, dict[str, dict[str, Any]]] = {}
+        self.roe_attestations: dict[str, dict[str, dict[str, Any]]] = {}
+        self.hosted_apps: dict[str, dict[str, dict[str, Any]]] = {}
+        self.app_approvals: dict[str, dict[str, dict[str, Any]]] = {}
+        self.app_channels: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+        self.agent_traces: dict[str, dict[str, dict[str, Any]]] = {}
+        self.trace_corrections: dict[str, dict[str, dict[str, Any]]] = {}
+        self.vector_map_jobs: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def authenticate(self, headers: Mapping[str, str]) -> dict[str, str] | None:
+        auth = headers.get("Authorization") or headers.get("authorization") or ""
+        token = ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+        if not token:
+            token = (headers.get("X-Api-Key") or headers.get("x-api-key") or "").strip()
+        if not token:
+            return None
+        identity = self.tokens.get(token)
+        if identity is None:
+            return None
+        requested_org = (headers.get("X-Organization-Id") or headers.get("x-organization-id") or "").strip()
+        if requested_org and requested_org != identity["org_id"]:
+            return None
+        return identity
+
+    def record(self, method: str, path: str, status: int, response: Any) -> None:
+        if self.record_path is None:
+            return
+        self.record_path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"timestamp": _now_iso(), "method": method, "path": path, "status": status, "response": response}
+        with self.record_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, sort_keys=True) + "\n")
+
+    def maybe_replay(self, method: str, path: str) -> tuple[int, Any] | None:
+        if not self.replay_entries:
+            return None
+        matching = [e for e in self.replay_entries if e.get("method") == method and e.get("path") == path]
+        if not matching:
+            return None
+        key = (method, path)
+        idx = self.replay_cursor.get(key, 0)
+        chosen = matching[min(idx, len(matching) - 1)]
+        self.replay_cursor[key] = idx + 1
+        return int(chosen.get("status", 200)), chosen.get("response", {})
+
+    def check_idempotency(
+        self,
+        *,
+        org_id: str,
+        method: str,
+        path: str,
+        idem_key: str | None,
+        payload: Any,
+    ) -> tuple[int, dict[str, Any]] | None:
+        if not idem_key:
+            return None
+        slot = (org_id, method, path, idem_key)
+        existing = self.idempotency.get(slot)
+        if existing is None:
+            return None
+        prev_hash, prev_status, prev_body = existing
+        if prev_hash != _canonical_hash(payload):
+            return 409, {
+                "detail": {
+                    "code": "IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD",
+                    "message": "Idempotency-Key was already used with a different request payload.",
+                }
+            }
+        replayed = dict(prev_body)
+        replayed["idempotentReplay"] = True
+        return prev_status, replayed
+
+    def store_idempotency(
+        self,
+        *,
+        org_id: str,
+        method: str,
+        path: str,
+        idem_key: str | None,
+        payload: Any,
+        status: int,
+        body: dict[str, Any],
+    ) -> None:
+        if idem_key:
+            self.idempotency[(org_id, method, path, idem_key)] = (_canonical_hash(payload), status, dict(body))
+
+
+def _dispatch(
+    state: _LocalForwardState,
+    method: str,
+    raw_path: str,
+    headers: Mapping[str, str],
+    body: dict[str, Any],
+) -> tuple[int, Any]:
+    parsed = urlparse(raw_path)
+    path = unquote(parsed.path).rstrip("/") or "/"
+    query = parse_qs(parsed.query)
+
+    if path == "/health":
+        return 200, {"status": "ok", "service": "fwdi-local-emulator", "mode": "local"}
+
+    replayed = state.maybe_replay(method, path)
+    if replayed is not None:
+        return replayed
+
+    ident = state.authenticate(headers)
+    if ident is None:
+        return 401, {"detail": "Authentication required"}
+    org_id = ident["org_id"]
+    user_id = ident["user_id"]
+    role = ident["role"]
+    is_admin = role in {"owner", "admin"}
+    idem_key = (headers.get("Idempotency-Key") or headers.get("idempotency-key") or "").strip() or None
+
+    # --- Gateway / Inference / Models ---
+    if method == "GET" and path == "/v1/models":
+        return 200, {
+            "object": "list",
+            "data": [
+                {"id": "open/qwen3.8-flash", "object": "model", "owned_by": "forward-local"},
+                {"id": "open/llama-3.3-70b-instruct", "object": "model", "owned_by": "forward-local"},
+            ],
+        }
+    if method == "POST" and path == "/v1/chat/completions":
+        msgs = body.get("messages") or []
+        last_user = next((m.get("content", "") for m in reversed(msgs) if isinstance(m, dict)), "")
+        model = str(body.get("model") or "open/qwen3.8-flash")
+        return 200, {
+            "id": f"chatcmpl_local_{uuid.uuid4().hex[:10]}",
+            "object": "chat.completion",
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": f"[local-emulator:{model}] Echo: {str(last_user)[:200]}",
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 16, "total_tokens": 28},
+        }
+
+    # --- Support Requests (ENG-9252 parity) ---
+    if path == "/v1/support/requests":
+        org_map = state.support_requests.setdefault(org_id, {})
+        if method == "GET":
+            items = list(org_map.values())
+            return 200, {"requests": items, "count": len(items)}
+        if method == "POST":
+            hit = state.check_idempotency(org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body)
+            if hit is not None:
+                return hit
+            rid = f"scr_local_{uuid.uuid4().hex[:12]}"
+            rec = {
+                "id": rid,
+                "receiptId": rid,
+                "organizationId": org_id,
+                "userId": user_id,
+                "subject": str(body.get("subject") or ""),
+                "message": str(body.get("message") or ""),
+                "severity": str(body.get("severity") or "normal"),
+                "status": "queued",
+                "source": "forward_cli",
+                "idempotentReplay": False,
+                "createdAt": _now_iso(),
+            }
+            org_map[rid] = rec
+            state.store_idempotency(
+                org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body, status=201, body=rec
+            )
+            return 201, rec
+    if method == "GET" and path.startswith("/v1/support/requests/"):
+        rid = path.rsplit("/", 1)[-1]
+        found_sup = state.support_requests.get(org_id, {}).get(rid)
+        if found_sup is None:
+            return 404, {"detail": {"code": "support_request_not_found"}}
+        return 200, found_sup
+
+    # --- Training Jobs ---
+    if path == "/v1/training/jobs":
+        tmap = state.training_jobs.setdefault(org_id, {})
+        if method == "GET":
+            return 200, {"jobs": list(tmap.values())}
+        if method == "POST":
+            hit = state.check_idempotency(org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body)
+            if hit is not None:
+                return hit
+            jid = f"trn_local_{uuid.uuid4().hex[:10]}"
+            job = {
+                "id": jid,
+                "organizationId": org_id,
+                "status": "succeeded",
+                "baseModel": body.get("baseModel") or body.get("model") or "open/qwen3.8-flash",
+                "method": body.get("method") or "lora",
+                "createdAt": _now_iso(),
+            }
+            tmap[jid] = job
+            state.store_idempotency(
+                org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body, status=201, body=job
+            )
+            return 201, job
+    if method == "GET" and path.startswith("/v1/training/jobs/"):
+        jid = path.split("/")[4]
+        found_job = state.training_jobs.get(org_id, {}).get(jid)
+        if found_job is None:
+            return 404, {"detail": "Training job not found"}
+        return 200, found_job
+
+    # --- Architect (/v1/agents/architect/*) ---
+    if path == "/v1/agents/architect/workspace" and method == "GET":
+        return 200, {
+            "organizationId": org_id,
+            "personas": [{"id": "ops_architect", "name": "Operations Architect"}],
+            "plans": state.architect_plans.get(org_id, []),
+            "apps": state.architect_apps.get(org_id, []),
+        }
+    if path == "/v1/agents/architect/plan" and method == "POST":
+        plan = {
+            "planId": f"archplan_{uuid.uuid4().hex[:10]}",
+            "organizationId": org_id,
+            "prompt": body.get("prompt") or "",
+            "buildMode": body.get("buildMode") or "guided",
+            "questions": ["Confirm target SLA and human-approval boundary."],
+            "prd": {"title": f"Agent Plan: {str(body.get('prompt') or 'Workflow')[:48]}", "status": "draft"},
+            "createdAt": _now_iso(),
+        }
+        state.architect_plans.setdefault(org_id, []).append(plan)
+        return 200, plan
+    if path == "/v1/agents/architect/build" and method == "POST":
+        flow_id = f"flow_{uuid.uuid4().hex[:8]}"
+        app_rec = {
+            "appId": f"archapp_{uuid.uuid4().hex[:10]}",
+            "flowId": flow_id,
+            "organizationId": org_id,
+            "name": str(body.get("prompt") or "Architect Built App")[:64],
+            "status": "ready",
+            "createdAt": _now_iso(),
+        }
+        state.architect_apps.setdefault(org_id, []).append(app_rec)
+        state.studio_flows.setdefault(org_id, {})[flow_id] = {
+            "id": flow_id,
+            "name": app_rec["name"],
+            "nodes": [{"id": "start", "type": "agent", "name": "architect_agent"}],
+            "edges": [],
+            "origin": "architect",
+        }
+        return 200, app_rec
+    if path == "/v1/agents/architect/admin/insights" and method == "GET":
+        apps = state.architect_apps.get(org_id, [])
+        return 200, {"organizationId": org_id, "totalApps": len(apps), "opportunities": []}
+
+    # --- Studio (/v1/agents/studio/*) ---
+    if path == "/v1/agents/studio/workspace" and method == "GET":
+        return 200, {
+            "organizationId": org_id,
+            "flows": list(state.studio_flows.get(org_id, {}).values()),
+            "connectors": list(state.studio_connectors.get(org_id, {}).values()),
+            "guardrailPolicy": state.studio_policies.get(org_id)
+            or {"name": "enterprise_default_policy", "applyOn": "input_and_output", "enabledGuardrails": {}},
+            "simulations": list(state.studio_simulations.get(org_id, {}).values()),
+        }
+    if path == "/v1/agents/studio/connectors" and method == "GET":
+        return 200, list(state.studio_connectors.get(org_id, {}).values())
+    if path.startswith("/v1/agents/studio/connectors/") and path.endswith(":connect") and method == "POST":
+        provider_id = path[len("/v1/agents/studio/connectors/") : -len(":connect")]
+        cid = f"conn_{uuid.uuid4().hex[:10]}"
+        conn = {
+            "connectionId": cid,
+            "providerId": provider_id,
+            "status": "pending",
+            "state": f"st_{uuid.uuid4().hex[:8]}",
+            "scopes": body.get("scopes") or [],
+            "organizationId": org_id,
+        }
+        state.studio_connectors.setdefault(org_id, {})[cid] = conn
+        return 200, conn
+    if path.startswith("/v1/agents/studio/connectors/") and path.endswith(":complete") and method == "POST":
+        cid = path[len("/v1/agents/studio/connectors/") : -len(":complete")]
+        found_conn = state.studio_connectors.get(org_id, {}).get(cid)
+        if found_conn is None:
+            return 404, {"detail": "connector_not_found"}
+        found_conn["status"] = "connected"
+        found_conn["completedAt"] = _now_iso()
+        return 200, found_conn
+    if path.startswith("/v1/agents/studio/connectors/") and method == "DELETE":
+        cid = path.rsplit("/", 1)[-1]
+        if cid not in state.studio_connectors.get(org_id, {}):
+            return 404, {"detail": "connector_not_found"}
+        del state.studio_connectors[org_id][cid]
+        return 200, {"connectionId": cid, "disconnected": True}
+    if path == "/v1/agents/studio/flows:generate" and method == "POST":
+        fid = str(body.get("flowId") or f"flow_{uuid.uuid4().hex[:8]}")
+        flow = {
+            "id": fid,
+            "name": str(body.get("name") or body.get("prompt") or "Generated Flow")[:64],
+            "nodes": [
+                {"id": "n1", "type": "agent", "name": "planner"},
+                {"id": "n2", "type": "tool", "name": "execute"},
+            ],
+            "edges": [{"source": "n1", "target": "n2"}],
+            "origin": "studio_ai",
+        }
+        state.studio_flows.setdefault(org_id, {})[fid] = flow
+        return 200, flow
+    if path == "/v1/agents/studio/flows" and method == "POST":
+        fid = str(body.get("id") or f"flow_{uuid.uuid4().hex[:8]}")
+        flow = {
+            "id": fid,
+            "name": str(body.get("name") or fid),
+            "nodes": list(body.get("nodes") or []),
+            "edges": list(body.get("edges") or []),
+            "origin": str(body.get("origin") or "studio"),
+            "deploymentTopology": str(body.get("deploymentTopology") or "forward_cloud"),
+        }
+        state.studio_flows.setdefault(org_id, {})[fid] = flow
+        return 200, {"flow": flow, "valid": True}
+    if path == "/v1/agents/studio/flows:validate" and method == "POST":
+        nodes = list(body.get("nodes") or [])
+        return 200, {"valid": len(nodes) > 0, "nodeCount": len(nodes), "warnings": []}
+    if path.startswith("/v1/agents/studio/flows/") and path.endswith(":publish") and method == "POST":
+        fid = path[len("/v1/agents/studio/flows/") : -len(":publish")]
+        found_flow = state.studio_flows.get(org_id, {}).get(fid)
+        if found_flow is None:
+            return 404, {"detail": f"flow not found: {fid}"}
+        ver = "v1"
+        published: dict[str, Any] = {
+            "flowId": fid,
+            "version": ver,
+            "simulationRunId": body.get("simulationRunId"),
+            "releaseNotes": body.get("releaseNotes"),
+            "publishedAt": _now_iso(),
+            "flow": found_flow,
+        }
+        state.studio_versions.setdefault(org_id, {})[f"{fid}:{ver}"] = published
+        return 200, published
+    if path.startswith("/v1/agents/studio/flows/") and "/versions/" in path and method == "GET":
+        rest = path[len("/v1/agents/studio/flows/") :]
+        fid, ver = rest.split("/versions/", 1)
+        found_ver = state.studio_versions.get(org_id, {}).get(f"{fid}:{ver}")
+        if found_ver is None:
+            return 404, {"detail": "published_version_not_found"}
+        return 200, found_ver
+    if path == "/v1/agents/studio/guardrails/policy" and method == "PUT":
+        pol: dict[str, Any] = {
+            "name": str(body.get("name") or "enterprise_default_policy"),
+            "applyOn": str(body.get("applyOn") or "input_and_output"),
+            "enabledGuardrails": dict(body.get("enabledGuardrails") or {}),
+            "updatedAt": _now_iso(),
+        }
+        state.studio_policies[org_id] = pol
+        return 200, pol
+    if path == "/v1/agents/studio/guardrails:test" and method == "POST":
+        test_pol = body.get("policy") or state.studio_policies.get(org_id)
+        return 200, evaluate_local_guardrails(
+            str(body.get("sampleText") or ""),
+            policy=test_pol if isinstance(test_pol, Mapping) else None,
+            tool_action=body.get("toolAction") if isinstance(body.get("toolAction"), Mapping) else None,
+        )
+    if path == "/v1/agents/studio/simulations:run" and method == "POST":
+        sim_id = f"sim_{uuid.uuid4().hex[:10]}"
+        sim: dict[str, Any] = {
+            "simulationRunId": sim_id,
+            "targetId": body.get("targetId"),
+            "targetName": body.get("targetName"),
+            "scenarioCount": int(body.get("scenarioCount") or 18),
+            "passRate": 1.0,
+            "status": "passed",
+            "createdAt": _now_iso(),
+        }
+        state.studio_simulations.setdefault(org_id, {})[sim_id] = sim
+        return 200, sim
+    if path.startswith("/v1/agents/studio/simulations/") and path.endswith(":harden") and method == "POST":
+        sim_id = path[len("/v1/agents/studio/simulations/") : -len(":harden")]
+        found_sim = state.studio_simulations.get(org_id, {}).get(sim_id)
+        if found_sim is None:
+            return 404, {"detail": "simulation_not_found"}
+        found_sim["hardened"] = True
+        found_sim["hardenedAt"] = _now_iso()
+        return 200, found_sim
+
+    # --- Reimaginer (/v1/agents/reimaginer/*) ---
+    if path == "/v1/agents/reimaginer/workspace" and method == "GET":
+        return 200, {
+            "organizationId": org_id,
+            "methodology": "RADAR",
+            "stages": ["research", "architect", "demonstrate", "activate", "run"],
+            "engagements": list(state.reimaginer_engagements.get(org_id, {}).values()),
+        }
+    if path == "/v1/agents/reimaginer/engagements" and method == "POST":
+        eid = f"reim_{uuid.uuid4().hex[:10]}"
+        eng: dict[str, Any] = {
+            "engagementId": eid,
+            "id": eid,
+            "organizationId": org_id,
+            "processName": str(body.get("processName") or ""),
+            "department": str(body.get("department") or "Operations"),
+            "businessOwner": str(body.get("businessOwner") or "Operations Owner"),
+            "entryRamp": str(body.get("entryRamp") or "prototype_72h"),
+            "activeStage": "research",
+            "signOffs": [],
+            "createdAt": _now_iso(),
+        }
+        state.reimaginer_engagements.setdefault(org_id, {})[eid] = eng
+        return 201, eng
+    if path.startswith("/v1/agents/reimaginer/engagements/") and path.endswith(":sign-off") and method == "POST":
+        eid = path[len("/v1/agents/reimaginer/engagements/") : -len(":sign-off")]
+        found_eng = state.reimaginer_engagements.get(org_id, {}).get(eid)
+        if found_eng is None:
+            return 404, {"detail": "reimaginer_engagement_not_found"}
+        signoff = {
+            "stageId": str(body.get("stageId") or "research"),
+            "signerName": str(body.get("signerName") or user_id),
+            "notes": str(body.get("notes") or ""),
+            "signedAt": _now_iso(),
+        }
+        signoffs: list[dict[str, Any]] = list(found_eng.get("signOffs") or [])
+        signoffs.append(signoff)
+        found_eng["signOffs"] = signoffs
+        return 200, found_eng
+
+    # --- Templates, Installations & RoE (/v1/templates/*) ---
+    if path == "/v1/templates":
+        tmap = state.templates.setdefault(org_id, {})
+        if method == "GET":
+            return 200, {"templates": list(tmap.values())}
+        if method == "POST":
+            spec = dict(body.get("spec") or {})
+            tid = str(spec.get("id") or f"org/{org_id}/tpl-{uuid.uuid4().hex[:6]}")
+            rec = {
+                "id": tid,
+                "version": str(spec.get("version") or "1.0.0"),
+                "visibility": body.get("visibility") or "tenant_private",
+                "spec": spec,
+                "revoked": False,
+            }
+            tmap[tid] = rec
+            return 201, rec
+    if path == "/v1/templates/installations" and method == "GET":
+        return 200, {"installations": list(state.template_installations.get(org_id, {}).values())}
+    if path.startswith("/v1/templates/installations/"):
+        rest = path[len("/v1/templates/installations/") :]
+        if rest.endswith(":upgrade") and method == "POST":
+            iid = rest[: -len(":upgrade")]
+            inst = state.template_installations.get(org_id, {}).get(iid)
+            if inst is None:
+                return 404, {"detail": "Template installation not found"}
+            inst["previousVersion"] = inst["version"]
+            inst["version"] = str(body.get("targetVersion") or inst["version"])
+            return 200, inst
+        if rest.endswith(":rollback") and method == "POST":
+            iid = rest[: -len(":rollback")]
+            inst = state.template_installations.get(org_id, {}).get(iid)
+            if inst is None:
+                return 404, {"detail": "Template installation not found"}
+            inst["version"] = inst.get("previousVersion") or inst["version"]
+            inst["rolledBackReason"] = body.get("reason")
+            return 200, inst
+        if rest.endswith("/secops-shadow:feedback") and method == "POST":
+            iid = rest[: -len("/secops-shadow:feedback")]
+            inst = state.template_installations.get(org_id, {}).get(iid)
+            if inst is None:
+                return 404, {"detail": "Template installation not found"}
+            return 201, {"installationId": iid, "recorded": True, "feedback": body}
+        if rest.endswith("/roe") and method == "GET":
+            iid = rest[: -len("/roe")]
+            att = next(
+                (a for a in state.roe_attestations.get(org_id, {}).values() if a.get("installationId") == iid), None
+            )
+            if att is None:
+                return 404, {"detail": "roe_not_found"}
+            return 200, att
+        if rest.endswith("/roe:request") and method == "POST":
+            iid = rest[: -len("/roe:request")]
+            req_id = f"roereq_{uuid.uuid4().hex[:10]}"
+            rec = {
+                "requestId": req_id,
+                "installationId": iid,
+                "tenantId": org_id,
+                "requestedBy": user_id,
+                "status": "pending",
+                **body,
+            }
+            state.roe_requests.setdefault(org_id, {})[req_id] = rec
+            return 201, rec
+        if rest.endswith("/roe:attest") and method == "POST":
+            iid = rest[: -len("/roe:attest")]
+            check = evaluate_local_roe(
+                {
+                    **body,
+                    "requestedBy": body.get("requestedBy") or "requester@local",
+                    "approvedBy": body.get("approvedBy") or user_id,
+                }
+            )
+            if not check["allowed"]:
+                return 422, {"detail": {"code": "ROE_VALIDATION_FAILED", "violations": check["violations"]}}
+            aid = f"roeatt_{uuid.uuid4().hex[:10]}"
+            att = {"attestationId": aid, "installationId": iid, "tenantId": org_id, "active": True, **body}
+            state.roe_attestations.setdefault(org_id, {})[aid] = att
+            return 201, att
+        if rest.endswith("/roe:revoke") and method == "POST":
+            iid = rest[: -len("/roe:revoke")]
+            att = next(
+                (a for a in state.roe_attestations.get(org_id, {}).values() if a.get("installationId") == iid), None
+            )
+            if att is None:
+                return 404, {"detail": "roe_not_found"}
+            att["active"] = False
+            att["revocationReason"] = body.get("reason")
+            return 200, att
+        if method == "GET":
+            inst = state.template_installations.get(org_id, {}).get(rest)
+            if inst is None:
+                return 404, {"detail": "Template installation not found"}
+            return 200, inst
+    if path.startswith("/v1/templates/roe/requests/") and method == "GET":
+        rid = path.rsplit("/", 1)[-1]
+        found_roe_req = state.roe_requests.get(org_id, {}).get(rid)
+        if found_roe_req is None:
+            return 404, {"detail": "roe_request_not_found"}
+        return 200, found_roe_req
+    if path.startswith("/v1/templates/roe/") and path.endswith("/audit-receipts") and method == "GET":
+        aid = path[len("/v1/templates/roe/") : -len("/audit-receipts")]
+        if aid not in state.roe_attestations.get(org_id, {}):
+            return 404, {"detail": "roe_attestation_not_found"}
+        return 200, {"attestationId": aid, "receipts": []}
+    if path.startswith("/v1/templates/roe/") and path.endswith(":revoke") and method == "POST":
+        aid = path[len("/v1/templates/roe/") : -len(":revoke")]
+        att = state.roe_attestations.get(org_id, {}).get(aid)
+        if att is None:
+            return 404, {"detail": "roe_attestation_not_found"}
+        att["active"] = False
+        att["revocationReason"] = body.get("reason")
+        return 200, att
+    if path.startswith("/v1/templates/roe/") and method == "GET":
+        aid = path.rsplit("/", 1)[-1]
+        att = state.roe_attestations.get(org_id, {}).get(aid)
+        if att is None:
+            return 404, {"detail": "roe_attestation_not_found"}
+        return 200, att
+    if path.startswith("/v1/templates/"):
+        rest = path[len("/v1/templates/") :]
+        if rest.endswith(":dry-run") and method == "POST":
+            tid = rest[: -len(":dry-run")]
+            return 200, {"templateId": tid, "valid": True, "estimatedWorstCaseAcu": 1.25}
+        if rest.endswith(":instantiate") and method == "POST":
+            tid = rest[: -len(":instantiate")]
+            iid = f"inst_{uuid.uuid4().hex[:10]}"
+            inst = {
+                "installationId": iid,
+                "id": iid,
+                "templateId": tid,
+                "version": str(body.get("version") or "1.0.0"),
+                "tenantId": org_id,
+                "status": "active",
+            }
+            state.template_installations.setdefault(org_id, {})[iid] = inst
+            return 201, inst
+        if rest.endswith(":revoke") and method == "POST":
+            tid = rest[: -len(":revoke")]
+            return 200, {"templateId": tid, "revoked": True, "version": body.get("version")}
+        if rest.endswith(":roe-request") and method == "POST":
+            tid = rest[: -len(":roe-request")]
+            rid = f"roereq_{uuid.uuid4().hex[:10]}"
+            rec = {
+                "requestId": rid,
+                "templateId": tid,
+                "tenantId": org_id,
+                "requestedBy": user_id,
+                "status": "pending",
+                **body,
+            }
+            state.roe_requests.setdefault(org_id, {})[rid] = rec
+            return 201, rec
+        if rest.endswith(":roe-attest") and method == "POST":
+            tid = rest[: -len(":roe-attest")]
+            aid = f"roeatt_{uuid.uuid4().hex[:10]}"
+            att = {"attestationId": aid, "templateId": tid, "tenantId": org_id, "active": True, **body}
+            state.roe_attestations.setdefault(org_id, {})[aid] = att
+            return 201, att
+        if method == "GET":
+            tpl = state.templates.get(org_id, {}).get(rest)
+            if tpl is None:
+                return 404, {"detail": "Template not found"}
+            return 200, tpl
+
+    # --- Hosted Apps, Channels, Traces, Rollback (/v1/agents/apps*, /v1/agents/traces*, /v1/agents/flows*) ---
+    if path == "/v1/agents/apps":
+        amap = state.hosted_apps.setdefault(org_id, {})
+        if method == "GET":
+            return 200, {"apps": list(amap.values())}
+        if method == "POST":
+            slug = str(body.get("slug") or "")
+            if not slug:
+                return 422, {"detail": "slug is required"}
+            app = {
+                "slug": slug,
+                "name": str(body.get("name") or slug),
+                "organizationId": org_id,
+                "status": "active",
+                "version": 1,
+                **body,
+            }
+            amap[slug] = app
+            return 201, app
+    if path.startswith("/v1/agents/apps/guest-hitl/") and path.endswith("/decide") and method == "POST":
+        token = path[len("/v1/agents/apps/guest-hitl/") : -len("/decide")]
+        return 200, {"token": token, "decision": body.get("decision"), "status": "decided"}
+    if path.startswith("/v1/agents/apps/"):
+        parts = path[len("/v1/agents/apps/") :].split("/")
+        slug = parts[0]
+        found_app = state.hosted_apps.get(org_id, {}).get(slug)
+        if found_app is None:
+            return 404, {"detail": "hosted_app_not_found"}
+        if len(parts) == 1 and method == "GET":
+            return 200, found_app
+        if len(parts) == 2 and parts[1] == "run" and method == "POST":
+            tid = f"trc_{uuid.uuid4().hex[:10]}"
+            trace = {
+                "traceId": tid,
+                "slug": slug,
+                "organizationId": org_id,
+                "prompt": body.get("prompt"),
+                "status": "completed",
+                "output": f"[local-app:{slug}] ok",
+            }
+            state.agent_traces.setdefault(org_id, {})[tid] = trace
+            if body.get("requireApproval"):
+                aid = f"apr_{uuid.uuid4().hex[:8]}"
+                state.app_approvals.setdefault(org_id, {})[aid] = {
+                    "approvalId": aid,
+                    "slug": slug,
+                    "status": "pending",
+                    "traceId": tid,
+                }
+                trace["approvalId"] = aid
+                trace["status"] = "awaiting_approval"
+            return 200, trace
+        if len(parts) == 2 and parts[1] == "approvals" and method == "GET":
+            items = [a for a in state.app_approvals.get(org_id, {}).values() if a.get("slug") == slug]
+            return 200, {"approvals": items}
+        if len(parts) == 4 and parts[1] == "approvals" and parts[3] == "decide" and method == "POST":
+            aid = parts[2]
+            apr = state.app_approvals.get(org_id, {}).get(aid)
+            if apr is None:
+                return 404, {"detail": "approval_not_found"}
+            apr["status"] = "approved" if body.get("decision") == "approve" else "rejected"
+            return 200, apr
+        if len(parts) == 2 and parts[1] == "guest-hitl-links" and method == "POST":
+            return 201, {
+                "token": f"ghitl_{uuid.uuid4().hex}",
+                "approvalId": body.get("approvalId"),
+                "ttlSeconds": body.get("ttlSeconds", 3600),
+            }
+        if len(parts) == 2 and parts[1] == "channels":
+            cmap = state.app_channels.setdefault(org_id, {}).setdefault(slug, {})
+            if method == "GET":
+                return 200, {"channels": list(cmap.values())}
+            if method == "POST":
+                ctype = str(body.get("channelType") or "webhook")
+                cmap[ctype] = {
+                    "channelType": ctype,
+                    "enabled": bool(body.get("enabled", True)),
+                    "config": dict(body.get("config") or {}),
+                }
+                return 201, cmap[ctype]
+        if (
+            len(parts) == 4
+            and parts[1] == "channels"
+            and parts[2] == "cron"
+            and parts[3] == "toggle"
+            and method == "POST"
+        ):
+            return 200, {"slug": slug, "channelType": "cron", "paused": bool(body.get("paused"))}
+        if len(parts) == 3 and parts[1] == "channels" and method == "DELETE":
+            ctype = parts[2]
+            cmap = state.app_channels.get(org_id, {}).get(slug, {})
+            cmap.pop(ctype, None)
+            return 200, {"slug": slug, "channelType": ctype, "deleted": True}
+        if len(parts) == 2 and parts[1] == "embed" and method == "GET":
+            return 200, {"slug": slug, "embedEnabled": True}
+        if len(parts) == 3 and parts[1] == "embed" and parts[2] == "run" and method == "POST":
+            return 200, {
+                "runId": f"erun_{uuid.uuid4().hex[:10]}",
+                "slug": slug,
+                "status": "completed",
+                "output": f"[embed:{slug}] ok",
+            }
+        if len(parts) == 4 and parts[1] == "embed" and parts[2] == "runs" and method == "GET":
+            return 200, {"runId": parts[3], "slug": slug, "status": "completed"}
+        if len(parts) == 2 and parts[1] == "mcp" and method == "POST":
+            return 200, {"jsonrpc": "2.0", "id": body.get("id", 1), "result": {"tools": []}}
+
+    if path == "/v1/agents/traces" and method == "GET":
+        return 200, {"traces": list(state.agent_traces.get(org_id, {}).values())}
+    if path.startswith("/v1/agents/traces/") and path.endswith("/correct") and method == "POST":
+        tid = path[len("/v1/agents/traces/") : -len("/correct")]
+        if tid not in state.agent_traces.get(org_id, {}):
+            return 404, {"detail": "trace_not_found"}
+        cid = f"corr_{uuid.uuid4().hex[:10]}"
+        corr = {"correctionId": cid, "traceId": tid, "status": "proposed", **body}
+        state.trace_corrections.setdefault(org_id, {})[cid] = corr
+        return 201, corr
+    if path.startswith("/v1/agents/corrections/") and path.endswith("/promote") and method == "POST":
+        cid = path[len("/v1/agents/corrections/") : -len("/promote")]
+        found_corr = state.trace_corrections.get(org_id, {}).get(cid)
+        if found_corr is None:
+            return 404, {"detail": "correction_not_found"}
+        found_corr["status"] = "promoted"
+        return 200, found_corr
+    if path.startswith("/v1/agents/flows/") and path.endswith("/versions") and method == "GET":
+        fid = path[len("/v1/agents/flows/") : -len("/versions")]
+        return 200, {"flowId": fid, "versions": [{"version": 1, "active": True}]}
+    if path.startswith("/v1/agents/flows/") and "/rollback/" in path and method == "POST":
+        rest = path[len("/v1/agents/flows/") :]
+        fid, tver = rest.split("/rollback/", 1)
+        return 200, {"flowId": fid, "rolledBackToVersion": int(tver), "newVersion": int(tver) + 1}
+
+    # --- Vector Maps (/v1/agents/vector-maps/*) ---
+    if path == "/v1/agents/vector-maps/jobs" and method == "POST":
+        jid = f"vmap_{uuid.uuid4().hex[:10]}"
+        job = {
+            "jobId": jid,
+            "mapId": jid,
+            "status": "completed",
+            "organizationId": org_id,
+            "method": body.get("method", "pca"),
+            "pointCount": 2,
+        }
+        state.vector_map_jobs.setdefault(org_id, {})[jid] = job
+        return 202, job
+    if path.startswith("/v1/agents/vector-maps/jobs/") and method == "GET":
+        jid = path.rsplit("/", 1)[-1]
+        found_vm_job = state.vector_map_jobs.get(org_id, {}).get(jid)
+        if found_vm_job is None:
+            return 404, {"detail": "vector_map_job_not_found"}
+        return 200, found_vm_job
+    if path.startswith("/v1/agents/vector-maps/") and path.endswith("/points") and method == "GET":
+        mid = path[len("/v1/agents/vector-maps/") : -len("/points")]
+        if mid not in state.vector_map_jobs.get(org_id, {}):
+            return 404, {"detail": "vector_map_not_found"}
+        return 200, {
+            "mapId": mid,
+            "points": [{"id": "p1", "x": 0.1, "y": 0.2, "z": 0.3}, {"id": "p2", "x": -0.1, "y": 0.4, "z": -0.2}],
+        }
+    if path.startswith("/v1/agents/vector-maps/") and path.endswith("/query-point") and method == "POST":
+        mid = path[len("/v1/agents/vector-maps/") : -len("/query-point")]
+        if mid not in state.vector_map_jobs.get(org_id, {}):
+            return 404, {"detail": "vector_map_not_found"}
+        return 200, {
+            "mapId": mid,
+            "query": body.get("query"),
+            "x": 0.05,
+            "y": 0.15,
+            "z": 0.1,
+            "neighbors": [{"id": "p1", "score": 0.94}],
+        }
+
+    # --- Clusters, Managed Add-Ons & Delegations ---
+    if path == "/v1/clusters" and method == "GET":
+        return 200, {"clusters": list(state.clusters.get(org_id, {}).values())}
+    if path.startswith("/v1/clusters/"):
+        parts = path[len("/v1/clusters/") :].split("/")
+        clu_id = parts[0]
+        clu = state.clusters.get(org_id, {}).get(clu_id)
+        if clu is None:
+            return 404, {"detail": {"code": "CLUSTER_NOT_FOUND", "message": f"Cluster '{clu_id}' not found."}}
+        if len(parts) == 1 and method == "GET":
+            return 200, clu
+        if len(parts) == 2 and parts[1] == "addons" and method == "GET":
+            items = []
+            for aid, meta in sorted(_MANAGED_ADDONS_BY_ID.items()):
+                installed_row = state.cluster_addons.get(org_id, {}).get((clu_id, aid))
+                items.append(
+                    {
+                        "addonId": aid,
+                        "displayName": meta.get("displayName", aid),
+                        "version": meta["version"],
+                        "chartSha256": meta["chartSha256"],
+                        "imageDigest": meta["imageDigest"],
+                        "verifiedEnvironments": list(meta["verifiedEnvironments"]),
+                        "artifactVerified": True,
+                        "installed": bool(installed_row and installed_row.get("installed")),
+                        "installedVersion": installed_row.get("version") if installed_row else None,
+                    }
+                )
+            return 200, {
+                "clusterId": clu_id,
+                "organizationId": org_id,
+                "targetEnvironment": "test",
+                "addons": items,
+                "count": len(items),
+            }
+        if len(parts) == 3 and parts[1] == "addons" and ":" in parts[2] and method == "POST":
+            aid, act = parts[2].split(":", 1)
+            if act != "preview" and not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            if aid not in _MANAGED_ADDONS_BY_ID:
+                return 422, {"detail": {"code": "ADDON_NOT_PREAPPROVED", "addonId": aid}}
+            meta = _MANAGED_ADDONS_BY_ID[aid]
+            if act in {"enable", "upgrade", "rollback"}:
+                state.cluster_addons.setdefault(org_id, {})[(clu_id, aid)] = {
+                    "installed": True,
+                    "version": str(body.get("targetVersion") or meta["version"]),
+                }
+            elif act == "disable":
+                state.cluster_addons.setdefault(org_id, {})[(clu_id, aid)] = {"installed": False, "version": None}
+            return 200, {
+                "operationId": f"addonop_{aid}_{uuid.uuid4().hex[:8]}",
+                "clusterId": clu_id,
+                "addonId": aid,
+                "action": act,
+                "status": "preview_ready" if act == "preview" else "succeeded",
+                "targetVersion": str(body.get("targetVersion") or meta["version"]),
+                "artifactVerified": True,
+            }
+        if len(parts) >= 3 and parts[1] == "access" and parts[2] == "delegations":
+            dmap = state.cluster_delegations.setdefault(org_id, {})
+            if len(parts) == 3 and method == "GET":
+                ns_vals = query.get("namespace")
+                ns_filter = ns_vals[0] if ns_vals else None
+                delegs = [
+                    d
+                    for d in dmap.values()
+                    if d["clusterId"] == clu_id and (not ns_filter or d["namespace"] == ns_filter)
+                ]
+                return 200, {
+                    "clusterId": clu_id,
+                    "organizationId": org_id,
+                    "delegations": delegs,
+                    "count": len(delegs),
+                    "staticKubeconfigExportAllowed": False,
+                }
+            if len(parts) == 3 and method == "POST":
+                if not is_admin:
+                    return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+                did = f"del_{uuid.uuid4().hex[:10]}"
+                del_rec: dict[str, Any] = {
+                    "delegationId": did,
+                    "clusterId": clu_id,
+                    "subject": body.get("subject"),
+                    "namespace": body.get("namespace"),
+                    "role": body.get("role", "developer"),
+                    "status": "active",
+                }
+                dmap[did] = del_rec
+                return 201, {"delegation": del_rec}
+            if len(parts) == 4 and method == "DELETE":
+                if not is_admin:
+                    return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+                did = parts[3]
+                found_del = dmap.get(did)
+                if found_del is None:
+                    return 404, {"detail": "delegation_not_found"}
+                found_del["status"] = "revoked"
+                return 200, {"delegation": found_del}
+
+    # --- Sandboxes ---
+    if path == "/v1/sandboxes":
+        smap = state.sandboxes.setdefault(org_id, {})
+        if method == "GET":
+            return 200, {"sandboxes": list(smap.values())}
+        if method == "POST":
+            sid = f"sbx_local_{uuid.uuid4().hex[:10]}"
+            sbx_new: dict[str, Any] = {
+                "id": sid,
+                "name": body.get("name") or sid,
+                "status": "running",
+                "organizationId": org_id,
+            }
+            smap[sid] = sbx_new
+            return 201, sbx_new
+    if path.startswith("/v1/sandboxes/"):
+        parts = path[len("/v1/sandboxes/") :].split("/")
+        sid = parts[0]
+        found_sbx = state.sandboxes.get(org_id, {}).get(sid)
+        if found_sbx is None:
+            return 404, {"detail": "sandbox_not_found"}
+        if len(parts) == 1 and method == "GET":
+            return 200, found_sbx
+        if len(parts) == 1 and method == "DELETE":
+            del state.sandboxes[org_id][sid]
+            return 200, {"id": sid, "deleted": True}
+        if len(parts) == 2 and parts[1] == "exec" and method == "POST":
+            return 200, {
+                "sandboxId": sid,
+                "exitCode": 0,
+                "stdout": f"[local-emulator-sandbox] {body.get('command', '')}\n",
+                "stderr": "",
+            }
+
+    return 404, {"detail": f"Route not implemented in LocalForwardServer: {method} {path}"}
+
+
+class LocalForwardServer:
+    """In-process multi-tenant Forward Intelligence API contract emulator for local tests and CI."""
+
+    org_a_id = "org_local_a"
+    org_b_id = "org_local_b"
+    org_a_owner_key = "fwk_local_org_a_owner"
+    org_a_member_key = "fwk_local_org_a_member"
+    org_b_owner_key = "fwk_local_org_b_owner"
+
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        record_path: str | Path | None = None,
+        replay_path: str | Path | None = None,
+    ) -> None:
+        self.host = host
+        self.requested_port = port
+        self.state = _LocalForwardState(
+            record_path=Path(record_path) if record_path else None,
+            replay_path=Path(replay_path) if replay_path else None,
+        )
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def port(self) -> int:
+        if self._httpd is None:
+            return self.requested_port
+        return int(self._httpd.server_address[1])
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def start(self) -> LocalForwardServer:
+        state = self.state
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def _handle(self, method: str) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length) if length > 0 else b""
+                payload: dict[str, Any] = {}
+                if raw:
+                    try:
+                        parsed_body = json.loads(raw.decode("utf-8"))
+                        if isinstance(parsed_body, dict):
+                            payload = parsed_body
+                    except Exception:
+                        payload = {}
+                hdrs = {k: v for k, v in self.headers.items()}
+                with state.lock:
+                    status, resp_body = _dispatch(state, method, self.path, hdrs, payload)
+                    state.record(method, urlparse(self.path).path, status, resp_body)
+                encoded = json.dumps(resp_body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def do_GET(self) -> None:  # noqa: N802
+                self._handle("GET")
+
+            def do_POST(self) -> None:  # noqa: N802
+                self._handle("POST")
+
+            def do_PUT(self) -> None:  # noqa: N802
+                self._handle("PUT")
+
+            def do_PATCH(self) -> None:  # noqa: N802
+                self._handle("PATCH")
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                self._handle("DELETE")
+
+        self._httpd = ThreadingHTTPServer((self.host, self.requested_port), _Handler)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            self._thread = None
+
+    def serve_forever(self) -> None:
+        """Start and block until KeyboardInterrupt (used by `fwdi local server`)."""
+        self.start()
+        try:
+            while self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=0.5)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.stop()
+
+    def __enter__(self) -> LocalForwardServer:
+        return self.start()
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()
+
+
+__all__ = ["LocalForwardServer"]
