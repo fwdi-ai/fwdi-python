@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import time
+import urllib.parse
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -11,6 +13,21 @@ from typing import Any
 import httpx
 
 from fwdi import _connection
+
+_SAFE_PARTNER_NODE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:@+~-]{0,255}$")
+
+
+def _encode_partner_node_id(node_id: str) -> str:
+    """Validate a partner node identifier fail-closed and return its URL-encoded path segment."""
+    if not isinstance(node_id, str):
+        raise ValueError("INVALID_PARTNER_NODE_ID: node_id must be a non-empty string.")
+    if not node_id or not node_id.strip():
+        raise ValueError("INVALID_PARTNER_NODE_ID: node_id must be non-empty.")
+    if node_id != node_id.strip():
+        raise ValueError("INVALID_PARTNER_NODE_ID: node_id must not contain leading or trailing whitespace.")
+    if ".." in node_id or not _SAFE_PARTNER_NODE_ID_RE.fullmatch(node_id):
+        raise ValueError(f"INVALID_PARTNER_NODE_ID: unsafe or invalid partner node ID {node_id!r}.")
+    return urllib.parse.quote(node_id, safe="")
 
 
 def _raise_for_cluster_control_plane_status(resp: httpx.Response, *, feature_name: str) -> None:
@@ -783,6 +800,13 @@ class ForwardClient:
         r = self._grid_client.post(f"/v1/exchange/partner-nodes/{node_id}/heartbeat", json=spec)
         r.raise_for_status()
         return r.json()
+
+    def withdraw_partner_node(self, node_id: str) -> dict[str, Any]:
+        """Withdraw and deregister an enrolled Mode 2 partner supply node."""
+        encoded_id = _encode_partner_node_id(node_id)
+        r = self._grid_client.delete(f"/v1/exchange/partner-nodes/{encoded_id}")
+        r.raise_for_status()
+        return r.json() if r.content.strip() else {"id": node_id, "status": "withdrawn"}
 
     # --- Workspace Entitlements, Usage & Dedicated AI Clusters (ENG-9105 / DAC-17) ---
 
@@ -2458,6 +2482,15 @@ class AsyncForwardClient:
         r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/addons/operations/{operation_id}")
         _raise_for_cluster_control_plane_status(r, feature_name="MANAGED_ADDONS")
         return r.json()
+
+    # --- Forward 2.0 Elastic Yield Partner Supply ---
+
+    async def withdraw_partner_node(self, node_id: str) -> dict[str, Any]:
+        """Withdraw and deregister an enrolled Mode 2 partner supply node."""
+        encoded_id = _encode_partner_node_id(node_id)
+        r = await self._grid_client.delete(f"/v1/exchange/partner-nodes/{encoded_id}")
+        r.raise_for_status()
+        return r.json() if r.content.strip() else {"id": node_id, "status": "withdrawn"}
 
     async def aclose(self) -> None:
         await self._client.aclose()

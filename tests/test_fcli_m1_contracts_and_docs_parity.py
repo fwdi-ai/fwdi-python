@@ -16,6 +16,7 @@ from fwdi import (
     CUSTOMER_WORKFLOW_INVENTORY,
     CLIExitCode,
     ForwardClient,
+    __version__,
     cli_main,
     compute_coverage_scorecard,
     format_output,
@@ -44,10 +45,22 @@ _DOC_FILES = (
 )
 
 
-def _extract_cli_commands_from_markdown(text: str) -> list[str]:
+_MIN_VERSION_RE = re.compile(r"Available in `fwdi>=(\d+)\.(\d+)\.(\d+)`")
+
+
+def _parse_version_tuple(raw: str) -> tuple[int, int, int]:
+    nums = [int(part) for part in re.findall(r"\d+", raw)[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def _extract_cli_commands_from_markdown(text: str, *, current_version: str | None = None) -> list[str]:
     """Extract logical bash command invocations starting with `forward ` or `fwdi ` from fenced code blocks."""
     commands: list[str] = []
     in_bash = False
+    skip_future_section = False
+    current_tuple = _parse_version_tuple(current_version) if current_version else None
     buf = ""
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -55,9 +68,19 @@ def _extract_cli_commands_from_markdown(text: str) -> list[str]:
             if in_bash and buf:
                 commands.append(buf)
                 buf = ""
-            in_bash = line.startswith("```bash") or line.startswith("```sh")
+            in_bash = not skip_future_section and (line.startswith("```bash") or line.startswith("```sh"))
             continue
-        if not in_bash or not line or line.startswith("#"):
+        if not in_bash:
+            if line.startswith("## "):
+                skip_future_section = False
+            if current_tuple is not None:
+                ver_match = _MIN_VERSION_RE.search(line)
+                if ver_match is not None:
+                    min_tuple = (int(ver_match.group(1)), int(ver_match.group(2)), int(ver_match.group(3)))
+                    if current_tuple < min_tuple:
+                        skip_future_section = True
+            continue
+        if not line or line.startswith("#"):
             continue
         if buf:
             if line.endswith("\\"):
@@ -85,7 +108,10 @@ def test_fcli01_published_fwdi_site_docs_commands_100pct_parseable() -> None:
     for doc_name in _DOC_FILES:
         doc_path = _FWDI_SITE_DOCS / doc_name
         assert doc_path.is_file(), f"Missing doc file: {doc_path}"
-        cmds = _extract_cli_commands_from_markdown(doc_path.read_text(encoding="utf-8"))
+        cmds = _extract_cli_commands_from_markdown(
+            doc_path.read_text(encoding="utf-8"),
+            current_version=__version__,
+        )
         for raw_cmd in cmds:
             tokens = shlex.split(raw_cmd)
             assert tokens[0] in {"forward", "fwdi"}
