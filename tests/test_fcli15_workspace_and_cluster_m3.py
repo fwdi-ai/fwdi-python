@@ -92,10 +92,18 @@ def test_fcli15_keys_list_create_secret_file_rotate_and_revoke(tmp_path: Path) -
 def test_fcli15_key_rotation_retains_old_key_when_verification_fails_or_secret_missing() -> None:
     revoked_ids: list[str] = []
 
+    def _record_revoke(kid: str) -> dict[str, str]:
+        revoked_ids.append(kid)
+        return {"revoked": kid}
+
+    def _record_revoke_empty(kid: str) -> dict[str, str]:
+        revoked_ids.append(kid)
+        return {}
+
     res_fail = rotate_workspace_key(
         create_fn=lambda: {"id": "key_new", "name": "ci", "secret": "fwk_new_secret_123456"},
         verify_fn=lambda _s: (_ for _ in ()).throw(RuntimeError("401 unauthorized fwk_new_secret_123456")),
-        revoke_fn=lambda kid: (revoked_ids.append(kid), {"revoked": kid})[1],
+        revoke_fn=_record_revoke,
         old_key_id="key_old",
     )
     assert res_fail["status"] == "verification_failed_old_key_retained"
@@ -108,7 +116,7 @@ def test_fcli15_key_rotation_retains_old_key_when_verification_fails_or_secret_m
         rotate_workspace_key(
             create_fn=lambda: {"id": "key_lost", "name": "ci"},
             verify_fn=lambda _s: {"ok": True},
-            revoke_fn=lambda kid: (revoked_ids.append(kid), {})[1],
+            revoke_fn=_record_revoke_empty,
             old_key_id="key_old",
         )
     assert revoked_ids == []

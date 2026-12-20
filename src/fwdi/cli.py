@@ -1825,6 +1825,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_yld_pn_ct.add_argument(
         "--input", dest="input_path", required=True, help="JSON file with 4-Gate certification inputs"
     )
+    p_yld_pn_wd = yld_pn_sub.add_parser(
+        "withdraw",
+        help="Withdraw and deregister an enrolled Mode 2 partner supply node",
+    )
+    p_yld_pn_wd.add_argument("node_id", help="Partner supply node ID to withdraw")
+    p_yld_pn_wd.add_argument(
+        "--profile",
+        dest="profile",
+        default=argparse.SUPPRESS,
+        help="Named local workspace profile from ~/.forward/config.json (env: FORWARD_PROFILE)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--base-url",
+        dest="base_url",
+        default=argparse.SUPPRESS,
+        help="Override Inference API base URL (default: https://api.fwdi.ai)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--grid-url",
+        dest="grid_url",
+        default=argparse.SUPPRESS,
+        help="Override Control Plane base URL (default: https://bff.fwdi.ai)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--api-key",
+        dest="api_key",
+        default=argparse.SUPPRESS,
+        help="Override Forward API key (env: FWDI_API_KEY, FORWARD_API_KEY or FORLEX_API_KEY)",
+    )
+    p_yld_pn_wd.add_argument(
+        "--grid-token",
+        dest="grid_token",
+        default=argparse.SUPPRESS,
+        help="Optional Console session token for organization admin mutations",
+    )
+    p_yld_pn_wd.add_argument(
+        "--org-id",
+        dest="org_id",
+        default=argparse.SUPPRESS,
+        help="Optional organization ID (env: FORWARD_ORG_ID)",
+    )
 
     # marketplace (FCLI-16)
     p_mkt = sub.add_parser(
@@ -4216,6 +4257,8 @@ def _run_parsed_args(
                             "4-Gate attestation remains externally verified."
                         ),
                     }
+                if args.partner_action == "withdraw":
+                    return client.withdraw_partner_node(args.node_id)
 
         if args.command == "marketplace":
             if args.action == "listings":
