@@ -123,6 +123,17 @@ class _LocalForwardState:
         self.trace_corrections: dict[str, dict[str, dict[str, Any]]] = {}
         self.vector_map_jobs: dict[str, dict[str, dict[str, Any]]] = {}
 
+        # Phase 2: Model Factory Auto-Training, Artifacts & Compute Validation/Upgrades per tenant
+        self.dataset_imports: dict[str, dict[str, dict[str, Any]]] = {}
+        self.dataset_generations: dict[str, dict[str, dict[str, Any]]] = {}
+        self.dataset_policies: dict[str, dict[str, dict[str, Any]]] = {}
+        self.generation_runs: dict[str, dict[str, dict[str, Any]]] = {}
+        self.auto_plans: dict[str, dict[str, dict[str, Any]]] = {}
+        self.training_artifacts: dict[str, dict[str, dict[str, Any]]] = {}
+        self.activation_requests: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_validation_runs: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_upgrades: dict[str, dict[str, dict[str, Any]]] = {}
+
     def authenticate(self, headers: Mapping[str, str]) -> dict[str, str] | None:
         auth = headers.get("Authorization") or headers.get("authorization") or ""
         token = ""
@@ -319,10 +330,15 @@ def _dispatch(
             )
             return 201, job
     if method == "GET" and path.startswith("/v1/training/jobs/"):
-        jid = path.split("/")[4]
+        parts = path[len("/v1/training/jobs/") :].split("/")
+        jid = parts[0]
         found_job = state.training_jobs.get(org_id, {}).get(jid)
         if found_job is None:
             return 404, {"detail": "Training job not found"}
+        if len(parts) == 2 and parts[1] == "scoreboard":
+            return 200, {"jobId": jid, "meanScore": 0.91, "metrics": [{"name": "pass_at_1", "score": 0.91}]}
+        if len(parts) == 2 and parts[1] == "reward-curve":
+            return 200, {"jobId": jid, "points": [{"step": 1, "reward": 0.4}, {"step": 2, "reward": 0.85}]}
         return 200, found_job
 
     # --- Architect (/v1/agents/architect/*) ---
@@ -874,9 +890,37 @@ def _dispatch(
             "neighbors": [{"id": "p1", "score": 0.94}],
         }
 
-    # --- Clusters, Managed Add-Ons & Delegations ---
-    if path == "/v1/clusters" and method == "GET":
-        return 200, {"clusters": list(state.clusters.get(org_id, {}).values())}
+    # --- Clusters, Managed Add-Ons, Validation Runs, Upgrades & Delegations ---
+    if path == "/v1/clusters":
+        cmap = state.clusters.setdefault(org_id, {})
+        if method == "GET":
+            return 200, {"clusters": list(cmap.values())}
+        if method == "POST":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            cid = f"clu_local_{uuid.uuid4().hex[:8]}"
+            term = int(body.get("termMonths", 12))
+            sto_tier = str(body.get("storageTier") or "rapid_zonal_elastic")
+            lustre_on = bool(body.get("lustreEnabled", False))
+            clu_new: dict[str, Any] = {
+                "id": cid,
+                "name": str(body.get("name") or cid),
+                "acceleratorType": str(body.get("acceleratorType") or "b200"),
+                "requestedXpus": int(body.get("xpuCount") or 8),
+                "termMonths": term,
+                "region": str(body.get("region") or "us-central1"),
+                "isolationTier": str(body.get("isolationTier") or "dedicated_cluster"),
+                "storageTier": sto_tier,
+                "lustreEnabled": lustre_on,
+                "lustre": {"capacityGib": int(body.get("lustreCapacityGib") or 0) if lustre_on else 0},
+                "firewall": {"authorizedCidrs": [], "publicAccessEnabled": False},
+                "oikosContractId": f"gclu_contract_{cid}",
+                "status": "AWAITING_PREPAYMENT" if term > 0 else "ACTIVE",
+                "environment": "test",
+                "organizationId": org_id,
+            }
+            cmap[cid] = clu_new
+            return 200, clu_new
     if path.startswith("/v1/clusters/"):
         parts = path[len("/v1/clusters/") :].split("/")
         clu_id = parts[0]
@@ -885,6 +929,121 @@ def _dispatch(
             return 404, {"detail": {"code": "CLUSTER_NOT_FOUND", "message": f"Cluster '{clu_id}' not found."}}
         if len(parts) == 1 and method == "GET":
             return 200, clu
+        if len(parts) == 2 and parts[1] == "storage" and method in {"PATCH", "POST"}:
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            if "storageTier" in body:
+                clu["storageTier"] = body["storageTier"]
+            if "lustreEnabled" in body:
+                clu["lustreEnabled"] = bool(body["lustreEnabled"])
+            if "rapidCacheEnabled" in body:
+                clu["rapidCacheEnabled"] = bool(body["rapidCacheEnabled"])
+            if "lustreCapacityGib" in body:
+                clu.setdefault("lustre", {})["capacityGib"] = int(body["lustreCapacityGib"])
+            return 200, clu
+        if len(parts) == 2 and parts[1] == "firewall" and method in {"PUT", "POST"}:
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            clu["firewall"] = {
+                "authorizedCidrs": list(body.get("authorizedCidrs") or []),
+                "publicAccessEnabled": bool(body.get("publicAccessEnabled", False)),
+                "securityRiskAcknowledged": bool(body.get("securityRiskAcknowledged", False)),
+            }
+            return 200, {"clusterId": clu_id, "firewall": clu["firewall"], "status": "updated"}
+        if len(parts) == 2 and parts[1] == "upgrade-paths" and method == "GET":
+            return 200, {
+                "clusterId": clu_id,
+                "currentKubernetesVersion": "1.32.4",
+                "currentVClusterVersion": "0.37.9",
+                "paths": [{"track": "lts", "targetKubernetesVersion": "1.33.1", "targetVClusterVersion": "0.37.9"}],
+            }
+        if len(parts) == 2 and parts[1] == "upgrade" and method == "POST":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            op_id = f"upg_op_{uuid.uuid4().hex[:8]}"
+            upg_id = f"upg_{uuid.uuid4().hex[:8]}"
+            upg_rec: dict[str, Any] = {
+                "operationId": op_id,
+                "upgradeId": upg_id,
+                "clusterId": clu_id,
+                "status": "SUCCEEDED",
+                "targetKubernetesTrack": body.get("targetKubernetesTrack") or "lts",
+                "upgradeReceipt": {"upgradeId": upg_id, "snapshotCreated": True},
+            }
+            state.cluster_upgrades.setdefault(org_id, {})[op_id] = upg_rec
+            state.cluster_upgrades.setdefault(org_id, {})[upg_id] = upg_rec
+            return 200, upg_rec
+        if len(parts) == 4 and parts[1] == "upgrade" and parts[2] == "operations" and method == "GET":
+            op = state.cluster_upgrades.get(org_id, {}).get(parts[3])
+            if op is None or op["clusterId"] != clu_id:
+                return 404, {"detail": "upgrade_operation_not_found"}
+            return 200, op
+        if len(parts) == 4 and parts[1] == "upgrade" and parts[3] == "rollback" and method == "POST":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            upg = state.cluster_upgrades.get(org_id, {}).get(parts[2])
+            if upg is None or upg["clusterId"] != clu_id:
+                return 404, {"detail": "upgrade_not_found"}
+            upg["status"] = "ROLLED_BACK"
+            return 200, upg
+        if len(parts) >= 2 and parts[1] == "validation-runs":
+            vmap = state.cluster_validation_runs.setdefault(org_id, {})
+            if len(parts) == 2 and method == "GET":
+                runs = [r for r in vmap.values() if r["cluster_id"] == clu_id]
+                return 200, {"runs": runs, "allowed_actions": ["export", "create", "release", "deliver", "acknowledge"]}
+            if len(parts) == 2 and method == "POST":
+                if not is_admin:
+                    return 403, {"detail": "Validation reviewer authorization required"}
+                rid = f"val_{uuid.uuid4().hex[:10]}"
+                pkg_sha = hashlib.sha256(rid.encode("utf-8")).hexdigest()
+                run_rec: dict[str, Any] = {
+                    "run_id": rid,
+                    "cluster_id": clu_id,
+                    "organization_id": org_id,
+                    "customer_reference": body.get("customer_reference"),
+                    "contract_reference": body.get("contract_reference"),
+                    "status": "completed",
+                    "package_sha256": pkg_sha,
+                    "artifacts": [
+                        {
+                            "artifact_id": "art_summary",
+                            "name": "summary.json",
+                            "sha256": pkg_sha,
+                            "size_bytes": 64,
+                            "media_type": "application/json",
+                            "customer_visible": True,
+                        }
+                    ],
+                    "allowed_actions": ["export", "create", "release", "deliver", "acknowledge"],
+                }
+                vmap[rid] = run_rec
+                return 202, run_rec
+            rid = parts[2]
+            vrun = vmap.get(rid)
+            if vrun is None or vrun["cluster_id"] != clu_id:
+                return 404, {"detail": "Validation record not found"}
+            if len(parts) == 3 and method == "GET":
+                return 200, vrun
+            if len(parts) == 4 and parts[3] == "export" and method == "GET":
+                fmt = (query.get("format") or ["json"])[0]
+                return 200, {
+                    "run_id": rid,
+                    "cluster_id": clu_id,
+                    "format": fmt,
+                    "package_sha256": vrun["package_sha256"],
+                }
+            if len(parts) == 5 and parts[3] == "artifacts" and method == "GET":
+                return 200, {"artifact_id": parts[4], "run_id": rid, "verified": True}
+            if len(parts) == 4 and parts[3] == "handoff" and method == "POST":
+                vrun["handoff_state"] = body.get("action")
+                return 200, vrun
+            if len(parts) == 4 and parts[3] == "customer-acceptance" and method == "POST":
+                vrun["customer_acceptance_imported"] = True
+                vrun["imported_artifacts"] = sorted((body.get("artifacts") or {}).keys())
+                return 200, vrun
+            if len(parts) == 4 and parts[3] == "cancel" and method == "POST":
+                vrun["status"] = "cancelled"
+                return 200, vrun
         if len(parts) == 2 and parts[1] == "addons" and method == "GET":
             items = []
             for aid, meta in sorted(_MANAGED_ADDONS_BY_ID.items()):
@@ -972,6 +1131,233 @@ def _dispatch(
                     return 404, {"detail": "delegation_not_found"}
                 found_del["status"] = "revoked"
                 return 200, {"delegation": found_del}
+
+    # --- Phase 2: Model Factory Auto-Training, Artifacts & Traces Export ---
+    if path == "/v1/traces:export-rollouts" and method == "POST":
+        return 200, {
+            "status": "exported",
+            "organizationId": org_id,
+            "source": body.get("source") or "inference",
+            "rolloutCount": 12,
+            "datasetId": f"ds_rollout_{uuid.uuid4().hex[:8]}",
+        }
+    if path == "/v1/training/dataset-imports/upload-endpoint" and method == "POST":
+        did = f"imp_{uuid.uuid4().hex[:8]}"
+        return 200, {
+            "datasetId": did,
+            "uploadUrl": f"https://upload.example.test/{did}",
+            "filename": body.get("filename"),
+        }
+    if path == "/v1/training/dataset-imports/preview" and method == "POST":
+        iid = f"imp_{uuid.uuid4().hex[:8]}"
+        rec_imp: dict[str, Any] = {
+            "importId": iid,
+            "organizationId": org_id,
+            "sourceUri": body.get("source_uri") or body.get("sourceUri"),
+            "status": "preview_ready",
+            "acceptedRows": 100,
+            "rejectedRows": 0,
+        }
+        state.dataset_imports.setdefault(org_id, {})[iid] = rec_imp
+        return 200, rec_imp
+    if path == "/v1/training/dataset-imports" and method == "POST":
+        iid = f"imp_{uuid.uuid4().hex[:8]}"
+        rec_imp = {
+            "importId": iid,
+            "datasetId": f"ds_{iid}",
+            "organizationId": org_id,
+            "sourceUri": body.get("source_uri") or body.get("sourceUri"),
+            "status": "registered",
+        }
+        state.dataset_imports.setdefault(org_id, {})[iid] = rec_imp
+        return 200, rec_imp
+    if path.startswith("/v1/training/dataset-imports/previews/"):
+        parts = path[len("/v1/training/dataset-imports/previews/") :].split("/")
+        iid = parts[0]
+        imp = state.dataset_imports.get(org_id, {}).get(iid)
+        if imp is None:
+            return 404, {"detail": "dataset_import_preview_not_found"}
+        if len(parts) == 1 and method == "GET":
+            return 200, imp
+        if len(parts) == 3 and parts[1] == "evidence" and method == "GET":
+            return 200, {"importId": iid, "name": parts[2], "rows": [{"rowId": "r1", "accepted": True}], "total": 1}
+        if len(parts) == 2 and parts[1] == "extraction-review" and method == "POST":
+            imp["extractionReviewed"] = True
+            imp["acceptedRowIds"] = list(body.get("accepted_row_ids") or [])
+            return 200, imp
+    if path.startswith("/v1/training/dataset-imports/") and method == "GET":
+        iid = path[len("/v1/training/dataset-imports/") :]
+        imp = state.dataset_imports.get(org_id, {}).get(iid)
+        if imp is None:
+            return 404, {"detail": "dataset_import_not_found"}
+        return 200, imp
+    if path == "/v1/training/dataset-generations" and method == "POST":
+        gid = f"dgen_{uuid.uuid4().hex[:8]}"
+        draft: dict[str, Any] = {"generationId": gid, "organizationId": org_id, "status": "draft_ready", "rows": 50}
+        draft["draftSha256"] = _canonical_hash(draft)
+        state.dataset_generations.setdefault(org_id, {})[gid] = draft
+        return 200, draft
+    if path.startswith("/v1/training/dataset-generations/"):
+        parts = path[len("/v1/training/dataset-generations/") :].split("/")
+        gid = parts[0]
+        dgen = state.dataset_generations.get(org_id, {}).get(gid)
+        if dgen is None:
+            return 404, {"detail": "dataset_generation_not_found"}
+        if len(parts) == 1 and method == "GET":
+            return 200, dgen
+        if len(parts) == 2 and parts[1] == "decisions" and method == "POST":
+            dgen["status"] = "decided"
+            dgen["decisionCount"] = len(body.get("decisions") or [])
+            return 200, dgen
+    if path == "/v1/training/datasets:upload-endpoint" and method == "POST":
+        did = f"ds_{uuid.uuid4().hex[:8]}"
+        return 200, {"datasetId": did, "uploadUrl": f"https://upload.example.test/{did}"}
+    if path.startswith("/v1/training/datasets/"):
+        rest = path[len("/v1/training/datasets/") :]
+        if rest.endswith(":complete-upload") and method == "POST":
+            did = rest[: -len(":complete-upload")]
+            return 200, {"id": did, "organizationId": org_id, "status": "ready"}
+        parts = rest.split("/")
+        did = parts[0]
+        if len(parts) == 2 and parts[1] == "policy":
+            pmap = state.dataset_policies.setdefault(org_id, {})
+            if method == "POST":
+                pol = {"datasetId": did, "organizationId": org_id, **body}
+                pmap[did] = pol
+                return 200, pol
+            if method == "GET":
+                return 200, pmap.get(did, {"datasetId": did, "organizationId": org_id, "grants": []})
+        if len(parts) == 2 and parts[1] == "card" and method == "GET":
+            return 200, {
+                "datasetId": did,
+                "organizationId": org_id,
+                "rowCount": 120,
+                "policyHash": _canonical_hash(did),
+            }
+        if len(parts) == 2 and parts[1] == "render-samples" and method == "GET":
+            return 200, {"datasetId": did, "samples": [{"index": 0, "rendered": "User: hi\nAssistant: ok"}]}
+    if path == "/v1/training/generation-runs" and method == "POST":
+        rid = f"grun_{uuid.uuid4().hex[:8]}"
+        run_obj: dict[str, Any] = {
+            "runId": rid,
+            "organizationId": org_id,
+            "status": "awaiting_approval",
+            "revision": 1,
+            "draft": {"rows": 10},
+        }
+        run_obj["previewSha256"] = _canonical_hash(run_obj["draft"])
+        state.generation_runs.setdefault(org_id, {})[rid] = run_obj
+        return 202, run_obj
+    if path.startswith("/v1/training/generation-runs/"):
+        parts = path[len("/v1/training/generation-runs/") :].split("/")
+        rid = parts[0]
+        grun = state.generation_runs.get(org_id, {}).get(rid)
+        if grun is None:
+            return 404, {"detail": "generation_run_not_found"}
+        if len(parts) == 1 and method == "GET":
+            return 200, grun
+        if len(parts) == 2 and parts[1] == "control" and method == "POST":
+            grun["revision"] = int(grun.get("revision", 1)) + 1
+            grun["status"] = f"action_{body.get('action')}"
+            return 200, grun
+        if len(parts) == 2 and parts[1] == "publish" and method == "POST":
+            grun["status"] = "published"
+            grun["datasetId"] = f"ds_pub_{rid}"
+            return 200, grun
+    if path == "/v1/training/auto/preview" and method == "POST":
+        return 200, {
+            "organizationId": org_id,
+            "datasetId": body.get("dataset_id") or body.get("datasetId"),
+            "recommendedRecipeId": "recipe_sft_lora_v1",
+            "admitted": True,
+        }
+    if path == "/v1/training/auto/plans" and method == "POST":
+        pid = f"aplan_{uuid.uuid4().hex[:8]}"
+        plan_rec: dict[str, Any] = {
+            "id": pid,
+            "planId": pid,
+            "organizationId": org_id,
+            "datasetId": body.get("dataset_id") or body.get("datasetId"),
+            "status": "pending_approval",
+            "trials": [{"jobId": f"job_{pid}", "status": "queued", "version": _canonical_hash(pid)}],
+        }
+        state.auto_plans.setdefault(org_id, {})[pid] = plan_rec
+        return 200, plan_rec
+    if path.startswith("/v1/training/auto/plans/"):
+        parts = path[len("/v1/training/auto/plans/") :].split("/")
+        pid = parts[0]
+        auto_plan = state.auto_plans.get(org_id, {}).get(pid)
+        if auto_plan is None:
+            return 404, {"detail": "auto_plan_not_found"}
+        if len(parts) == 1 and method == "GET":
+            return 200, auto_plan
+        if len(parts) == 2 and parts[1] == "approve" and method == "POST":
+            auto_plan["status"] = "approved"
+            return 200, auto_plan
+        if len(parts) == 2 and parts[1] == "submit" and method == "POST":
+            auto_plan["status"] = "submitted"
+            return 200, auto_plan
+        if len(parts) == 2 and parts[1] == "trials" and method == "GET":
+            return 200, {"planId": pid, "trials": auto_plan.get("trials", [])}
+        if len(parts) == 4 and parts[1] == "trials" and parts[3] == "control" and method == "POST":
+            return 200, {"planId": pid, "jobId": parts[2], "action": body.get("action"), "status": "updated"}
+    if path == "/v1/training/artifacts" and method == "GET":
+        amap = state.training_artifacts.setdefault(
+            org_id,
+            {
+                "art_local_01": {
+                    "id": "art_local_01",
+                    "organizationId": org_id,
+                    "kind": "lora_adapter",
+                    "status": "ready",
+                }
+            },
+        )
+        return 200, {"artifacts": list(amap.values())}
+    if path.startswith("/v1/training/artifacts/"):
+        rest = path[len("/v1/training/artifacts/") :]
+        amap = state.training_artifacts.setdefault(
+            org_id,
+            {
+                "art_local_01": {
+                    "id": "art_local_01",
+                    "organizationId": org_id,
+                    "kind": "lora_adapter",
+                    "status": "ready",
+                }
+            },
+        )
+        if rest.endswith(":promote") and method == "POST":
+            aid = rest[: -len(":promote")]
+            if aid not in amap:
+                return 404, {"detail": "artifact_not_found"}
+            req_id = f"act_{uuid.uuid4().hex[:8]}"
+            receipt = {
+                "requestId": req_id,
+                "artifactId": aid,
+                "targetProfile": body.get("targetProfile"),
+                "status": "activated",
+            }
+            state.activation_requests.setdefault(org_id, {})[req_id] = receipt
+            return 200, receipt
+        if method == "GET":
+            found_art = amap.get(rest)
+            if found_art is None:
+                return 404, {"detail": "artifact_not_found"}
+            return 200, found_art
+    if path == "/v1/training/promote-adapter" and method == "POST":
+        req_id = f"act_{uuid.uuid4().hex[:8]}"
+        receipt = {"requestId": req_id, "status": "promoted", "spec": body}
+        state.activation_requests.setdefault(org_id, {})[req_id] = receipt
+        return 200, receipt
+    if path.startswith("/v1/training/activation-requests/") and method == "GET":
+        req_id = path[len("/v1/training/activation-requests/") :]
+        found_act = state.activation_requests.get(org_id, {}).get(req_id)
+        if found_act is None:
+            return 404, {"detail": "activation_request_not_found"}
+        return 200, found_act
+    if path == "/v1/training/async-rl/step" and method == "POST":
+        return 200, {"runId": body.get("runId") or "arl_local_01", "status": "scored", "meanReward": 0.88}
 
     # --- Sandboxes ---
     if path == "/v1/sandboxes":
