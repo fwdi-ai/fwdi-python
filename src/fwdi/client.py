@@ -133,6 +133,13 @@ class ForwardClient:
             client=self._client,
         )
 
+    @property
+    def secops(self) -> Any:
+        """Return a ``fwdi.secops.SecOpsClient`` sharing this client's Grid control-plane connection."""
+        from fwdi.secops import SecOpsClient
+
+        return SecOpsClient(self._grid_client)
+
     def health(self) -> dict[str, str]:
         r = self._client.get("/health")
         r.raise_for_status()
@@ -2326,6 +2333,13 @@ class AsyncForwardClient:
             org_id=self._org_id,
             client=self._client,
         )
+
+    @property
+    def secops(self) -> Any:
+        """Return an ``fwdi.secops.AsyncSecOpsClient`` sharing this client's Grid control-plane connection."""
+        from fwdi.secops import AsyncSecOpsClient
+
+        return AsyncSecOpsClient(self._grid_client)
 
     async def health(self) -> dict[str, str]:
         r = await self._client.get("/health")

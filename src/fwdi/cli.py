@@ -74,6 +74,7 @@ from fwdi.helm_preflight import (
 )
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, compute_coverage_scorecard
 from fwdi.qualification import evaluate_release_qualification, render_scorecard_markdown
+from fwdi.secops import handle_secops_command, register_secops_parsers
 from fwdi.workspace_ops import (
     ALLOWED_NAMESPACE_ROLES,
     build_addon_lifecycle_plan,
@@ -1924,6 +1925,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     register_phase1_and_local_parsers(sub, tpl_sub=tpl_sub, apps_sub=apps_sub, agt_sub=agt_sub)
+    register_secops_parsers(sub)
 
     return parser
 
@@ -3054,6 +3056,10 @@ def _run_parsed_args(
         phase1_res = handle_phase1_command(args, client=client, idem_key=idem_key)
         if phase1_res is not None:
             return phase1_res
+
+        secops_res = handle_secops_command(args, client=client, idem_key=idem_key)
+        if secops_res is not None:
+            return secops_res
 
         if args.command == "agent":
             if args.action == "catalog":

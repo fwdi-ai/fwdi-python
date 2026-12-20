@@ -48,6 +48,7 @@ from fwdi.local_emulator import (
 )
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, WorkflowSpec, compute_coverage_scorecard
 from fwdi.qualification import evaluate_release_qualification, render_scorecard_markdown
+from fwdi.secops import AsyncSecOpsClient, SecOpsClient
 from fwdi.testing import LocalForwardServer
 from fwdi.training import (
     APIFuture,
@@ -81,6 +82,7 @@ __all__ = [
     "AsyncAPIFuture",
     "AsyncForwardClient",
     "AsyncSamplingClient",
+    "AsyncSecOpsClient",
     "AsyncServiceClient",
     "AsyncTrainingClient",
     "CLIExitCode",
@@ -94,6 +96,7 @@ __all__ = [
     "MANAGED_ADDON_SUMMARY",
     "OutputFormat",
     "SamplingClient",
+    "SecOpsClient",
     "ServiceClient",
     "StructuredCliError",
     "TrainingClient",
