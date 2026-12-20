@@ -237,6 +237,61 @@ forward agent corrections promote "$CORRECTION_ID"
 forward vector-maps jobs create --scope vault_chunks --method pca
 forward vector-maps points "$MAP_ID" --format json
 forward vector-maps query "$MAP_ID" --query "indemnity cap"
+
+# Model Factory Auto-Training, Artifacts & Trace Rollouts
+forward train dataset-imports upload-endpoint --filename train.jsonl --kind sft
+forward train dataset-imports preview --spec-file import_spec.json
+forward train dataset-imports create --spec-file import_spec.json
+forward train dataset-imports preview-get "$IMPORT_ID"
+forward train dataset-imports evidence "$IMPORT_ID" --name train.jsonl --limit 25
+forward train dataset-imports review "$IMPORT_ID" --row-id row_1 --note "Verified OCR extraction"
+forward train dataset-imports get "$IMPORT_ID"
+forward train dataset-generations create --spec-file gen_spec.json
+forward train dataset-generations get "$GEN_ID"
+forward train dataset-generations decide "$GEN_ID" --draft-sha256 "$DRAFT_SHA" --decisions-file decisions.json
+forward train datasets policy-get "$DATASET_ID"
+forward train datasets policy-set "$DATASET_ID" --spec-file policy.json
+forward train datasets card "$DATASET_ID"
+forward train datasets upload-endpoint --filename train.jsonl --kind sft
+forward train datasets complete-upload "$DATASET_ID" --spec-file complete.json
+forward train datasets render-samples "$DATASET_ID" --limit 5
+forward train generation-runs create --spec-file grun_spec.json
+forward train generation-runs get "$GRUN_ID"
+forward train generation-runs control "$GRUN_ID" --expected-revision 1 --action approve
+forward train generation-runs publish "$GRUN_ID"
+forward train auto preview --spec-file auto_spec.json
+forward train auto plans-create --spec-file auto_spec.json
+forward train auto plans-get "$AUTO_PLAN_ID"
+forward train auto plans-approve "$AUTO_PLAN_ID" --notes "Approved for test"
+forward train auto plans-submit "$AUTO_PLAN_ID"
+forward train auto trials-list "$AUTO_PLAN_ID"
+forward train auto trials-control "$AUTO_PLAN_ID" "$JOB_ID" --action pause --expected-version "$TRIAL_VER"
+forward train artifacts list
+forward train artifacts get "$ARTIFACT_ID"
+forward train artifacts promote "$ARTIFACT_ID" --target-profile prod-lora
+forward train promote-adapter --spec-file adapter_spec.json
+forward train activation-requests get "$ACTIVATION_ID"
+forward train scoreboard "$JOB_ID"
+forward train reward-curve "$JOB_ID"
+forward train async-rl step --spec-file async_rl_step.json
+forward traces export-rollouts --source inference --target-dataset rl-rollouts-v1
+
+# Dedicated Cluster Lifecycle & Validation Runs
+forward clusters create --name prod-b200 --gpu b200 --gpus 8 --term-months 12 --region us-central1
+forward clusters storage update "$CLUSTER_ID" --storage-tier rapid_zonal_elastic --rapid-cache-enabled true
+forward clusters firewall update "$CLUSTER_ID" --cidr 198.51.100.0/24
+forward clusters upgrade paths "$CLUSTER_ID" --track lts
+forward clusters upgrade trigger "$CLUSTER_ID" --track lts --confirm
+forward clusters upgrade status "$CLUSTER_ID" "$UPGRADE_OP_ID"
+forward clusters upgrade rollback "$CLUSTER_ID" "$UPGRADE_ID"
+forward clusters validation list "$CLUSTER_ID"
+forward clusters validation create "$CLUSTER_ID" --customer-reference REF-001
+forward clusters validation get "$CLUSTER_ID" "$VAL_RUN_ID"
+forward clusters validation export "$CLUSTER_ID" "$VAL_RUN_ID" --format json
+forward clusters validation artifact-download "$CLUSTER_ID" "$VAL_RUN_ID" "$VAL_ARTIFACT_ID" --out summary.json
+forward clusters validation handoff "$CLUSTER_ID" "$VAL_RUN_ID" --action acknowledge --package-sha256 "$PKG_SHA"
+forward clusters validation customer-acceptance "$CLUSTER_ID" "$VAL_RUN_ID" --metadata-file meta.json --artifact report.json=report.json
+forward clusters validation cancel "$CLUSTER_ID" "$VAL_RUN_ID"
 ```
 
 ## Local small-test and remote-parity emulator

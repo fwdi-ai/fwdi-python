@@ -2274,6 +2274,391 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Phase 2: Model Factory Auto-Training, Artifacts & Traces (`FCLI-21a`) ---
+
+    def create_dataset_import_upload_endpoint(
+        self,
+        *,
+        filename: str,
+        kind: str,
+        content_type: str = "application/octet-stream",
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            "/v1/training/dataset-imports/upload-endpoint",
+            json={"filename": filename, "kind": kind, "contentType": content_type},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def preview_dataset_import(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/dataset-imports/preview", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def create_dataset_import(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/dataset-imports", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset_import_preview(self, import_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/dataset-imports/previews/{import_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset_import_preview_evidence(
+        self,
+        import_id: str,
+        name: str,
+        *,
+        offset: int = 0,
+        limit: int = 25,
+        uncertain_only: bool = False,
+    ) -> dict[str, Any]:
+        r = self._grid_client.get(
+            f"/v1/training/dataset-imports/previews/{import_id}/evidence/{name}",
+            params={"offset": int(offset), "limit": int(limit), "uncertain_only": str(bool(uncertain_only)).lower()},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def review_dataset_import_extraction(
+        self,
+        import_id: str,
+        *,
+        accepted_row_ids: list[str],
+        note: str,
+        accept_rejections: bool = False,
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/training/dataset-imports/previews/{import_id}/extraction-review",
+            json={
+                "accepted_row_ids": list(accepted_row_ids),
+                "note": note,
+                "accept_rejections": bool(accept_rejections),
+            },
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset_import(self, import_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/dataset-imports/{import_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def create_dataset_generation(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/dataset-generations", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset_generation(self, generation_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/dataset-generations/{generation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def decide_dataset_generation(
+        self,
+        generation_id: str,
+        *,
+        draft_sha256: str,
+        decisions: list[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/training/dataset-generations/{generation_id}/decisions",
+            json={"draft_sha256": draft_sha256, "decisions": [dict(d) for d in decisions]},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def set_dataset_policy(self, dataset_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/datasets/{dataset_id}/policy", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset_policy(self, dataset_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/datasets/{dataset_id}/policy")
+        r.raise_for_status()
+        return r.json()
+
+    def get_dataset_card(self, dataset_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/datasets/{dataset_id}/card")
+        r.raise_for_status()
+        return r.json()
+
+    def create_dataset_upload_endpoint(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/datasets:upload-endpoint", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def complete_dataset_upload(self, dataset_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/datasets/{dataset_id}:complete-upload", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def render_dataset_samples(
+        self,
+        dataset_id: str,
+        *,
+        limit: int = 5,
+        base_model: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": int(limit)}
+        if base_model:
+            params["base_model"] = base_model
+        r = self._grid_client.get(f"/v1/training/datasets/{dataset_id}/render-samples", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def create_generation_run(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/generation-runs", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_generation_run(self, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/generation-runs/{run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def control_generation_run(
+        self,
+        run_id: str,
+        *,
+        expected_revision: int,
+        action: str,
+        preview_sha256: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"expected_revision": int(expected_revision), "action": action}
+        if preview_sha256:
+            payload["preview_sha256"] = preview_sha256
+        if reason:
+            payload["reason"] = reason
+        r = self._grid_client.post(f"/v1/training/generation-runs/{run_id}/control", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    def publish_generation_run(self, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/generation-runs/{run_id}/publish")
+        r.raise_for_status()
+        return r.json()
+
+    def preview_auto_training(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/auto/preview", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def create_auto_training_plan(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/auto/plans", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_auto_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/auto/plans/{plan_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def approve_auto_training_plan(self, plan_id: str, *, notes: str = "") -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/auto/plans/{plan_id}/approve", json={"notes": notes})
+        r.raise_for_status()
+        return r.json()
+
+    def submit_auto_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/training/auto/plans/{plan_id}/submit")
+        r.raise_for_status()
+        return r.json()
+
+    def list_auto_training_trials(self, plan_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/auto/plans/{plan_id}/trials")
+        r.raise_for_status()
+        return r.json()
+
+    def control_auto_training_trial(
+        self,
+        plan_id: str,
+        job_id: str,
+        *,
+        action: str,
+        expected_version: str,
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/training/auto/plans/{plan_id}/trials/{job_id}/control",
+            json={"action": action, "expected_version": expected_version},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def list_training_artifacts(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/training/artifacts")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_artifact(self, artifact_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/artifacts/{artifact_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def promote_training_artifact(
+        self,
+        artifact_id: str,
+        *,
+        target_profile: str,
+        mode: str = "lora_adapter",
+        adapter_name: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "artifactId": artifact_id,
+            "targetProfile": target_profile,
+            "mode": mode,
+        }
+        if adapter_name:
+            payload["adapterName"] = adapter_name
+        r = self._grid_client.post(f"/v1/training/artifacts/{artifact_id}:promote", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    def promote_training_adapter(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/promote-adapter", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_activation_request(self, request_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/activation-requests/{request_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_scoreboard(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/scoreboard")
+        r.raise_for_status()
+        return r.json()
+
+    def get_training_reward_curve(self, job_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/training/jobs/{job_id}/reward-curve")
+        r.raise_for_status()
+        return r.json()
+
+    def execute_async_rl_step(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/training/async-rl/step", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def export_traces_to_rollouts(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/traces:export-rollouts", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    # --- Phase 2: Compute Cluster Validation & Lifecycle Mutations (`FCLI-21b`) ---
+
+    def create_cluster(
+        self,
+        spec: Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/clusters", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def update_cluster_storage(self, cluster_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.patch(f"/v1/clusters/{cluster_id}/storage", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def update_cluster_firewall(
+        self,
+        cluster_id: str,
+        *,
+        authorized_cidrs: list[str] | None = None,
+        public_access_enabled: bool = False,
+        security_risk_acknowledged: bool = False,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "publicAccessEnabled": bool(public_access_enabled),
+            "securityRiskAcknowledged": bool(security_risk_acknowledged),
+        }
+        if authorized_cidrs is not None:
+            payload["authorizedCidrs"] = list(authorized_cidrs)
+        r = self._grid_client.put(f"/v1/clusters/{cluster_id}/firewall", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    def create_cluster_validation_run(
+        self,
+        cluster_id: str,
+        *,
+        customer_reference: str,
+        contract_reference: str | None = None,
+        supersedes_run_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"customer_reference": customer_reference}
+        if contract_reference:
+            payload["contract_reference"] = contract_reference
+        if supersedes_run_id:
+            payload["supersedes_run_id"] = supersedes_run_id
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs", json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_validation_run(self, cluster_id: str, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def export_cluster_validation_run(
+        self,
+        cluster_id: str,
+        run_id: str,
+        *,
+        export_format: str = "json",
+    ) -> bytes:
+        r = self._grid_client.get(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/export",
+            params={"format": export_format},
+        )
+        r.raise_for_status()
+        return bytes(r.content)
+
+    def download_cluster_validation_artifact(self, cluster_id: str, run_id: str, artifact_id: str) -> bytes:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/artifacts/{artifact_id}")
+        r.raise_for_status()
+        return bytes(r.content)
+
+    def handoff_cluster_validation_run(
+        self,
+        cluster_id: str,
+        run_id: str,
+        *,
+        action: str,
+        package_sha256: str,
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/handoff",
+            json={"action": action, "package_sha256": package_sha256},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def import_cluster_customer_acceptance(
+        self,
+        cluster_id: str,
+        run_id: str,
+        *,
+        metadata: Mapping[str, Any],
+        artifacts: Mapping[str, str],
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/customer-acceptance",
+            json={"metadata": dict(metadata), "artifacts": dict(artifacts)},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_cluster_validation_run(self, cluster_id: str, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
     def close(self) -> None:
         self._client.close()
         self._grid_client.close()
@@ -3266,6 +3651,380 @@ class AsyncForwardClient:
             f"/v1/agents/vector-maps/{map_id}/query-point",
             json={"query": query, "top_k": int(top_k)},
         )
+        r.raise_for_status()
+        return r.json()
+
+    # --- Phase 2 Async: Model Factory Auto-Training, Artifacts & Compute Validation (`FCLI-21`) ---
+
+    async def create_dataset_import_upload_endpoint(
+        self,
+        *,
+        filename: str,
+        kind: str,
+        content_type: str = "application/octet-stream",
+    ) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            "/v1/training/dataset-imports/upload-endpoint",
+            json={"filename": filename, "kind": kind, "contentType": content_type},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def preview_dataset_import(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/dataset-imports/preview", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def create_dataset_import(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/dataset-imports", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_dataset_import_preview(self, import_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/dataset-imports/previews/{import_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_dataset_import(self, import_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/dataset-imports/{import_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_dataset_generation(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/dataset-generations", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_dataset_generation(self, generation_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/dataset-generations/{generation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def decide_dataset_generation(
+        self,
+        generation_id: str,
+        *,
+        draft_sha256: str,
+        decisions: list[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/training/dataset-generations/{generation_id}/decisions",
+            json={"draft_sha256": draft_sha256, "decisions": [dict(d) for d in decisions]},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def set_dataset_policy(self, dataset_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/datasets/{dataset_id}/policy", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_dataset_policy(self, dataset_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/datasets/{dataset_id}/policy")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_dataset_card(self, dataset_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/datasets/{dataset_id}/card")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_generation_run(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/generation-runs", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_generation_run(self, run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/generation-runs/{run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def control_generation_run(
+        self,
+        run_id: str,
+        *,
+        expected_revision: int,
+        action: str,
+        preview_sha256: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"expected_revision": int(expected_revision), "action": action}
+        if preview_sha256:
+            payload["preview_sha256"] = preview_sha256
+        if reason:
+            payload["reason"] = reason
+        r = await self._grid_client.post(f"/v1/training/generation-runs/{run_id}/control", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def publish_generation_run(self, run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/generation-runs/{run_id}/publish")
+        r.raise_for_status()
+        return r.json()
+
+    async def preview_auto_training(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/auto/preview", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def create_auto_training_plan(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/auto/plans", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_auto_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/auto/plans/{plan_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def approve_auto_training_plan(self, plan_id: str, *, notes: str = "") -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/auto/plans/{plan_id}/approve", json={"notes": notes})
+        r.raise_for_status()
+        return r.json()
+
+    async def submit_auto_training_plan(self, plan_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/training/auto/plans/{plan_id}/submit")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_auto_training_trials(self, plan_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/auto/plans/{plan_id}/trials")
+        r.raise_for_status()
+        return r.json()
+
+    async def control_auto_training_trial(
+        self,
+        plan_id: str,
+        job_id: str,
+        *,
+        action: str,
+        expected_version: str,
+    ) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/training/auto/plans/{plan_id}/trials/{job_id}/control",
+            json={"action": action, "expected_version": expected_version},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def list_training_artifacts(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/training/artifacts")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_artifact(self, artifact_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/artifacts/{artifact_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def promote_training_artifact(
+        self,
+        artifact_id: str,
+        *,
+        target_profile: str,
+        mode: str = "lora_adapter",
+        adapter_name: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "artifactId": artifact_id,
+            "targetProfile": target_profile,
+            "mode": mode,
+        }
+        if adapter_name:
+            payload["adapterName"] = adapter_name
+        r = await self._grid_client.post(f"/v1/training/artifacts/{artifact_id}:promote", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def promote_training_adapter(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/promote-adapter", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_activation_request(self, request_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/activation-requests/{request_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_scoreboard(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/jobs/{job_id}/scoreboard")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_training_reward_curve(self, job_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/training/jobs/{job_id}/reward-curve")
+        r.raise_for_status()
+        return r.json()
+
+    async def execute_async_rl_step(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/training/async-rl/step", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def export_traces_to_rollouts(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/traces:export-rollouts", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def create_cluster(
+        self,
+        spec: Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/clusters", json=dict(spec), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def update_cluster_storage(self, cluster_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.patch(f"/v1/clusters/{cluster_id}/storage", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def update_cluster_firewall(
+        self,
+        cluster_id: str,
+        *,
+        authorized_cidrs: list[str] | None = None,
+        public_access_enabled: bool = False,
+        security_risk_acknowledged: bool = False,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "publicAccessEnabled": bool(public_access_enabled),
+            "securityRiskAcknowledged": bool(security_risk_acknowledged),
+        }
+        if authorized_cidrs is not None:
+            payload["authorizedCidrs"] = list(authorized_cidrs)
+        r = await self._grid_client.put(f"/v1/clusters/{cluster_id}/firewall", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_cluster_validation_runs(self, cluster_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_cluster_validation_run(
+        self,
+        cluster_id: str,
+        *,
+        customer_reference: str,
+        contract_reference: str | None = None,
+        supersedes_run_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"customer_reference": customer_reference}
+        if contract_reference:
+            payload["contract_reference"] = contract_reference
+        if supersedes_run_id:
+            payload["supersedes_run_id"] = supersedes_run_id
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs", json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_validation_run(self, cluster_id: str, run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def export_cluster_validation_run(
+        self,
+        cluster_id: str,
+        run_id: str,
+        *,
+        export_format: str = "json",
+    ) -> bytes:
+        r = await self._grid_client.get(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/export",
+            params={"format": export_format},
+        )
+        r.raise_for_status()
+        return bytes(r.content)
+
+    async def download_cluster_validation_artifact(self, cluster_id: str, run_id: str, artifact_id: str) -> bytes:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/artifacts/{artifact_id}")
+        r.raise_for_status()
+        return bytes(r.content)
+
+    async def handoff_cluster_validation_run(
+        self,
+        cluster_id: str,
+        run_id: str,
+        *,
+        action: str,
+        package_sha256: str,
+    ) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/handoff",
+            json={"action": action, "package_sha256": package_sha256},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def import_cluster_customer_acceptance(
+        self,
+        cluster_id: str,
+        run_id: str,
+        *,
+        metadata: Mapping[str, Any],
+        artifacts: Mapping[str, str],
+    ) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/customer-acceptance",
+            json={"metadata": dict(metadata), "artifacts": dict(artifacts)},
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def cancel_cluster_validation_run(self, cluster_id: str, run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_upgrade_paths(
+        self,
+        cluster_id: str,
+        *,
+        target_kubernetes_track: str | None = None,
+        target_kubernetes_version: str | None = None,
+        target_vcluster_version: str | None = None,
+        disruption_mode: str | None = None,
+        allow_multi_hop: bool = True,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"allowMultiHop": str(allow_multi_hop).lower()}
+        if target_kubernetes_track:
+            params["targetKubernetesTrack"] = target_kubernetes_track
+        if target_kubernetes_version:
+            params["targetKubernetesVersion"] = target_kubernetes_version
+        if target_vcluster_version:
+            params["targetVClusterVersion"] = target_vcluster_version
+        if disruption_mode:
+            params["disruptionMode"] = disruption_mode
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/upgrade-paths", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def submit_cluster_upgrade(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/upgrade", json=dict(spec or {}), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_upgrade_operation(self, cluster_id: str, operation_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/upgrade/operations/{operation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def rollback_cluster_upgrade(self, cluster_id: str, upgrade_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/upgrade/{upgrade_id}/rollback")
         r.raise_for_status()
         return r.json()
 

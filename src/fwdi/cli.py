@@ -27,6 +27,7 @@ from fwdi._cli_phase1_local import (
     handle_phase1_command,
     register_phase1_and_local_parsers,
 )
+from fwdi._cli_phase2 import handle_phase2_command, register_phase2_parsers
 from fwdi.client import ForwardClient, _default_grid_base_url
 from fwdi.cluster_ops import (
     DEFAULT_GOOGLE_OIDC_ISSUER,
@@ -96,7 +97,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.6.0"
+    __version__ = "0.7.0"
 
 DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
 DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL
@@ -1925,6 +1926,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     register_phase1_and_local_parsers(sub, tpl_sub=tpl_sub, apps_sub=apps_sub, agt_sub=agt_sub)
+    register_phase2_parsers(
+        trn_sub=trn_sub,
+        trn_ds_sub=trn_ds_sub,
+        trc_sub=trc_sub,
+        clu_sub=clu_sub,
+        clu_val_sub=clu_val_sub,
+    )
     register_secops_parsers(sub)
 
     return parser
@@ -3056,6 +3064,10 @@ def _run_parsed_args(
         phase1_res = handle_phase1_command(args, client=client, idem_key=idem_key)
         if phase1_res is not None:
             return phase1_res
+
+        phase2_res = handle_phase2_command(args, client=client, idem_key=idem_key)
+        if phase2_res is not None:
+            return phase2_res
 
         secops_res = handle_secops_command(args, client=client, idem_key=idem_key)
         if secops_res is not None:
