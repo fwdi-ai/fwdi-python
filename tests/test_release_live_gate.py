@@ -28,15 +28,20 @@ def test_release_smoke_uses_read_only_test_routes_and_scopes_only_the_control_pl
             assert request.url.params["limit"] == "1"
         data = {
             "/v1/training/jobs": {"jobs": []},
+            "/v1/training/artifacts": {"artifacts": []},
             "/v1/environments": {"environments": [{"slug": "forward/enterprise-bench"}]},
             "/v1/evaluations/hosted": {"runs": []},
             "/v1/traces": {"traces": [{"prompt": "private example"}]},
             "/v1/volumes": {"volumes": []},
+            "/v1/templates": {"templates": []},
+            "/v1/agents/architect/workspace": {"plans": [], "apps": []},
+            "/v1/agents/reimaginer/workspace": {"engagements": []},
+            "/v1/clusters": {"clusters": []},
         }
         return httpx.Response(200, json=data[request.url.path])
 
     verify(token="scoped-test", organization="org_qa", transport=httpx.MockTransport(serve))
-    assert len(set(paths)) == 5
+    assert len(set(paths)) == 10
     output = capsys.readouterr()
     assert all(v not in output.out + output.err for v in ("private example", "org_qa", "scoped-test"))
 
