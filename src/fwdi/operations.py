@@ -299,7 +299,8 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
         critical=False,
         cli_command=(
             "forward clusters helm check|post-renderer|install / "
-            "forward clusters addons|health|events|sla|maintenance|access"
+            "forward clusters addons|health|events|sla|maintenance|access|"
+            "hardware-faults|approve-drain|remediation-policy"
         ),
         sdk_method="ForwardClient.run_cluster_addon_action",
         api_endpoints=(
@@ -313,6 +314,10 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
             "GET /v1/clusters/{id}/contract-delivery/snapshot",
             "GET /v1/clusters/{id}/upgrade-paths",
             "PUT /v1/clusters/{id}/maintenance-policy",
+            "GET /v1/clusters/{id}/hardware-faults",
+            "POST /v1/clusters/{id}/hardware-faults/{incident_id}/approve-drain",
+            "GET /v1/clusters/{id}/remediation-policy",
+            "PUT /v1/clusters/{id}/remediation-policy",
         ),
         required_entitlement_keys=("ent_fwdi_ai_cluster_custom_stack",),
         status="implemented",
