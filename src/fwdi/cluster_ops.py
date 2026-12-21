@@ -17,6 +17,7 @@ import base64
 import hashlib
 import http.server
 import json
+import math
 import os
 import re
 import secrets
@@ -50,6 +51,11 @@ VALID_ADAPTATION_PROFILES: tuple[AdaptationProfile, ...] = (
     "tailscale-operator",
     "kuberay-single-namespace",
     "strip-crds",
+)
+RemediationPolicyMode = Literal["notify_only", "quarantine_and_idle_reboot"]
+VALID_REMEDIATION_MODES: tuple[RemediationPolicyMode, ...] = (
+    "notify_only",
+    "quarantine_and_idle_reboot",
 )
 
 DEFAULT_GOOGLE_OIDC_ISSUER = "https://accounts.google.com"
@@ -1875,3 +1881,183 @@ def explain_policy_error(error_text: str) -> dict[str, Any]:
             ],
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# 7. GPU Hardware Fault Incident Ledger & Remediation Policy Guards (DAC-23/25)
+# ---------------------------------------------------------------------------
+
+_MAX_CLUSTER_PATH_SEGMENT_LEN = 256
+
+# SHA-256 digests of permanently excluded sovereign identifiers and opt-in-gated
+# clusters (stored hashed so no customer identifiers appear in public OSS source).
+_EXCLUDED_SOVEREIGN_TOKEN_SHA256: dict[int, frozenset[str]] = {
+    8: frozenset({"a45af2f9b6e937287adad3954ff5f05ea6b064627b669a2ace5b2059cbe7ed04"}),
+    12: frozenset({"03ff8f7b5949e1ac76343683c501e410d125caf886664aef81d5c2a2a96026d5"}),
+}
+_OPT_IN_REQUIRED_CLUSTER_SHA256: dict[int, frozenset[str]] = {
+    13: frozenset({"19c114de7d291d14f86dbf783289e87463ebf1fe212c4cde206f18e3380c1a63"}),
+}
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _matches_hashed_identifier(value: str, digests_by_len: Mapping[int, frozenset[str]]) -> bool:
+    """Return True if any normalized substring of ``value`` matches a hashed identifier digest."""
+    normalized = value.strip().lower().replace("_", "-")
+    decoded = urllib.parse.unquote(normalized).replace("_", "-")
+    candidates = (normalized,) if decoded == normalized else (normalized, decoded)
+    for candidate in candidates:
+        n = len(candidate)
+        for width, digests in digests_by_len.items():
+            if n < width:
+                continue
+            for start in range(n - width + 1):
+                if hashlib.sha256(candidate[start : start + width].encode("utf-8")).hexdigest() in digests:
+                    return True
+    return False
+
+
+def validate_hardware_fault_cluster_id(cluster_id: str) -> str:
+    """Validate ``cluster_id`` fail-closed and return its URL-quoted path segment."""
+    if not isinstance(cluster_id, str) or not cluster_id.strip():
+        raise ValueError("INVALID_CLUSTER_ID: cluster_id must be a non-empty string.")
+    if _has_control_chars(cluster_id):
+        raise ValueError("INVALID_CLUSTER_ID: cluster_id must not contain control characters.")
+    cleaned = cluster_id.strip()
+    if len(cleaned) > _MAX_CLUSTER_PATH_SEGMENT_LEN:
+        raise ValueError(
+            f"INVALID_CLUSTER_ID: cluster_id exceeds maximum length of {_MAX_CLUSTER_PATH_SEGMENT_LEN} characters."
+        )
+    if cleaned in {".", ".."}:
+        raise ValueError("INVALID_CLUSTER_ID: cluster_id cannot be '.' or '..'.")
+    if _matches_hashed_identifier(cleaned, _EXCLUDED_SOVEREIGN_TOKEN_SHA256):
+        raise ValueError(
+            "SOVEREIGN_ACCOUNT_EXCLUDED: automated hardware-fault ledger and remediation policy operations "
+            "are permanently excluded for sovereign customer accounts and clusters."
+        )
+    return urllib.parse.quote(cleaned, safe="")
+
+
+def validate_hardware_fault_incident_id(incident_id: str) -> str:
+    """Validate ``incident_id`` fail-closed and return its URL-quoted path segment."""
+    if not isinstance(incident_id, str) or not incident_id.strip():
+        raise ValueError("INVALID_INCIDENT_ID: incident_id must be a non-empty string.")
+    if _has_control_chars(incident_id):
+        raise ValueError("INVALID_INCIDENT_ID: incident_id must not contain control characters.")
+    cleaned = incident_id.strip()
+    if len(cleaned) > _MAX_CLUSTER_PATH_SEGMENT_LEN:
+        raise ValueError(
+            f"INVALID_INCIDENT_ID: incident_id exceeds maximum length of {_MAX_CLUSTER_PATH_SEGMENT_LEN} characters."
+        )
+    if cleaned in {".", ".."}:
+        raise ValueError("INVALID_INCIDENT_ID: incident_id cannot be '.' or '..'.")
+    return urllib.parse.quote(cleaned, safe="")
+
+
+def build_list_hardware_faults_params(
+    *,
+    status: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Validate query parameters for `GET /v1/clusters/{cluster_id}/hardware-faults`."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("INVALID_LIMIT: limit must be an integer >= 1.")
+    params: dict[str, Any] = {"limit": int(limit)}
+    if status is not None:
+        if not isinstance(status, str) or not status.strip():
+            raise ValueError("INVALID_HARDWARE_FAULT_STATUS: status must be a non-empty string when provided.")
+        if _has_control_chars(status):
+            raise ValueError("INVALID_HARDWARE_FAULT_STATUS: status must not contain control characters.")
+        params["status"] = status.strip()
+    return params
+
+
+def build_approve_drain_payload(*, boot_id: str, reason: str = "") -> dict[str, Any]:
+    """Validate Level-2 drain approval parameters and build the camelCase API request body."""
+    if not isinstance(boot_id, str) or not boot_id.strip():
+        raise ValueError("INVALID_BOOT_ID: boot_id must be a non-empty string.")
+    if _has_control_chars(boot_id):
+        raise ValueError("INVALID_BOOT_ID: boot_id must not contain control characters.")
+    if not isinstance(reason, str):
+        raise ValueError("INVALID_REASON: reason must be a string.")
+    if _has_control_chars(reason):
+        raise ValueError("INVALID_REASON: reason must not contain control characters.")
+    return {
+        "bootId": boot_id.strip(),
+        "reason": reason.strip(),
+    }
+
+
+def build_remediation_policy_payload(
+    cluster_id: str,
+    *,
+    mode: RemediationPolicyMode,
+    fleet_circuit_breaker_pct: float = 20.0,
+    repeat_fault_window_hours: int = 72,
+    repeat_fault_max_count: int = 2,
+    idle_grace_seconds: int = 60,
+    customer_opt_in_receipt_id: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Validate cluster remediation policy inputs fail-closed and return ``(encoded_cluster_id, body)``."""
+    encoded_cluster_id = validate_hardware_fault_cluster_id(cluster_id)
+    if not isinstance(mode, str) or mode not in VALID_REMEDIATION_MODES:
+        raise ValueError(
+            f"INVALID_REMEDIATION_MODE: unsupported mode {mode!r}; "
+            f"expected one of: {', '.join(VALID_REMEDIATION_MODES)}."
+        )
+    if (
+        isinstance(fleet_circuit_breaker_pct, bool)
+        or not isinstance(fleet_circuit_breaker_pct, (int, float))
+        or not math.isfinite(float(fleet_circuit_breaker_pct))
+        or float(fleet_circuit_breaker_pct) <= 0.0
+        or float(fleet_circuit_breaker_pct) > 100.0
+    ):
+        raise ValueError(
+            "INVALID_FLEET_CIRCUIT_BREAKER_PCT: fleet_circuit_breaker_pct must be a finite number in (0, 100]."
+        )
+    if (
+        isinstance(repeat_fault_window_hours, bool)
+        or not isinstance(repeat_fault_window_hours, int)
+        or repeat_fault_window_hours < 1
+    ):
+        raise ValueError("INVALID_REPEAT_FAULT_WINDOW_HOURS: repeat_fault_window_hours must be an integer >= 1.")
+    if (
+        isinstance(repeat_fault_max_count, bool)
+        or not isinstance(repeat_fault_max_count, int)
+        or repeat_fault_max_count < 1
+    ):
+        raise ValueError("INVALID_REPEAT_FAULT_MAX_COUNT: repeat_fault_max_count must be an integer >= 1.")
+    if isinstance(idle_grace_seconds, bool) or not isinstance(idle_grace_seconds, int) or idle_grace_seconds < 0:
+        raise ValueError("INVALID_IDLE_GRACE_SECONDS: idle_grace_seconds must be an integer >= 0.")
+
+    cleaned_receipt_id: str | None = None
+    if customer_opt_in_receipt_id is not None:
+        if not isinstance(customer_opt_in_receipt_id, str):
+            raise ValueError("INVALID_OPT_IN_RECEIPT_ID: customer_opt_in_receipt_id must be a string or None.")
+        if _has_control_chars(customer_opt_in_receipt_id):
+            raise ValueError(
+                "INVALID_OPT_IN_RECEIPT_ID: customer_opt_in_receipt_id must not contain control characters."
+            )
+        stripped_receipt = customer_opt_in_receipt_id.strip()
+        if stripped_receipt:
+            cleaned_receipt_id = stripped_receipt
+
+    if mode != "notify_only" and _matches_hashed_identifier(cluster_id, _OPT_IN_REQUIRED_CLUSTER_SHA256):
+        if cleaned_receipt_id is None:
+            raise ValueError(
+                "CUSTOMER_OPT_IN_RECEIPT_REQUIRED: cluster requires a non-empty customer_opt_in_receipt_id "
+                "(--opt-in-receipt) before transitioning remediation policy out of 'notify_only'."
+            )
+
+    payload: dict[str, Any] = {
+        "mode": mode,
+        "fleetCircuitBreakerPct": float(fleet_circuit_breaker_pct),
+        "repeatFaultWindowHours": int(repeat_fault_window_hours),
+        "repeatFaultMaxCount": int(repeat_fault_max_count),
+        "idleGraceSeconds": int(idle_grace_seconds),
+        "customerOptInReceiptId": cleaned_receipt_id,
+    }
+    return encoded_cluster_id, payload

@@ -8,11 +8,18 @@ import urllib.parse
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 from fwdi import _connection
+from fwdi.cluster_ops import (
+    build_approve_drain_payload,
+    build_list_hardware_faults_params,
+    build_remediation_policy_payload,
+    validate_hardware_fault_cluster_id,
+    validate_hardware_fault_incident_id,
+)
 
 _SAFE_PARTNER_NODE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:@+~-]{0,255}$")
 
@@ -1604,6 +1611,82 @@ class ForwardClient:
     def update_cluster_maintenance_policy(self, cluster_id: str, spec: dict[str, Any]) -> dict[str, Any]:
         r = self._grid_client.put(f"/v1/clusters/{cluster_id}/maintenance-policy", json=spec)
         r.raise_for_status()
+        return r.json()
+
+    # --- Cluster GPU Hardware Fault Incident Ledger & Remediation Policy (DAC-23/25 / ENG-9379) ---
+
+    def list_hardware_faults(
+        self,
+        cluster_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """List GPU hardware fault incidents for a Dedicated AI Cluster."""
+        encoded_cluster_id = validate_hardware_fault_cluster_id(cluster_id)
+        params = build_list_hardware_faults_params(status=status, limit=limit)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_cluster_id}/hardware-faults", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_HARDWARE_FAULTS")
+        return r.json()
+
+    def approve_hardware_fault_drain(
+        self,
+        cluster_id: str,
+        incident_id: str,
+        *,
+        boot_id: str,
+        reason: str = "",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Record Level-2 customer drain approval for a GPU hardware fault incident."""
+        encoded_cluster_id = validate_hardware_fault_cluster_id(cluster_id)
+        encoded_incident_id = validate_hardware_fault_incident_id(incident_id)
+        payload = build_approve_drain_payload(boot_id=boot_id, reason=reason)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/clusters/{encoded_cluster_id}/hardware-faults/{encoded_incident_id}/approve-drain",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_HARDWARE_FAULTS")
+        return r.json()
+
+    def get_remediation_policy(self, cluster_id: str) -> dict[str, Any]:
+        """Fetch the active automated hardware-fault remediation policy for a cluster."""
+        encoded_cluster_id = validate_hardware_fault_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_cluster_id}/remediation-policy")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_REMEDIATION_POLICY")
+        return r.json()
+
+    def update_remediation_policy(
+        self,
+        cluster_id: str,
+        *,
+        mode: Literal["notify_only", "quarantine_and_idle_reboot"],
+        fleet_circuit_breaker_pct: float = 20.0,
+        repeat_fault_window_hours: int = 72,
+        repeat_fault_max_count: int = 2,
+        idle_grace_seconds: int = 60,
+        customer_opt_in_receipt_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Update the automated hardware-fault remediation policy for a cluster."""
+        encoded_cluster_id, payload = build_remediation_policy_payload(
+            cluster_id,
+            mode=mode,
+            fleet_circuit_breaker_pct=fleet_circuit_breaker_pct,
+            repeat_fault_window_hours=repeat_fault_window_hours,
+            repeat_fault_max_count=repeat_fault_max_count,
+            idle_grace_seconds=idle_grace_seconds,
+            customer_opt_in_receipt_id=customer_opt_in_receipt_id,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.put(
+            f"/v1/clusters/{encoded_cluster_id}/remediation-policy",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_REMEDIATION_POLICY")
         return r.json()
 
     # --- Marketplace, External AWS Grants & Reseller Delegation (FCLI-16) ---
@@ -4059,6 +4142,82 @@ class AsyncForwardClient:
     async def rollback_cluster_upgrade(self, cluster_id: str, upgrade_id: str) -> dict[str, Any]:
         r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/upgrade/{upgrade_id}/rollback")
         r.raise_for_status()
+        return r.json()
+
+    # --- Cluster GPU Hardware Fault Incident Ledger & Remediation Policy (DAC-23/25 / ENG-9379) ---
+
+    async def list_hardware_faults(
+        self,
+        cluster_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """List GPU hardware fault incidents for a Dedicated AI Cluster."""
+        encoded_cluster_id = validate_hardware_fault_cluster_id(cluster_id)
+        params = build_list_hardware_faults_params(status=status, limit=limit)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_cluster_id}/hardware-faults", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_HARDWARE_FAULTS")
+        return r.json()
+
+    async def approve_hardware_fault_drain(
+        self,
+        cluster_id: str,
+        incident_id: str,
+        *,
+        boot_id: str,
+        reason: str = "",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Record Level-2 customer drain approval for a GPU hardware fault incident."""
+        encoded_cluster_id = validate_hardware_fault_cluster_id(cluster_id)
+        encoded_incident_id = validate_hardware_fault_incident_id(incident_id)
+        payload = build_approve_drain_payload(boot_id=boot_id, reason=reason)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/clusters/{encoded_cluster_id}/hardware-faults/{encoded_incident_id}/approve-drain",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_HARDWARE_FAULTS")
+        return r.json()
+
+    async def get_remediation_policy(self, cluster_id: str) -> dict[str, Any]:
+        """Fetch the active automated hardware-fault remediation policy for a cluster."""
+        encoded_cluster_id = validate_hardware_fault_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_cluster_id}/remediation-policy")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_REMEDIATION_POLICY")
+        return r.json()
+
+    async def update_remediation_policy(
+        self,
+        cluster_id: str,
+        *,
+        mode: Literal["notify_only", "quarantine_and_idle_reboot"],
+        fleet_circuit_breaker_pct: float = 20.0,
+        repeat_fault_window_hours: int = 72,
+        repeat_fault_max_count: int = 2,
+        idle_grace_seconds: int = 60,
+        customer_opt_in_receipt_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Update the automated hardware-fault remediation policy for a cluster."""
+        encoded_cluster_id, payload = build_remediation_policy_payload(
+            cluster_id,
+            mode=mode,
+            fleet_circuit_breaker_pct=fleet_circuit_breaker_pct,
+            repeat_fault_window_hours=repeat_fault_window_hours,
+            repeat_fault_max_count=repeat_fault_max_count,
+            idle_grace_seconds=idle_grace_seconds,
+            customer_opt_in_receipt_id=customer_opt_in_receipt_id,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.put(
+            f"/v1/clusters/{encoded_cluster_id}/remediation-policy",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_REMEDIATION_POLICY")
         return r.json()
 
     async def aclose(self) -> None:

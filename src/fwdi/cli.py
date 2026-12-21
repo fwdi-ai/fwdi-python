@@ -35,6 +35,7 @@ from fwdi.cluster_ops import (
     DEFAULT_OIKOS_OIDC_ISSUER,
     OIKOS_CLUSTER_RESOURCE_PREFIX,
     VALID_ADAPTATION_PROFILES,
+    VALID_REMEDIATION_MODES,
     AdaptationProfile,
     adapt_rendered_helm_manifests,
     apply_kubeconfig_overrides,
@@ -608,6 +609,46 @@ class _ForwardArgumentParser(argparse.ArgumentParser):
 def _cluster_auth_mode(value: str) -> str:
     # Keep the established API and saved kubeconfig discriminator readable.
     return "oikos_oidc" if value == "forward_oidc" else value
+
+
+def _add_connection_override_flags(subparser: argparse.ArgumentParser) -> None:
+    """Allow profile and endpoint auth overrides after subcommands without clobbering global values."""
+    subparser.add_argument(
+        "--profile",
+        dest="profile",
+        default=argparse.SUPPRESS,
+        help="Named local workspace profile from ~/.forward/config.json (env: FORWARD_PROFILE)",
+    )
+    subparser.add_argument(
+        "--base-url",
+        dest="base_url",
+        default=argparse.SUPPRESS,
+        help="Override Inference API base URL (default: https://api.fwdi.ai)",
+    )
+    subparser.add_argument(
+        "--grid-url",
+        dest="grid_url",
+        default=argparse.SUPPRESS,
+        help="Override Control Plane base URL (default: https://bff.fwdi.ai)",
+    )
+    subparser.add_argument(
+        "--api-key",
+        dest="api_key",
+        default=argparse.SUPPRESS,
+        help="Override Forward API key (env: FWDI_API_KEY, FORWARD_API_KEY or FORLEX_API_KEY)",
+    )
+    subparser.add_argument(
+        "--grid-token",
+        dest="grid_token",
+        default=argparse.SUPPRESS,
+        help="Optional Console session token for organization admin mutations",
+    )
+    subparser.add_argument(
+        "--org-id",
+        dest="org_id",
+        default=argparse.SUPPRESS,
+        help="Optional organization ID (env: FORWARD_ORG_ID)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1416,6 +1457,91 @@ def build_parser() -> argparse.ArgumentParser:
     p_vw_rv = acc_vw_sub.add_parser("revoke", help="Revoke Grafana viewer access from a user ID")
     p_vw_rv.add_argument("cluster_id")
     p_vw_rv.add_argument("viewer_id")
+
+    # GPU hardware fault incident ledger, L2 drain approval, and remediation policy (DAC-23/25 / ENG-9379)
+    p_clu_hf = clu_sub.add_parser(
+        "hardware-faults",
+        help="List GPU hardware fault incidents for a Dedicated AI Cluster (DAC-23)",
+    )
+    p_clu_hf.add_argument("cluster_id", help="Dedicated AI Cluster ID")
+    p_clu_hf.add_argument(
+        "--status",
+        default=None,
+        help="Optional incident status filter (e.g. open, quarantined, awaiting_drain_approval, resolved)",
+    )
+    p_clu_hf.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="Maximum number of incidents to return (default: 50)",
+    )
+    _add_connection_override_flags(p_clu_hf)
+
+    p_clu_ad = clu_sub.add_parser(
+        "approve-drain",
+        help="Record Level-2 customer drain approval for a GPU hardware fault incident (DAC-23/25)",
+    )
+    p_clu_ad.add_argument("cluster_id", help="Dedicated AI Cluster ID")
+    p_clu_ad.add_argument("incident_id", help="Hardware fault incident ID")
+    p_clu_ad.add_argument(
+        "--boot-id",
+        dest="boot_id",
+        required=True,
+        help="Observed node boot ID binding drain approval to the current boot epoch",
+    )
+    p_clu_ad.add_argument(
+        "--reason",
+        default="",
+        help="Optional audit reason for approving node drain",
+    )
+    _add_connection_override_flags(p_clu_ad)
+
+    p_clu_rp = clu_sub.add_parser(
+        "remediation-policy",
+        help="Inspect (GET) or update (PUT with --mode) cluster automated remediation policy (DAC-23/25)",
+    )
+    p_clu_rp.add_argument("cluster_id", help="Dedicated AI Cluster ID")
+    p_clu_rp.add_argument(
+        "--mode",
+        choices=list(VALID_REMEDIATION_MODES),
+        default=None,
+        help="Target remediation mode; omit to inspect current policy (GET), supply to update (PUT)",
+    )
+    p_clu_rp.add_argument(
+        "--opt-in-receipt",
+        dest="customer_opt_in_receipt_id",
+        default=None,
+        help="Customer opt-in receipt ID required when leaving notify_only on protected clusters",
+    )
+    p_clu_rp.add_argument(
+        "--fleet-circuit-breaker-pct",
+        dest="fleet_circuit_breaker_pct",
+        type=float,
+        default=None,
+        help="Maximum affected fleet percentage before pausing automated remediation (default: 20.0)",
+    )
+    p_clu_rp.add_argument(
+        "--repeat-fault-window-hours",
+        dest="repeat_fault_window_hours",
+        type=int,
+        default=None,
+        help="Lookback window in hours for repeat hardware fault escalation (default: 72)",
+    )
+    p_clu_rp.add_argument(
+        "--repeat-fault-max-count",
+        dest="repeat_fault_max_count",
+        type=int,
+        default=None,
+        help="Maximum faults within the repeat window before human RMA escalation (default: 2)",
+    )
+    p_clu_rp.add_argument(
+        "--idle-grace-seconds",
+        dest="idle_grace_seconds",
+        type=int,
+        default=None,
+        help="Seconds a quarantined node must remain idle before rebooting (default: 60)",
+    )
+    _add_connection_override_flags(p_clu_rp)
 
     # files (FCLI-06)
     p_files = sub.add_parser("files", help="Manage scoped files for batch inference and training inputs")
@@ -3469,6 +3595,51 @@ def _run_parsed_args(
                 return _handle_clusters_addons_online(args, client, idem_key=idem_key, sleep_fn=sleep_fn)
             if args.action == "access":
                 return _handle_clusters_access_online(args, client, idem_key=idem_key)
+            if args.action == "hardware-faults":
+                return client.list_hardware_faults(
+                    args.cluster_id,
+                    status=args.status,
+                    limit=args.limit,
+                )
+            if args.action == "approve-drain":
+                return client.approve_hardware_fault_drain(
+                    args.cluster_id,
+                    args.incident_id,
+                    boot_id=args.boot_id,
+                    reason=args.reason,
+                    idempotency_key=idem_key,
+                )
+            if args.action == "remediation-policy":
+                if args.mode is None:
+                    if any(
+                        val is not None
+                        for val in (
+                            args.customer_opt_in_receipt_id,
+                            args.fleet_circuit_breaker_pct,
+                            args.repeat_fault_window_hours,
+                            args.repeat_fault_max_count,
+                            args.idle_grace_seconds,
+                        )
+                    ):
+                        raise ValueError(
+                            "MODE_REQUIRED_FOR_POLICY_UPDATE: supply --mode when updating remediation policy options "
+                            "(omit update flags to inspect the current policy)."
+                        )
+                    return client.get_remediation_policy(args.cluster_id)
+                return client.update_remediation_policy(
+                    args.cluster_id,
+                    mode=args.mode,
+                    fleet_circuit_breaker_pct=(
+                        20.0 if args.fleet_circuit_breaker_pct is None else args.fleet_circuit_breaker_pct
+                    ),
+                    repeat_fault_window_hours=(
+                        72 if args.repeat_fault_window_hours is None else args.repeat_fault_window_hours
+                    ),
+                    repeat_fault_max_count=(2 if args.repeat_fault_max_count is None else args.repeat_fault_max_count),
+                    idle_grace_seconds=(60 if args.idle_grace_seconds is None else args.idle_grace_seconds),
+                    customer_opt_in_receipt_id=args.customer_opt_in_receipt_id,
+                    idempotency_key=idem_key,
+                )
             if args.action == "doctor":
                 ref_id = "diag-" + hashlib.sha256(f"{args.cluster_id}:{client.grid_base_url}".encode()).hexdigest()[:12]
                 doc_checks: list[dict[str, Any]] = []
