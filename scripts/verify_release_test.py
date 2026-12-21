@@ -13,10 +13,15 @@ GATEWAY = "https://api.test.fwdi.ai"
 CONTROL_PLANE = "https://bff.test.fwdi.ai"
 CHECKS = (
     (("train", "list"), "jobs"),
+    (("train", "artifacts", "list"), "artifacts"),
     (("env", "list"), "environments"),
     (("eval", "list"), "runs"),
     (("traces", "list", "--limit", "1"), "traces"),
     (("volumes", "list"), "volumes"),
+    (("templates", "list"), "templates"),
+    (("architect", "workspace"), "plans"),
+    (("reimaginer", "workspace"), "engagements"),
+    (("clusters", "list"), "clusters"),
 )
 
 
