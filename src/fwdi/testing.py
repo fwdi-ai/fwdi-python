@@ -22,17 +22,25 @@ Or launch from the CLI::
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import threading
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from fwdi._reimaginer_ops import (
+    _ALLOWED_DUAL_SOD_KEYS,
+    _ALLOWED_SHADOW_SPEC_KEYS,
+    build_dual_sod_sign_off_payload,
+    build_shadow_calibration_payload,
+)
 from fwdi.helm_preflight import MANAGED_ADDON_SUMMARY
 from fwdi.local_emulator import evaluate_local_guardrails, evaluate_local_roe
 
@@ -112,6 +120,7 @@ class _LocalForwardState:
         self.studio_policies: dict[str, dict[str, Any]] = {}
         self.studio_simulations: dict[str, dict[str, dict[str, Any]]] = {}
         self.reimaginer_engagements: dict[str, dict[str, dict[str, Any]]] = {}
+        self.reimaginer_workbenches: dict[str, dict[str, dict[str, Any]]] = {}
         self.templates: dict[str, dict[str, dict[str, Any]]] = {}
         self.template_installations: dict[str, dict[str, dict[str, Any]]] = {}
         self.roe_requests: dict[str, dict[str, dict[str, Any]]] = {}
@@ -213,7 +222,7 @@ class _LocalForwardState:
                     "message": "Idempotency-Key was already used with a different request payload.",
                 }
             }
-        replayed = dict(prev_body)
+        replayed = copy.deepcopy(prev_body)
         replayed["idempotentReplay"] = True
         return prev_status, replayed
 
@@ -229,7 +238,204 @@ class _LocalForwardState:
         body: dict[str, Any],
     ) -> None:
         if idem_key:
-            self.idempotency[(org_id, method, path, idem_key)] = (_canonical_hash(payload), status, dict(body))
+            self.idempotency[(org_id, method, path, idem_key)] = (
+                _canonical_hash(payload),
+                status,
+                copy.deepcopy(body),
+            )
+
+
+def _default_reimaginer_workbench_state(engagement_id: str) -> dict[str, Any]:
+    return {
+        "engagementId": engagement_id,
+        "dualSodSignOffs": [],
+        "shadowMetrics": {
+            "shadowDaysObserved": 0,
+            "replayedCases": 0,
+            "humanAgreementRate": 0.0,
+            "minHumanAgreementRate": 0.92,
+            "p95LatencyRegressionPct": 0.0,
+            "ungroundedSchemaRefs": 0,
+            "acceptedOutcomes": 0,
+            "totalCostUsd": 0.0,
+            "costPerAcceptedOutcomeUsd": None,
+            "costPerAcceptedOutcomeDisplay": "N/A",
+            "readyForProdCutover": False,
+        },
+        "disagreementClusters": [],
+        "approvedSkillPatches": [],
+        "goLiveDossierExportedAtUtc": None,
+    }
+
+
+def _dispatch_fde_reimaginer(
+    state: _LocalForwardState,
+    *,
+    org_id: str,
+    user_id: str,
+    path: str,
+    method: str,
+    body: dict[str, Any],
+    idem_key: str | None = None,
+) -> tuple[int, Any] | None:
+    prefix = "/v1/fde/reimaginer/engagements/"
+    if not path.startswith(prefix):
+        return None
+    tail = path[len(prefix) :]
+    wb_map = state.reimaginer_workbenches.setdefault(org_id, {})
+
+    if tail.endswith("/workbench"):
+        if method != "GET":
+            return 405, {"detail": "Method Not Allowed"}
+        eid = tail[: -len("/workbench")]
+        return 200, copy.deepcopy(wb_map.get(eid) or _default_reimaginer_workbench_state(eid))
+
+    if method == "POST":
+        hit = state.check_idempotency(org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body)
+        if hit is not None:
+            return hit
+
+    if tail.endswith(":dual-sod-sign-off"):
+        if method != "POST":
+            return 405, {"detail": "Method Not Allowed"}
+        eid = tail[: -len(":dual-sod-sign-off")]
+        extra_sod = sorted(set(body.keys()) - _ALLOWED_DUAL_SOD_KEYS)
+        if extra_sod:
+            return 422, {"detail": f"unexpected_fields:{','.join(extra_sod)}"}
+        for req_k in ("stage_id", "business_owner_principal", "security_approver_principal"):
+            if req_k not in body or body[req_k] is None:
+                return 422, {"detail": f"missing_required_field:{req_k}"}
+        try:
+            validated_sod = build_dual_sod_sign_off_payload(
+                stage_id=body["stage_id"],
+                business_owner_principal=body["business_owner_principal"],
+                security_approver_principal=body["security_approver_principal"],
+                callback_channel=body.get("callback_channel", "console"),
+                callback_message_ref=body.get("callback_message_ref"),
+                notes=body.get("notes", ""),
+            )
+        except ValueError as exc:
+            return 422, {"detail": str(exc)}
+        wb = wb_map.setdefault(eid, _default_reimaginer_workbench_state(eid))
+        receipt = {
+            "signOffId": f"sod_{uuid.uuid4().hex[:10]}",
+            "stageId": validated_sod["stage_id"],
+            "businessOwnerPrincipal": validated_sod["business_owner_principal"],
+            "securityApproverPrincipal": validated_sod["security_approver_principal"],
+            "callbackChannel": validated_sod["callback_channel"],
+            "callbackMessageRef": validated_sod["callback_message_ref"],
+            "notes": validated_sod["notes"],
+            "signedAtUtc": _now_iso(),
+        }
+        wb["dualSodSignOffs"].append(receipt)
+        state.store_idempotency(
+            org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body, status=200, body=wb
+        )
+        return 200, copy.deepcopy(wb)
+
+    if tail.endswith("/shadow-calibration"):
+        if method != "POST":
+            return 405, {"detail": "Method Not Allowed"}
+        eid = tail[: -len("/shadow-calibration")]
+        extra_sc = sorted(set(body.keys()) - _ALLOWED_SHADOW_SPEC_KEYS)
+        if extra_sc:
+            return 422, {"detail": f"unexpected_fields:{','.join(extra_sc)}"}
+        for req_k in (
+            "shadow_days_observed",
+            "replayed_cases",
+            "human_agreement_rate",
+            "accepted_outcomes",
+            "total_cost_usd",
+        ):
+            if req_k not in body or body[req_k] is None:
+                return 422, {"detail": f"missing_required_field:{req_k}"}
+        if "disagreement_clusters" in body and body["disagreement_clusters"] is None:
+            return 422, {"detail": "disagreement_clusters_cannot_be_null"}
+        try:
+            validated_sc = build_shadow_calibration_payload(
+                shadow_days_observed=body["shadow_days_observed"],
+                replayed_cases=body["replayed_cases"],
+                human_agreement_rate=body["human_agreement_rate"],
+                accepted_outcomes=body["accepted_outcomes"],
+                total_cost_usd=body["total_cost_usd"],
+                min_human_agreement_rate=body.get("min_human_agreement_rate", "0.92"),
+                p95_latency_regression_pct=body.get("p95_latency_regression_pct", "0.0"),
+                ungrounded_schema_refs=body.get("ungrounded_schema_refs", 0),
+                disagreement_clusters=body.get("disagreement_clusters"),
+            )
+            days = int(validated_sc["shadow_days_observed"])
+            replayed = int(validated_sc["replayed_cases"])
+            agr = Decimal(validated_sc["human_agreement_rate"])
+            min_agr = Decimal(validated_sc["min_human_agreement_rate"])
+            p95_reg = Decimal(validated_sc["p95_latency_regression_pct"])
+            ungrounded = int(validated_sc["ungrounded_schema_refs"])
+            accepted = int(validated_sc["accepted_outcomes"])
+            total_cost = Decimal(validated_sc["total_cost_usd"])
+        except (InvalidOperation, ValueError, TypeError) as exc:
+            return 422, {"detail": str(exc)}
+        cpao = (total_cost / Decimal(accepted)) if accepted > 0 else None
+        ready = (
+            days >= 7
+            and replayed >= 50
+            and agr >= min_agr
+            and p95_reg <= Decimal("15.0")
+            and ungrounded == 0
+            and accepted > 0
+        )
+        clusters = [
+            {
+                "clusterId": c["cluster_id"],
+                "title": c["title"],
+                "occurrences": c["occurrences"],
+                "sampleDiff": c["sample_diff"],
+                "proposedSkillPatch": c["proposed_skill_patch"],
+                "approved": False,
+            }
+            for c in validated_sc["disagreement_clusters"]
+        ]
+        wb = wb_map.setdefault(eid, _default_reimaginer_workbench_state(eid))
+        wb["shadowMetrics"] = {
+            "shadowDaysObserved": days,
+            "replayedCases": replayed,
+            "humanAgreementRate": float(agr),
+            "minHumanAgreementRate": float(min_agr),
+            "p95LatencyRegressionPct": float(p95_reg),
+            "ungroundedSchemaRefs": ungrounded,
+            "acceptedOutcomes": accepted,
+            "totalCostUsd": float(total_cost),
+            "costPerAcceptedOutcomeUsd": float(cpao) if cpao is not None else None,
+            "costPerAcceptedOutcomeDisplay": f"${cpao:.4f}" if cpao is not None else "N/A",
+            "readyForProdCutover": ready,
+        }
+        wb["disagreementClusters"] = clusters
+        state.store_idempotency(
+            org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body, status=200, body=wb
+        )
+        return 200, copy.deepcopy(wb)
+
+    if "/skill-patches/" in tail and tail.endswith(":approve"):
+        if method != "POST":
+            return 405, {"detail": "Method Not Allowed"}
+        eid, rest = tail.split("/skill-patches/", 1)
+        cluster_id = rest[: -len(":approve")]
+        wb = wb_map.setdefault(eid, _default_reimaginer_workbench_state(eid))
+        matched = next((c for c in wb["disagreementClusters"] if c["clusterId"] == cluster_id), None)
+        if matched is None:
+            return 404, {"detail": f"cluster_not_found:{cluster_id}"}
+        matched["approved"] = True
+        patch_rec = {
+            "clusterId": cluster_id,
+            "approvedBy": user_id,
+            "approvedAtUtc": _now_iso(),
+            "patchDigestSha256": hashlib.sha256(matched["proposedSkillPatch"].encode("utf-8")).hexdigest(),
+        }
+        wb["approvedSkillPatches"].append(patch_rec)
+        state.store_idempotency(
+            org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body, status=200, body=wb
+        )
+        return 200, copy.deepcopy(wb)
+
+    return 404, {"detail": "fde_reimaginer_route_not_found"}
 
 
 def _dispatch_cluster_day2(
@@ -874,6 +1080,12 @@ def _dispatch(
         signoffs.append(signoff)
         found_eng["signOffs"] = signoffs
         return 200, found_eng
+
+    fde_reim_res = _dispatch_fde_reimaginer(
+        state, org_id=org_id, user_id=user_id, path=path, method=method, body=body, idem_key=idem_key
+    )
+    if fde_reim_res is not None:
+        return fde_reim_res
 
     # --- Templates, Installations & RoE (/v1/templates/*) ---
     if path == "/v1/templates":
