@@ -7,12 +7,18 @@ import time
 import urllib.parse
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 
 from fwdi import _connection
+from fwdi._reimaginer_ops import (
+    build_dual_sod_sign_off_payload,
+    build_shadow_calibration_payload,
+    validate_reimaginer_path_id,
+)
 from fwdi.cluster_ops import (
     build_add_ssh_key_payload,
     build_approve_drain_payload,
@@ -1999,6 +2005,101 @@ class ForwardClient:
     ) -> dict[str, Any]:
         body = {"stageId": stage_id, "signerName": signer_name, "notes": notes}
         r = self._grid_client.post(f"/v1/agents/reimaginer/engagements/{engagement_id}:sign-off", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    # --- FDE Hybrid Reimaginer Workbench (`FCLI-26` / `ENG-9765` / `fde.py`) ---
+
+    def get_reimaginer_workbench(self, engagement_id: str) -> dict[str, Any]:
+        """Fetch Hybrid Human + Digital FDE Workbench state for a Reimaginer engagement."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        r = self._grid_client.get(f"/v1/fde/reimaginer/engagements/{encoded_id}/workbench")
+        r.raise_for_status()
+        return r.json()
+
+    def record_reimaginer_dual_sod_sign_off(
+        self,
+        engagement_id: str,
+        *,
+        stage_id: str,
+        business_owner_principal: str,
+        security_approver_principal: str,
+        callback_channel: str = "console",
+        callback_message_ref: str | None = None,
+        notes: str = "",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Record named Business Owner + Security Approver Dual-SoD RADAR sign-off."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        payload = build_dual_sod_sign_off_payload(
+            stage_id=stage_id,
+            business_owner_principal=business_owner_principal,
+            security_approver_principal=security_approver_principal,
+            callback_channel=callback_channel,
+            callback_message_ref=callback_message_ref,
+            notes=notes,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/fde/reimaginer/engagements/{encoded_id}:dual-sod-sign-off",
+            json=payload,
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def update_reimaginer_shadow_calibration(
+        self,
+        engagement_id: str,
+        *,
+        shadow_days_observed: int,
+        replayed_cases: int,
+        human_agreement_rate: Decimal | int | float | str,
+        accepted_outcomes: int,
+        total_cost_usd: Decimal | int | float | str,
+        min_human_agreement_rate: Decimal | int | float | str = Decimal("0.92"),
+        p95_latency_regression_pct: Decimal | int | float | str = Decimal("0.0"),
+        ungrounded_schema_refs: int = 0,
+        disagreement_clusters: Sequence[Mapping[str, Any]] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Update Shadow-Mode agreement curve, disagreement clusters, and Cost per Accepted Outcome."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        payload = build_shadow_calibration_payload(
+            shadow_days_observed=shadow_days_observed,
+            replayed_cases=replayed_cases,
+            human_agreement_rate=human_agreement_rate,
+            accepted_outcomes=accepted_outcomes,
+            total_cost_usd=total_cost_usd,
+            min_human_agreement_rate=min_human_agreement_rate,
+            p95_latency_regression_pct=p95_latency_regression_pct,
+            ungrounded_schema_refs=ungrounded_schema_refs,
+            disagreement_clusters=disagreement_clusters,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/fde/reimaginer/engagements/{encoded_id}/shadow-calibration",
+            json=payload,
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def approve_reimaginer_skill_patch(
+        self,
+        engagement_id: str,
+        cluster_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Approve a Teach-by-Correcting SKILL.md patch from a Shadow-Mode disagreement cluster."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        encoded_cluster = validate_reimaginer_path_id(cluster_id, field_name="cluster_id")
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/fde/reimaginer/engagements/{encoded_id}/skill-patches/{encoded_cluster}:approve",
+            headers=headers,
+        )
         r.raise_for_status()
         return r.json()
 
@@ -4076,6 +4177,99 @@ class AsyncForwardClient:
     ) -> dict[str, Any]:
         body = {"stageId": stage_id, "signerName": signer_name, "notes": notes}
         r = await self._grid_client.post(f"/v1/agents/reimaginer/engagements/{engagement_id}:sign-off", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_reimaginer_workbench(self, engagement_id: str) -> dict[str, Any]:
+        """Fetch Hybrid Human + Digital FDE Workbench state for a Reimaginer engagement."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        r = await self._grid_client.get(f"/v1/fde/reimaginer/engagements/{encoded_id}/workbench")
+        r.raise_for_status()
+        return r.json()
+
+    async def record_reimaginer_dual_sod_sign_off(
+        self,
+        engagement_id: str,
+        *,
+        stage_id: str,
+        business_owner_principal: str,
+        security_approver_principal: str,
+        callback_channel: str = "console",
+        callback_message_ref: str | None = None,
+        notes: str = "",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Record named Business Owner + Security Approver Dual-SoD RADAR sign-off."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        payload = build_dual_sod_sign_off_payload(
+            stage_id=stage_id,
+            business_owner_principal=business_owner_principal,
+            security_approver_principal=security_approver_principal,
+            callback_channel=callback_channel,
+            callback_message_ref=callback_message_ref,
+            notes=notes,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/fde/reimaginer/engagements/{encoded_id}:dual-sod-sign-off",
+            json=payload,
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def update_reimaginer_shadow_calibration(
+        self,
+        engagement_id: str,
+        *,
+        shadow_days_observed: int,
+        replayed_cases: int,
+        human_agreement_rate: Decimal | int | float | str,
+        accepted_outcomes: int,
+        total_cost_usd: Decimal | int | float | str,
+        min_human_agreement_rate: Decimal | int | float | str = Decimal("0.92"),
+        p95_latency_regression_pct: Decimal | int | float | str = Decimal("0.0"),
+        ungrounded_schema_refs: int = 0,
+        disagreement_clusters: Sequence[Mapping[str, Any]] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Update Shadow-Mode agreement curve, disagreement clusters, and Cost per Accepted Outcome."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        payload = build_shadow_calibration_payload(
+            shadow_days_observed=shadow_days_observed,
+            replayed_cases=replayed_cases,
+            human_agreement_rate=human_agreement_rate,
+            accepted_outcomes=accepted_outcomes,
+            total_cost_usd=total_cost_usd,
+            min_human_agreement_rate=min_human_agreement_rate,
+            p95_latency_regression_pct=p95_latency_regression_pct,
+            ungrounded_schema_refs=ungrounded_schema_refs,
+            disagreement_clusters=disagreement_clusters,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/fde/reimaginer/engagements/{encoded_id}/shadow-calibration",
+            json=payload,
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def approve_reimaginer_skill_patch(
+        self,
+        engagement_id: str,
+        cluster_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Approve a Teach-by-Correcting SKILL.md patch from a Shadow-Mode disagreement cluster."""
+        encoded_id = validate_reimaginer_path_id(engagement_id, field_name="engagement_id")
+        encoded_cluster = validate_reimaginer_path_id(cluster_id, field_name="cluster_id")
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/fde/reimaginer/engagements/{encoded_id}/skill-patches/{encoded_cluster}:approve",
+            headers=headers,
+        )
         r.raise_for_status()
         return r.json()
 

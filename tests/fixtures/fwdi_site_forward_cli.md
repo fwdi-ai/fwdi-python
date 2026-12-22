@@ -214,6 +214,10 @@ forward studio guardrails test --text "Contact alice@example.com"
 forward reimaginer workspace
 forward reimaginer engagements create --process-name "Invoice Reconciliation" --department Finance --system sap
 forward reimaginer engagements sign-off "$ENGAGEMENT_ID" --stage research --signer "VP Finance"
+forward reimaginer workbench "$ENGAGEMENT_ID"
+forward reimaginer dual-sod-sign-off "$ENGAGEMENT_ID" --stage deploy --business-owner "vp-finance@example.com" --security-approver "ciso@example.com" --callback-channel slack
+forward reimaginer shadow-calibration "$ENGAGEMENT_ID" --shadow-days 7 --replayed-cases 100 --agreement-rate 0.96 --accepted-outcomes 96 --total-cost-usd 12.50 --clusters-file clusters.json
+forward reimaginer skill-patches approve "$ENGAGEMENT_ID" "$CLUSTER_ID" --confirm
 
 # Templates, Installations, RoE, Hosted Apps & 3D Vector Maps
 forward templates get "$TEMPLATE_ID"

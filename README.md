@@ -184,6 +184,10 @@ fwdi studio guardrails test --text "Contact alice@example.com"
 fwdi reimaginer workspace
 fwdi reimaginer engagements create --process-name "Invoice Reconciliation" --department Finance --system sap
 fwdi reimaginer engagements sign-off "$ENGAGEMENT_ID" --stage research --signer "VP Finance"
+fwdi reimaginer workbench "$ENGAGEMENT_ID"
+fwdi reimaginer dual-sod-sign-off "$ENGAGEMENT_ID" --stage deploy --business-owner "vp-finance@example.com" --security-approver "ciso@example.com" --callback-channel slack
+fwdi reimaginer shadow-calibration "$ENGAGEMENT_ID" --shadow-days 7 --replayed-cases 100 --agreement-rate 0.96 --accepted-outcomes 96 --total-cost-usd 12.50 --clusters-file clusters.json
+fwdi reimaginer skill-patches approve "$ENGAGEMENT_ID" "$CLUSTER_ID" --confirm
 
 # Templates, Installations, Rules of Engagement (RoE), Hosted Apps & Vector Maps
 fwdi templates installations list
