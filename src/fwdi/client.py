@@ -14,9 +14,22 @@ import httpx
 
 from fwdi import _connection
 from fwdi.cluster_ops import (
+    build_add_ssh_key_payload,
     build_approve_drain_payload,
+    build_converge_gpu_nodes_payload,
     build_list_hardware_faults_params,
+    build_lustre_resize_payload,
+    build_node_access_payload,
+    build_node_access_reimage_payload,
+    build_private_link_payload,
     build_remediation_policy_payload,
+    build_remittance_advice_payload,
+    build_s3_mount_payload,
+    build_self_heal_payload,
+    build_ssh_keys_payload,
+    build_swap_generation_payload,
+    validate_cluster_id,
+    validate_cluster_resource_id,
     validate_hardware_fault_cluster_id,
     validate_hardware_fault_incident_id,
 )
@@ -2766,6 +2779,370 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Dedicated AI Cluster Day-2 Maintenance & Implementation Pack (FCLI-25 / ENG-9760) ---
+
+    def set_cluster_ssh_keys(
+        self,
+        cluster_id: str,
+        public_keys: Sequence[str],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Replace the authorized SSH public key set for a Dedicated AI Cluster (empty list disables login)."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_ssh_keys_payload(public_keys)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.put(f"/v1/clusters/{encoded_id}/ssh/keys", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SSH_KEYS")
+        return r.json()
+
+    def add_cluster_ssh_key(
+        self,
+        cluster_id: str,
+        public_key: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Append one SSH public key to a Dedicated AI Cluster's authorized key set."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_add_ssh_key_payload(public_key)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/ssh/keys", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SSH_KEYS")
+        return r.json()
+
+    def update_cluster_node_access(
+        self,
+        cluster_id: str,
+        *,
+        node_remote_access_enabled: bool,
+        node_admin_enabled: bool = False,
+        node_admin_risk_acknowledged: bool = False,
+        authorized_cidrs: Sequence[str] | None = None,
+        reimage_workflow_requested: bool = False,
+    ) -> dict[str, Any]:
+        """Update Dedicated AI Cluster 3-level Node Remote Access posture."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_node_access_payload(
+            node_remote_access_enabled=node_remote_access_enabled,
+            node_admin_enabled=node_admin_enabled,
+            node_admin_risk_acknowledged=node_admin_risk_acknowledged,
+            authorized_cidrs=authorized_cidrs,
+            reimage_workflow_requested=reimage_workflow_requested,
+        )
+        r = self._grid_client.put(f"/v1/clusters/{encoded_id}/node-access", json=payload)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_NODE_ACCESS")
+        return r.json()
+
+    def complete_cluster_node_access_reimage(
+        self,
+        cluster_id: str,
+        *,
+        workflow_id: str,
+        hardware_erase_evidence: Mapping[str, Any],
+        provider_reimage_evidence: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Complete a Level-2 Node Admin reimage downgrade with hardware scrub & provider evidence."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_node_access_reimage_payload(
+            workflow_id=workflow_id,
+            hardware_erase_evidence=hardware_erase_evidence,
+            provider_reimage_evidence=provider_reimage_evidence,
+        )
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/node-access/reimage-complete", json=payload)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_NODE_ACCESS")
+        return r.json()
+
+    def list_cluster_private_links(self, cluster_id: str) -> dict[str, Any]:
+        """List AWS PrivateLink / GCP PSC / cross-cloud VPN endpoints attached to a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/private-links")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json()
+
+    def create_cluster_private_link(
+        self,
+        cluster_id: str,
+        *,
+        connectivity_type: str = "aws_privatelink",
+        customer_cloud_account_id: str,
+        customer_vpc_or_network: str,
+        customer_region: str = "us-east-1",
+        allowed_principals: Sequence[str] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Provision a PrivateLink / PSC / cross-cloud VPN endpoint for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_private_link_payload(
+            connectivity_type=connectivity_type,
+            customer_cloud_account_id=customer_cloud_account_id,
+            customer_vpc_or_network=customer_vpc_or_network,
+            customer_region=customer_region,
+            allowed_principals=allowed_principals,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/private-links", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json()
+
+    def verify_cluster_private_link(self, cluster_id: str, link_id: str) -> dict[str, Any]:
+        """Verify PrivateLink / PSC connectivity for a cluster endpoint."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_link = validate_cluster_resource_id(link_id, field_name="link_id")
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/private-links/{encoded_link}/verify")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json()
+
+    def delete_cluster_private_link(self, cluster_id: str, link_id: str) -> dict[str, Any]:
+        """Delete a PrivateLink / PSC endpoint from a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_link = validate_cluster_resource_id(link_id, field_name="link_id")
+        r = self._grid_client.delete(f"/v1/clusters/{encoded_id}/private-links/{encoded_link}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json() if r.content else {"id": link_id, "clusterId": cluster_id, "deleted": True}
+
+    def list_cluster_s3_mounts(self, cluster_id: str) -> dict[str, Any]:
+        """List external S3 / GCS / R2 / MinIO / Wasabi bucket mounts configured for a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/storage/s3-mounts")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json()
+
+    def create_cluster_s3_mount(
+        self,
+        cluster_id: str,
+        *,
+        mount_name: str,
+        bucket_name: str,
+        provider_type: str = "aws_s3",
+        region: str = "us-east-1",
+        endpoint_url: str | None = None,
+        prefix: str = "",
+        read_only: bool = True,
+        auth_mode: str = "aws_iam_role_sts",
+        iam_role_arn: str | None = None,
+        kms_secret_ref: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Create an external object-storage bucket mount for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_s3_mount_payload(
+            mount_name=mount_name,
+            bucket_name=bucket_name,
+            provider_type=provider_type,
+            region=region,
+            endpoint_url=endpoint_url,
+            prefix=prefix,
+            read_only=read_only,
+            auth_mode=auth_mode,
+            iam_role_arn=iam_role_arn,
+            kms_secret_ref=kms_secret_ref,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/storage/s3-mounts", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json()
+
+    def verify_cluster_s3_mount(self, cluster_id: str, mount_id: str) -> dict[str, Any]:
+        """Verify access and connectivity for an external cluster bucket mount."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_mount = validate_cluster_resource_id(mount_id, field_name="mount_id")
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/storage/s3-mounts/{encoded_mount}/verify")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json()
+
+    def delete_cluster_s3_mount(self, cluster_id: str, mount_id: str) -> dict[str, Any]:
+        """Remove an external object-storage bucket mount from a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_mount = validate_cluster_resource_id(mount_id, field_name="mount_id")
+        r = self._grid_client.delete(f"/v1/clusters/{encoded_id}/storage/s3-mounts/{encoded_mount}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json() if r.content else {"id": mount_id, "clusterId": cluster_id, "deleted": True}
+
+    def get_cluster_storage_availability(
+        self,
+        *,
+        region: str = "us-central1",
+        accelerator_type: str = "b200",
+        tier1_networking_enabled: bool = False,
+    ) -> dict[str, Any]:
+        """Return live 4-tier AI storage availability and network throughput physics."""
+        params = {
+            "region": region,
+            "acceleratorType": accelerator_type,
+            "tier1NetworkingEnabled": str(bool(tier1_networking_enabled)).lower(),
+        }
+        r = self._grid_client.get("/v1/clusters/storage-availability", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_STORAGE")
+        return r.json()
+
+    def resize_cluster_lustre(
+        self,
+        cluster_id: str,
+        *,
+        new_capacity_gib: int,
+        requested_tier_mbps_per_tib: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Perform an online Managed Lustre capacity/throughput resize with Oikos contract amendment."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_lustre_resize_payload(
+            new_capacity_gib=new_capacity_gib,
+            requested_tier_mbps_per_tib=requested_tier_mbps_per_tib,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/lustre/resize", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_LUSTRE_RESIZE")
+        return r.json()
+
+    def converge_cluster_gpu_nodes(
+        self,
+        cluster_id: str,
+        *,
+        disruption_mode: str = "checkpoint_gated_maintenance_window",
+        soak_duration_seconds: int = 3600,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Converge deferred physical GPU node pools up to the Plane-1 host Kubernetes version."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_converge_gpu_nodes_payload(
+            disruption_mode=disruption_mode,
+            soak_duration_seconds=soak_duration_seconds,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/upgrade/converge-gpu-nodes",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_GPU_CONVERGENCE")
+        return r.json()
+
+    def assign_cluster_compute_nodes(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Assign or scale compute node pools on a Managed AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/compute-nodes", json=dict(spec), headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_COMPUTE_NODES")
+        return r.json()
+
+    def trigger_cluster_self_heal(
+        self,
+        cluster_id: str,
+        *,
+        faulted_unit_id: str | None = None,
+        fault_trigger: str = "DCGM_FI_DEV_XID_ERRORS=79",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Trigger an automated hot-spare self-healing replacement on a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_self_heal_payload(faulted_unit_id=faulted_unit_id, fault_trigger=fault_trigger)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/self-heal", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SELF_HEAL")
+        return r.json()
+
+    def reconcile_cluster_contract_delivery(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run a dry-run SLA / contract-delivery drift reconciliation for a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/contract-delivery/reconcile",
+            json=dict(spec) if spec else {},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SLA_RECONCILE")
+        return r.json()
+
+    def submit_cluster_remittance_advice(
+        self,
+        cluster_id: str,
+        *,
+        bank_wire_reference: str,
+        invoice_id: str | None = None,
+        remitter_bank_name: str | None = None,
+        remitted_amount_usd: float | None = None,
+        submitted_by: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit bank wire remittance advice to unlock control-plane staging during prepayment verification."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_remittance_advice_payload(
+            bank_wire_reference=bank_wire_reference,
+            invoice_id=invoice_id,
+            remitter_bank_name=remitter_bank_name,
+            remitted_amount_usd=remitted_amount_usd,
+            submitted_by=submitted_by,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/prepayment/remittance-advice",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_REMITTANCE_ADVICE")
+        return r.json()
+
+    def update_cluster_grafana_observability(
+        self,
+        cluster_id: str,
+        *,
+        public_grafana: bool,
+    ) -> dict[str, Any]:
+        """Enable or disable public Grafana dashboard exposure for a cluster."""
+        if not isinstance(public_grafana, bool):
+            raise ValueError("INVALID_PUBLIC_GRAFANA: public_grafana must be a boolean.")
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.patch(
+            f"/v1/clusters/{encoded_id}/observability/grafana",
+            json={"publicGrafana": public_grafana},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_GRAFANA")
+        return r.json()
+
+    def swap_cluster_generation(
+        self,
+        cluster_id: str,
+        *,
+        target_accelerator: str,
+        target_xpu_count: int | None = None,
+        elapsed_hours: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Swap cluster hardware generation with Oikos contract amendment."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_swap_generation_payload(
+            target_accelerator=target_accelerator,
+            target_xpu_count=target_xpu_count,
+            elapsed_hours=elapsed_hours,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/swap-generation", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SWAP_GENERATION")
+        return r.json()
+
+    def get_cluster_manifests(self, cluster_id: str) -> dict[str, Any]:
+        """Fetch rendered supercluster infrastructure manifests for a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/manifests")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_MANIFESTS")
+        return r.json()
+
+    def delete_cluster(self, cluster_id: str) -> dict[str, Any]:
+        """Deallocate and decommission a Dedicated AI Cluster (requires org owner/admin)."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.delete(f"/v1/clusters/{encoded_id}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_DELETE")
+        return r.json() if r.content else {"id": cluster_id, "status": "DEALLOCATED"}
+
     def close(self) -> None:
         self._client.close()
         self._grid_client.close()
@@ -4219,6 +4596,377 @@ class AsyncForwardClient:
         )
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_REMEDIATION_POLICY")
         return r.json()
+
+    # --- Dedicated AI Cluster Day-2 Maintenance & Implementation Pack (FCLI-25 / ENG-9760) ---
+
+    async def set_cluster_ssh_keys(
+        self,
+        cluster_id: str,
+        public_keys: Sequence[str],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Replace the authorized SSH public key set for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_ssh_keys_payload(public_keys)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.put(f"/v1/clusters/{encoded_id}/ssh/keys", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SSH_KEYS")
+        return r.json()
+
+    async def add_cluster_ssh_key(
+        self,
+        cluster_id: str,
+        public_key: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Append one SSH public key to a Dedicated AI Cluster's authorized key set."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_add_ssh_key_payload(public_key)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/ssh/keys", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SSH_KEYS")
+        return r.json()
+
+    async def update_cluster_node_access(
+        self,
+        cluster_id: str,
+        *,
+        node_remote_access_enabled: bool,
+        node_admin_enabled: bool = False,
+        node_admin_risk_acknowledged: bool = False,
+        authorized_cidrs: Sequence[str] | None = None,
+        reimage_workflow_requested: bool = False,
+    ) -> dict[str, Any]:
+        """Update Dedicated AI Cluster 3-level Node Remote Access posture."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_node_access_payload(
+            node_remote_access_enabled=node_remote_access_enabled,
+            node_admin_enabled=node_admin_enabled,
+            node_admin_risk_acknowledged=node_admin_risk_acknowledged,
+            authorized_cidrs=authorized_cidrs,
+            reimage_workflow_requested=reimage_workflow_requested,
+        )
+        r = await self._grid_client.put(f"/v1/clusters/{encoded_id}/node-access", json=payload)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_NODE_ACCESS")
+        return r.json()
+
+    async def complete_cluster_node_access_reimage(
+        self,
+        cluster_id: str,
+        *,
+        workflow_id: str,
+        hardware_erase_evidence: Mapping[str, Any],
+        provider_reimage_evidence: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Complete a Level-2 Node Admin reimage downgrade with hardware scrub & provider evidence."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_node_access_reimage_payload(
+            workflow_id=workflow_id,
+            hardware_erase_evidence=hardware_erase_evidence,
+            provider_reimage_evidence=provider_reimage_evidence,
+        )
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/node-access/reimage-complete", json=payload)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_NODE_ACCESS")
+        return r.json()
+
+    async def list_cluster_private_links(self, cluster_id: str) -> dict[str, Any]:
+        """List AWS PrivateLink / GCP PSC / cross-cloud VPN endpoints attached to a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/private-links")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json()
+
+    async def create_cluster_private_link(
+        self,
+        cluster_id: str,
+        *,
+        connectivity_type: str = "aws_privatelink",
+        customer_cloud_account_id: str,
+        customer_vpc_or_network: str,
+        customer_region: str = "us-east-1",
+        allowed_principals: Sequence[str] | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Provision a PrivateLink / PSC / cross-cloud VPN endpoint for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_private_link_payload(
+            connectivity_type=connectivity_type,
+            customer_cloud_account_id=customer_cloud_account_id,
+            customer_vpc_or_network=customer_vpc_or_network,
+            customer_region=customer_region,
+            allowed_principals=allowed_principals,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/private-links", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json()
+
+    async def verify_cluster_private_link(self, cluster_id: str, link_id: str) -> dict[str, Any]:
+        """Verify PrivateLink / PSC connectivity for a cluster endpoint."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_link = validate_cluster_resource_id(link_id, field_name="link_id")
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/private-links/{encoded_link}/verify")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json()
+
+    async def delete_cluster_private_link(self, cluster_id: str, link_id: str) -> dict[str, Any]:
+        """Delete a PrivateLink / PSC endpoint from a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_link = validate_cluster_resource_id(link_id, field_name="link_id")
+        r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}/private-links/{encoded_link}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
+        return r.json() if r.content else {"id": link_id, "clusterId": cluster_id, "deleted": True}
+
+    async def list_cluster_s3_mounts(self, cluster_id: str) -> dict[str, Any]:
+        """List external S3 / GCS / R2 / MinIO / Wasabi bucket mounts configured for a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/storage/s3-mounts")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json()
+
+    async def create_cluster_s3_mount(
+        self,
+        cluster_id: str,
+        *,
+        mount_name: str,
+        bucket_name: str,
+        provider_type: str = "aws_s3",
+        region: str = "us-east-1",
+        endpoint_url: str | None = None,
+        prefix: str = "",
+        read_only: bool = True,
+        auth_mode: str = "aws_iam_role_sts",
+        iam_role_arn: str | None = None,
+        kms_secret_ref: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Create an external object-storage bucket mount for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_s3_mount_payload(
+            mount_name=mount_name,
+            bucket_name=bucket_name,
+            provider_type=provider_type,
+            region=region,
+            endpoint_url=endpoint_url,
+            prefix=prefix,
+            read_only=read_only,
+            auth_mode=auth_mode,
+            iam_role_arn=iam_role_arn,
+            kms_secret_ref=kms_secret_ref,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/storage/s3-mounts", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json()
+
+    async def verify_cluster_s3_mount(self, cluster_id: str, mount_id: str) -> dict[str, Any]:
+        """Verify access and connectivity for an external cluster bucket mount."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_mount = validate_cluster_resource_id(mount_id, field_name="mount_id")
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/storage/s3-mounts/{encoded_mount}/verify")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json()
+
+    async def delete_cluster_s3_mount(self, cluster_id: str, mount_id: str) -> dict[str, Any]:
+        """Remove an external object-storage bucket mount from a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_mount = validate_cluster_resource_id(mount_id, field_name="mount_id")
+        r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}/storage/s3-mounts/{encoded_mount}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
+        return r.json() if r.content else {"id": mount_id, "clusterId": cluster_id, "deleted": True}
+
+    async def get_cluster_storage_availability(
+        self,
+        *,
+        region: str = "us-central1",
+        accelerator_type: str = "b200",
+        tier1_networking_enabled: bool = False,
+    ) -> dict[str, Any]:
+        """Return live 4-tier AI storage availability and network throughput physics."""
+        params = {
+            "region": region,
+            "acceleratorType": accelerator_type,
+            "tier1NetworkingEnabled": str(bool(tier1_networking_enabled)).lower(),
+        }
+        r = await self._grid_client.get("/v1/clusters/storage-availability", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_STORAGE")
+        return r.json()
+
+    async def resize_cluster_lustre(
+        self,
+        cluster_id: str,
+        *,
+        new_capacity_gib: int,
+        requested_tier_mbps_per_tib: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Perform an online Managed Lustre capacity/throughput resize with Oikos contract amendment."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_lustre_resize_payload(
+            new_capacity_gib=new_capacity_gib,
+            requested_tier_mbps_per_tib=requested_tier_mbps_per_tib,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/lustre/resize", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_LUSTRE_RESIZE")
+        return r.json()
+
+    async def converge_cluster_gpu_nodes(
+        self,
+        cluster_id: str,
+        *,
+        disruption_mode: str = "checkpoint_gated_maintenance_window",
+        soak_duration_seconds: int = 3600,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Converge deferred physical GPU node pools up to the Plane-1 host Kubernetes version."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_converge_gpu_nodes_payload(
+            disruption_mode=disruption_mode,
+            soak_duration_seconds=soak_duration_seconds,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/upgrade/converge-gpu-nodes",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_GPU_CONVERGENCE")
+        return r.json()
+
+    async def assign_cluster_compute_nodes(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Assign or scale compute node pools on a Managed AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/compute-nodes", json=dict(spec), headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_COMPUTE_NODES")
+        return r.json()
+
+    async def trigger_cluster_self_heal(
+        self,
+        cluster_id: str,
+        *,
+        faulted_unit_id: str | None = None,
+        fault_trigger: str = "DCGM_FI_DEV_XID_ERRORS=79",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Trigger an automated hot-spare self-healing replacement on a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_self_heal_payload(faulted_unit_id=faulted_unit_id, fault_trigger=fault_trigger)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/self-heal", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SELF_HEAL")
+        return r.json()
+
+    async def reconcile_cluster_contract_delivery(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run a dry-run SLA / contract-delivery drift reconciliation for a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/contract-delivery/reconcile",
+            json=dict(spec) if spec else {},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SLA_RECONCILE")
+        return r.json()
+
+    async def submit_cluster_remittance_advice(
+        self,
+        cluster_id: str,
+        *,
+        bank_wire_reference: str,
+        invoice_id: str | None = None,
+        remitter_bank_name: str | None = None,
+        remitted_amount_usd: float | None = None,
+        submitted_by: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit bank wire remittance advice to unlock control-plane staging during prepayment verification."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_remittance_advice_payload(
+            bank_wire_reference=bank_wire_reference,
+            invoice_id=invoice_id,
+            remitter_bank_name=remitter_bank_name,
+            remitted_amount_usd=remitted_amount_usd,
+            submitted_by=submitted_by,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/prepayment/remittance-advice",
+            json=payload,
+            headers=headers,
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_REMITTANCE_ADVICE")
+        return r.json()
+
+    async def get_cluster_grafana_observability(self, cluster_id: str) -> dict[str, Any]:
+        """Fetch Grafana exposure configuration and status for a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/observability/grafana")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_GRAFANA")
+        return r.json()
+
+    async def update_cluster_grafana_observability(
+        self,
+        cluster_id: str,
+        *,
+        public_grafana: bool,
+    ) -> dict[str, Any]:
+        """Enable or disable public Grafana dashboard exposure for a cluster."""
+        if not isinstance(public_grafana, bool):
+            raise ValueError("INVALID_PUBLIC_GRAFANA: public_grafana must be a boolean.")
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.patch(
+            f"/v1/clusters/{encoded_id}/observability/grafana",
+            json={"publicGrafana": public_grafana},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_GRAFANA")
+        return r.json()
+
+    async def swap_cluster_generation(
+        self,
+        cluster_id: str,
+        *,
+        target_accelerator: str,
+        target_xpu_count: int | None = None,
+        elapsed_hours: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Swap cluster hardware generation with Oikos contract amendment."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload = build_swap_generation_payload(
+            target_accelerator=target_accelerator,
+            target_xpu_count=target_xpu_count,
+            elapsed_hours=elapsed_hours,
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/swap-generation", json=payload, headers=headers)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_SWAP_GENERATION")
+        return r.json()
+
+    async def get_cluster_manifests(self, cluster_id: str) -> dict[str, Any]:
+        """Fetch rendered supercluster infrastructure manifests for a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/manifests")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_MANIFESTS")
+        return r.json()
+
+    async def delete_cluster(self, cluster_id: str) -> dict[str, Any]:
+        """Deallocate and decommission a Dedicated AI Cluster (requires org owner/admin)."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_DELETE")
+        return r.json() if r.content else {"id": cluster_id, "status": "DEALLOCATED"}
 
     async def aclose(self) -> None:
         await self._client.aclose()

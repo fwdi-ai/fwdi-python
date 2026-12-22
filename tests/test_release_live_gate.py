@@ -37,11 +37,12 @@ def test_release_smoke_uses_read_only_test_routes_and_scopes_only_the_control_pl
             "/v1/agents/architect/workspace": {"plans": [], "apps": []},
             "/v1/agents/reimaginer/workspace": {"engagements": []},
             "/v1/clusters": {"clusters": []},
+            "/v1/clusters/storage-availability": {"regionalCells": []},
         }
         return httpx.Response(200, json=data[request.url.path])
 
     verify(token="scoped-test", organization="org_qa", transport=httpx.MockTransport(serve))
-    assert len(set(paths)) == 10
+    assert len(set(paths)) == 11
     output = capsys.readouterr()
     assert all(v not in output.out + output.err for v in ("private example", "org_qa", "scoped-test"))
 

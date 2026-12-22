@@ -276,14 +276,41 @@ forward train reward-curve "$JOB_ID"
 forward train async-rl step --spec-file async_rl_step.json
 forward traces export-rollouts --source inference --target-dataset rl-rollouts-v1
 
-# Dedicated Cluster Lifecycle & Validation Runs
+# Dedicated Cluster Lifecycle, Day-2 Maintenance & Validation Runs
 forward clusters create --name prod-b200 --gpu b200 --gpus 8 --term-months 12 --region us-central1
+forward clusters storage availability --region us-central1 --gpu b200
 forward clusters storage update "$CLUSTER_ID" --storage-tier rapid_zonal_elastic --rapid-cache-enabled true
+forward clusters storage lustre-resize "$CLUSTER_ID" --capacity-gib 10240 --tier-mbps 250
 forward clusters firewall update "$CLUSTER_ID" --cidr 198.51.100.0/24
 forward clusters upgrade paths "$CLUSTER_ID" --track lts
 forward clusters upgrade trigger "$CLUSTER_ID" --track lts --confirm
 forward clusters upgrade status "$CLUSTER_ID" "$UPGRADE_OP_ID"
 forward clusters upgrade rollback "$CLUSTER_ID" "$UPGRADE_ID"
+forward clusters upgrade converge-gpu-nodes "$CLUSTER_ID" --disruption-mode checkpoint_gated_maintenance_window --confirm
+forward clusters hardware-faults "$CLUSTER_ID"
+forward clusters approve-drain "$CLUSTER_ID" "$INCIDENT_ID" --boot-id "$BOOT_ID" --reason "Maintenance window approved"
+forward clusters remediation-policy "$CLUSTER_ID" --mode notify_only
+forward clusters ssh-keys set "$CLUSTER_ID" --key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey ops@example.com"
+forward clusters ssh-keys add "$CLUSTER_ID" --key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey ops@example.com"
+forward clusters node-access update "$CLUSTER_ID" --remote-access true --cidr 198.51.100.0/24
+forward clusters node-access reimage-complete "$CLUSTER_ID" --workflow-id wf_reimage_01 --hardware-erase-file erase.json
+forward clusters private-links list "$CLUSTER_ID"
+forward clusters private-links create "$CLUSTER_ID" --type aws_privatelink --account-id 123456789012 --vpc vpc-0123456789abcdef0
+forward clusters private-links verify "$CLUSTER_ID" "$LINK_ID"
+forward clusters private-links delete "$CLUSTER_ID" "$LINK_ID"
+forward clusters s3-mounts list "$CLUSTER_ID"
+forward clusters s3-mounts create "$CLUSTER_ID" --name datasets --bucket example-training-data --provider aws_s3
+forward clusters s3-mounts verify "$CLUSTER_ID" "$MOUNT_ID"
+forward clusters s3-mounts delete "$CLUSTER_ID" "$MOUNT_ID"
+forward clusters compute-nodes update "$CLUSTER_ID" --cpu-nodes 4 --capacity-type spot
+forward clusters self-heal "$CLUSTER_ID" --fault-trigger DCGM_FI_DEV_XID_ERRORS=79 --confirm
+forward clusters sla-reconcile "$CLUSTER_ID" --environment test
+forward clusters remittance submit "$CLUSTER_ID" --wire-ref FEDWIRE-20261222-0001
+forward clusters grafana get "$CLUSTER_ID"
+forward clusters grafana set "$CLUSTER_ID" --public true
+forward clusters swap-generation "$CLUSTER_ID" --target-accelerator b200 --target-xpus 8 --confirm
+forward clusters manifests "$CLUSTER_ID"
+forward clusters delete "$CLUSTER_ID" --confirm
 forward clusters validation list "$CLUSTER_ID"
 forward clusters validation create "$CLUSTER_ID" --customer-reference REF-001
 forward clusters validation get "$CLUSTER_ID" "$VAL_RUN_ID"

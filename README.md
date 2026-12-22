@@ -202,10 +202,31 @@ fwdi train artifacts list
 fwdi train scoreboard "$JOB_ID"
 fwdi traces export-rollouts --source inference --target-dataset rl-rollouts-v1
 fwdi clusters create --name dedicated-b200 --gpu b200 --gpus 8 --term-months 12
+fwdi clusters storage availability --region us-central1 --gpu b200
 fwdi clusters storage update "$CLUSTER_ID" --storage-tier rapid_zonal_elastic
+fwdi clusters storage lustre-resize "$CLUSTER_ID" --capacity-gib 10240 --tier-mbps 250
 fwdi clusters firewall update "$CLUSTER_ID" --cidr 198.51.100.0/24
 fwdi clusters upgrade paths "$CLUSTER_ID" --track lts
+fwdi clusters upgrade converge-gpu-nodes "$CLUSTER_ID" --disruption-mode checkpoint_gated_maintenance_window --confirm
 fwdi clusters validation list "$CLUSTER_ID"
+fwdi clusters hardware-faults "$CLUSTER_ID"
+fwdi clusters approve-drain "$CLUSTER_ID" "$INCIDENT_ID" --boot-id "$BOOT_ID" --reason "Maintenance window approved"
+fwdi clusters remediation-policy "$CLUSTER_ID" --mode notify_only
+fwdi clusters ssh-keys add "$CLUSTER_ID" --key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey ops@example.com"
+fwdi clusters node-access update "$CLUSTER_ID" --remote-access true --cidr 198.51.100.0/24
+fwdi clusters private-links list "$CLUSTER_ID"
+fwdi clusters private-links create "$CLUSTER_ID" --type aws_privatelink --account-id 123456789012 --vpc vpc-0123456789abcdef0
+fwdi clusters s3-mounts list "$CLUSTER_ID"
+fwdi clusters s3-mounts create "$CLUSTER_ID" --name datasets --bucket example-training-data --provider aws_s3
+fwdi clusters compute-nodes update "$CLUSTER_ID" --cpu-nodes 4 --capacity-type spot
+fwdi clusters self-heal "$CLUSTER_ID" --fault-trigger DCGM_FI_DEV_XID_ERRORS=79 --confirm
+fwdi clusters sla-reconcile "$CLUSTER_ID" --environment test
+fwdi clusters remittance submit "$CLUSTER_ID" --wire-ref FEDWIRE-20261222-0001
+fwdi clusters grafana get "$CLUSTER_ID"
+fwdi clusters grafana set "$CLUSTER_ID" --public true
+fwdi clusters swap-generation "$CLUSTER_ID" --target-accelerator b200 --target-xpus 8 --confirm
+fwdi clusters manifests "$CLUSTER_ID"
+fwdi clusters delete "$CLUSTER_ID" --confirm
 ```
 
 ### Local small-test & remote-parity emulator (`$0` cloud burn)
