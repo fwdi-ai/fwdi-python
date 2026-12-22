@@ -127,6 +127,23 @@ def _default_grid_base_url(base_url: str) -> str:
     return _connection.default_control_plane(base_url)
 
 
+class _AudienceBearerAuth(httpx.Auth):
+    """httpx Auth handler that attaches audience-separated Service-Account JWTs on demand."""
+
+    def __init__(self, provider: Any, *, audience: str) -> None:
+        self._provider = provider
+        self._audience = audience
+
+    def auth_flow(self, request: httpx.Request) -> Any:
+        token = self._provider.get_token(audience=self._audience)
+        request.headers["Authorization"] = f"Bearer {token}"
+        response = yield request
+        if response.status_code == 401:
+            token = self._provider.get_token(audience=self._audience, force_refresh=True)
+            request.headers["Authorization"] = f"Bearer {token}"
+            yield request
+
+
 class ForwardClient:
     """Synchronous client for Forward Inference (`api.fwdi.ai`) and Control Plane (`bff.fwdi.ai`)."""
 
@@ -139,19 +156,59 @@ class ForwardClient:
         grid_base_url: str | None = None,
         grid_token: str | None = None,
         org_id: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        oidc_provider: str | None = None,
+        subject_token: str | None = None,
+        auth_url: str | None = None,
+        token_provider: Any = None,
         transport: httpx.BaseTransport | None = None,
         grid_transport: httpx.BaseTransport | None = None,
+        auth_transport: httpx.BaseTransport | None = None,
     ) -> None:
+        from fwdi.service_accounts import ServiceAccountTokenProvider, default_auth_url
+
         self.base_url = _connection.api_base(base_url)
         self.grid_base_url = _connection.control_plane(self.base_url, grid_base_url)
+        self.auth_url = (auth_url or default_auth_url(self.base_url)).rstrip("/")
         api_key = _connection.api_credential(api_key)
         org_id = _connection.organization(org_id)
-        headers = _connection.headers(api_key, org_id)
+        resolved_client_id = (client_id if client_id is not None else _connection.env_value("FWDI_CLIENT_ID")) or ""
+        resolved_client_secret = (
+            client_secret if client_secret is not None else _connection.env_value("FWDI_CLIENT_SECRET")
+        ) or None
+        resolved_provider = token_provider
+        if (
+            resolved_provider is None
+            and resolved_client_id
+            and (resolved_client_secret or oidc_provider or subject_token)
+        ):
+            resolved_provider = ServiceAccountTokenProvider(
+                client_id=resolved_client_id,
+                client_secret=resolved_client_secret,
+                oidc_provider=oidc_provider,
+                subject_token=subject_token,
+                auth_url=self.auth_url,
+                transport=auth_transport or transport,
+            )
+        self._token_provider = resolved_provider
+        self._auth_transport = auth_transport or transport
+        headers = _connection.headers("" if resolved_provider is not None else api_key, org_id)
         grid_credential = _connection.grid_credential(grid_token, api_key)
-        grid_headers = _connection.headers(grid_credential, org_id)
+        self._grid_credential = grid_credential
+        grid_headers = _connection.headers("" if resolved_provider is not None else grid_credential, org_id)
+        api_auth = (
+            _AudienceBearerAuth(resolved_provider, audience=self.base_url) if resolved_provider is not None else None
+        )
+        grid_auth = (
+            _AudienceBearerAuth(resolved_provider, audience=self.grid_base_url)
+            if resolved_provider is not None
+            else None
+        )
         self._client = httpx.Client(
             base_url=self.base_url,
             headers=headers,
+            auth=api_auth,
             timeout=timeout,
             transport=transport,
         )
@@ -160,8 +217,21 @@ class ForwardClient:
         self._grid_client = httpx.Client(
             base_url=self.grid_base_url,
             headers=grid_headers,
+            auth=grid_auth,
             timeout=timeout,
             transport=grid_transport if grid_transport is not None else transport,
+        )
+
+    @property
+    def service_accounts(self) -> Any:
+        """Return a `ServiceAccountsClient` bound to this client's identity host, token, and org."""
+        from fwdi.service_accounts import ServiceAccountsClient
+
+        return ServiceAccountsClient(
+            auth_url=self.auth_url,
+            bearer_token=self._grid_credential,
+            org_id=self._org_id,
+            transport=self._auth_transport,
         )
 
     @property
