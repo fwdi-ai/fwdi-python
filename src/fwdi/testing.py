@@ -302,7 +302,9 @@ def _dispatch_cluster_day2(
         if not is_admin:
             return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
         clu["nodeAccessLevel"] = "managed_no_ssh"
+        clu["nodeRemoteAccessEnabled"] = False
         clu["nodeAdminEnabled"] = False
+        clu["nodeRemoteAccessAuthorizedCidrs"] = []
         clu["requiresReimageOnRelease"] = False
         clu["lastReimageWorkflowId"] = body.get("workflowId")
         return 200, clu
@@ -328,6 +330,8 @@ def _dispatch_cluster_day2(
             }
             plmap[lid] = rec
             return 200, rec
+        if len(parts) < 3:
+            return 405, {"detail": "Method Not Allowed"}
         lid = parts[2]
         link_rec = plmap.get(lid)
         if link_rec is None or link_rec["clusterId"] != clu_id:
@@ -366,6 +370,8 @@ def _dispatch_cluster_day2(
             }
             s3map[mid] = mrec
             return 200, mrec
+        if len(parts) < 4:
+            return 405, {"detail": "Method Not Allowed"}
         mid = parts[3]
         existing_mount = s3map.get(mid)
         if existing_mount is None or existing_mount["clusterId"] != clu_id:
@@ -406,12 +412,23 @@ def _dispatch_cluster_day2(
     if len(parts) == 2 and parts[1] == "compute-nodes" and method == "POST":
         if not is_admin:
             return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
-        clu["computeNodes"] = {
-            "cpuComputeNodes": int(body.get("cpuComputeNodes", 4)),
-            "capacityType": body.get("capacityType") or "spot",
-            "simulatedAcceleratorType": body.get("simulatedAcceleratorType") or "b200",
-            "physicalGpuSpotNodes": int(body.get("physicalGpuSpotNodes", 0)),
+        prev_cn = dict(clu.get("computeNodes") or {})
+        defaults: dict[str, Any] = {
+            "cpuComputeNodes": 4,
+            "cpuArchitecture": None,
+            "cpuMachineType": None,
+            "capacityType": "spot",
+            "simulatedGpusPerCpuNode": 64,
+            "kwokVirtualGpuNodes": 125,
+            "simulatedGpusPerKwokNode": 64,
+            "simulatedAcceleratorType": "b200",
+            "physicalGpuSpotNodes": 0,
         }
+        merged_cn = {**defaults, **prev_cn}
+        for key in defaults:
+            if key in body and body[key] is not None:
+                merged_cn[key] = body[key]
+        clu["computeNodes"] = merged_cn
         return 200, clu
     if len(parts) == 2 and parts[1] == "self-heal" and method == "POST":
         if not is_admin:
@@ -1205,6 +1222,7 @@ def _dispatch(
             "acceleratorType": acc,
             "tier1NetworkingEnabled": t1,
             "lustreEnabled": True,
+            "regionalCells": [{"cellId": "c01", "env": "test", "region": reg, "providerKind": "gcp_gke"}],
             "tiers": ["rapid_zonal_elastic", "s3_posix_low_cost", "shared_zonal_lustre", "dedicated_spine_lustre"],
         }
     if path == "/v1/clusters":

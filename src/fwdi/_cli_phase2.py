@@ -304,7 +304,12 @@ def register_phase2_parsers(
     clu_na_sub = p_clu_na.add_subparsers(dest="node_access_action", required=True)
     p_na_up = clu_na_sub.add_parser("update", help="Update cluster Node Remote Access / Node Admin policy")
     p_na_up.add_argument("cluster_id")
-    p_na_up.add_argument("--remote-access", choices=["true", "false"], default="false")
+    p_na_up.add_argument(
+        "--remote-access",
+        choices=["true", "false"],
+        required=True,
+        help="Required explicit full-replacement toggle for Node Remote Access (true|false)",
+    )
     p_na_up.add_argument("--node-admin", choices=["true", "false"], default="false")
     p_na_up.add_argument(
         "--acknowledge-risk",
@@ -753,8 +758,17 @@ def handle_phase2_command(
             if ska == "set":
                 keys: list[str] = list(args.public_keys or [])
                 if args.keys_file:
-                    raw_lines = Path(args.keys_file).expanduser().read_text(encoding="utf-8").splitlines()
-                    keys.extend(line.strip() for line in raw_lines if line.strip() and not line.strip().startswith("#"))
+                    raw_text = Path(args.keys_file).expanduser().read_text(encoding="utf-8")
+                    if "-----BEGIN" in raw_text.upper() or "PRIVATE KEY" in raw_text.upper():
+                        raise ValueError(
+                            "SSH_PRIVATE_KEY_REJECTED: --keys-file appears to contain a private key; "
+                            "provide only OpenSSH public keys (.pub)."
+                        )
+                    keys.extend(
+                        line.strip()
+                        for line in raw_text.splitlines()
+                        if line.strip() and not line.strip().startswith("#")
+                    )
                 if args.disable:
                     if keys:
                         raise ValueError("SSH_KEYS_CONFLICT: --disable cannot be combined with --key or --keys-file.")
@@ -767,7 +781,13 @@ def handle_phase2_command(
                 if args.key_file:
                     if key_val:
                         raise ValueError("SSH_KEY_CONFLICT: pass either --key or --key-file, not both.")
-                    key_val = Path(args.key_file).expanduser().read_text(encoding="utf-8").strip()
+                    raw_key_text = Path(args.key_file).expanduser().read_text(encoding="utf-8")
+                    if "-----BEGIN" in raw_key_text.upper() or "PRIVATE KEY" in raw_key_text.upper():
+                        raise ValueError(
+                            "SSH_PRIVATE_KEY_REJECTED: --key-file appears to contain a private key; "
+                            "provide only an OpenSSH public key (.pub)."
+                        )
+                    key_val = raw_key_text.strip()
                 if not key_val:
                     raise ValueError("SSH_KEY_REQUIRED: pass --key or --key-file.")
                 return client.add_cluster_ssh_key(args.cluster_id, key_val, idempotency_key=idem_key)

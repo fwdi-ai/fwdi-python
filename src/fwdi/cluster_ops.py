@@ -14,8 +14,10 @@ Covers:
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import http.server
+import ipaddress
 import json
 import math
 import os
@@ -2123,14 +2125,43 @@ def validate_cluster_resource_id(resource_id: str, *, field_name: str = "resourc
     return urllib.parse.quote(cleaned, safe="")
 
 
+_ALLOWED_SSH_KEY_TYPES: frozenset[str] = frozenset(
+    {
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    }
+)
+
+
 def _clean_ssh_public_key(key: str) -> str:
     if not isinstance(key, str) or not key.strip():
         raise ValueError("INVALID_SSH_PUBLIC_KEY: public key must be a non-empty string.")
+    if "-----BEGIN" in key.upper() or "PRIVATE KEY" in key.upper():
+        raise ValueError(
+            "SSH_PRIVATE_KEY_REJECTED: detected PEM/private-key material; provide only OpenSSH public keys (.pub)."
+        )
     cleaned = key.strip()
     if _has_control_chars(cleaned) or "\n" in cleaned or "\r" in cleaned:
         raise ValueError("INVALID_SSH_PUBLIC_KEY: public key must be a single line without control characters.")
     if len(cleaned) > 8192:
         raise ValueError("INVALID_SSH_PUBLIC_KEY: public key exceeds maximum length of 8192 characters.")
+    parts = cleaned.split()
+    if len(parts) < 2 or parts[0] not in _ALLOWED_SSH_KEY_TYPES:
+        raise ValueError(
+            f"INVALID_SSH_PUBLIC_KEY: expected an OpenSSH public key starting with one of: "
+            f"{', '.join(sorted(_ALLOWED_SSH_KEY_TYPES))}."
+        )
+    try:
+        decoded = base64.b64decode(parts[1].encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
+        raise ValueError("INVALID_SSH_PUBLIC_KEY: public key payload is not valid base64.") from exc
+    if len(decoded) < 16:
+        raise ValueError("INVALID_SSH_PUBLIC_KEY: decoded OpenSSH public key blob is too short.")
     return cleaned
 
 
@@ -2166,6 +2197,11 @@ def build_node_access_payload(
     ):
         if not isinstance(val, bool):
             raise ValueError(f"INVALID_NODE_ACCESS: {name} must be a boolean.")
+    if node_admin_enabled and not node_remote_access_enabled:
+        raise ValueError(
+            "NODE_ADMIN_REQUIRES_REMOTE_ACCESS: node_remote_access_enabled must be True "
+            "when enabling Level-2 Node Admin."
+        )
     if node_admin_enabled and not node_admin_risk_acknowledged:
         raise ValueError(
             "NODE_ADMIN_RISK_ACK_REQUIRED: enabling Level-2 Node Admin (root/sudo) requires "
@@ -2179,7 +2215,11 @@ def build_node_access_payload(
         for cidr in authorized_cidrs:
             if not isinstance(cidr, str) or not cidr.strip() or _has_control_chars(cidr):
                 raise ValueError(f"INVALID_NODE_ACCESS_CIDR: invalid CIDR entry {cidr!r}.")
-            cleaned_cidrs.append(cidr.strip())
+            try:
+                network = ipaddress.ip_network(cidr.strip(), strict=False)
+            except ValueError as exc:
+                raise ValueError(f"INVALID_NODE_ACCESS_CIDR: malformed CIDR {cidr!r}: {exc}") from exc
+            cleaned_cidrs.append(str(network))
     return {
         "nodeRemoteAccessEnabled": node_remote_access_enabled,
         "nodeAdminEnabled": node_admin_enabled,
@@ -2252,17 +2292,26 @@ def build_s3_mount_payload(
         raise ValueError("INVALID_PREFIX: prefix must be a string without control characters.")
     if not isinstance(read_only, bool):
         raise ValueError("INVALID_READ_ONLY: read_only must be a boolean.")
+    cleaned_iam_role = iam_role_arn.strip() if isinstance(iam_role_arn, str) and iam_role_arn.strip() else None
+    cleaned_kms_ref = kms_secret_ref.strip() if isinstance(kms_secret_ref, str) and kms_secret_ref.strip() else None
+    if auth_mode == "aws_iam_role_sts" and cleaned_kms_ref is not None:
+        raise ValueError("S3_MOUNT_AUTH_MISMATCH: kms_secret_ref cannot be used with auth_mode='aws_iam_role_sts'.")
+    if auth_mode == "kms_secret_ref":
+        if cleaned_iam_role is not None:
+            raise ValueError("S3_MOUNT_AUTH_MISMATCH: iam_role_arn cannot be used with auth_mode='kms_secret_ref'.")
+        if cleaned_kms_ref is None:
+            raise ValueError("S3_MOUNT_KMS_SECRET_REQUIRED: auth_mode='kms_secret_ref' requires --kms-secret-ref.")
     payload: dict[str, Any] = {
         "mountName": mount_name.strip(),
         "providerType": provider_type,
         "bucketName": bucket_name.strip(),
         "region": region.strip(),
         "endpointUrl": endpoint_url.strip() if isinstance(endpoint_url, str) and endpoint_url.strip() else None,
-        "prefix": prefix.strip(),
+        "prefix": prefix,
         "readOnly": read_only,
         "authMode": auth_mode,
-        "iamRoleArn": iam_role_arn.strip() if isinstance(iam_role_arn, str) and iam_role_arn.strip() else None,
-        "kmsSecretRef": kms_secret_ref.strip() if isinstance(kms_secret_ref, str) and kms_secret_ref.strip() else None,
+        "iamRoleArn": cleaned_iam_role,
+        "kmsSecretRef": cleaned_kms_ref,
     }
     return payload
 

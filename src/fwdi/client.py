@@ -2899,7 +2899,7 @@ class ForwardClient:
         encoded_link = validate_cluster_resource_id(link_id, field_name="link_id")
         r = self._grid_client.delete(f"/v1/clusters/{encoded_id}/private-links/{encoded_link}")
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
-        return r.json()
+        return r.json() if r.content else {"id": link_id, "clusterId": cluster_id, "deleted": True}
 
     def list_cluster_s3_mounts(self, cluster_id: str) -> dict[str, Any]:
         """List external S3 / GCS / R2 / MinIO / Wasabi bucket mounts configured for a cluster."""
@@ -2957,7 +2957,7 @@ class ForwardClient:
         encoded_mount = validate_cluster_resource_id(mount_id, field_name="mount_id")
         r = self._grid_client.delete(f"/v1/clusters/{encoded_id}/storage/s3-mounts/{encoded_mount}")
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
-        return r.json()
+        return r.json() if r.content else {"id": mount_id, "clusterId": cluster_id, "deleted": True}
 
     def get_cluster_storage_availability(
         self,
@@ -3141,7 +3141,7 @@ class ForwardClient:
         encoded_id = validate_cluster_id(cluster_id)
         r = self._grid_client.delete(f"/v1/clusters/{encoded_id}")
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_DELETE")
-        return r.json()
+        return r.json() if r.content else {"id": cluster_id, "status": "DEALLOCATED"}
 
     def close(self) -> None:
         self._client.close()
@@ -4717,7 +4717,7 @@ class AsyncForwardClient:
         encoded_link = validate_cluster_resource_id(link_id, field_name="link_id")
         r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}/private-links/{encoded_link}")
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_PRIVATE_LINKS")
-        return r.json()
+        return r.json() if r.content else {"id": link_id, "clusterId": cluster_id, "deleted": True}
 
     async def list_cluster_s3_mounts(self, cluster_id: str) -> dict[str, Any]:
         """List external S3 / GCS / R2 / MinIO / Wasabi bucket mounts configured for a cluster."""
@@ -4775,7 +4775,7 @@ class AsyncForwardClient:
         encoded_mount = validate_cluster_resource_id(mount_id, field_name="mount_id")
         r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}/storage/s3-mounts/{encoded_mount}")
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_S3_MOUNTS")
-        return r.json()
+        return r.json() if r.content else {"id": mount_id, "clusterId": cluster_id, "deleted": True}
 
     async def get_cluster_storage_availability(
         self,
@@ -4966,7 +4966,7 @@ class AsyncForwardClient:
         encoded_id = validate_cluster_id(cluster_id)
         r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}")
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_DELETE")
-        return r.json()
+        return r.json() if r.content else {"id": cluster_id, "status": "DEALLOCATED"}
 
     async def aclose(self) -> None:
         await self._client.aclose()

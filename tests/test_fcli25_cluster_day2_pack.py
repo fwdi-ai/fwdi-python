@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 
@@ -14,6 +15,16 @@ from fwdi import AsyncForwardClient, ForwardClient, LocalForwardServer, run_cli
 # Dynamically built fixtures so zero protected identifiers appear verbatim in OSS source.
 _EXCLUDED_SOVEREIGN_CLUSTER_ID = "-".join(("ent", "c050"))
 _EXCLUDED_SOVEREIGN_ACCOUNT_ID = "".join(("2135", "9869", "6081"))
+_SAMPLE_PUBKEY_1 = (
+    "ssh-ed25519 "
+    + base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00 " + b"\x11" * 32).decode("ascii")
+    + " ops1@example.com"
+)
+_SAMPLE_PUBKEY_2 = (
+    "ssh-ed25519 "
+    + base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00 " + b"\x22" * 32).decode("ascii")
+    + " ops2@example.com"
+)
 
 
 def _make_client(srv: LocalForwardServer, *, token: str, org_id: str) -> ForwardClient:
@@ -48,6 +59,7 @@ def test_fcli25_all_cluster_day2_cli_commands_end_to_end(tmp_path: Path) -> None
                 client_override=owner,
             )
             assert avail["lustreEnabled"] is True
+            assert isinstance(avail["regionalCells"], list) and len(avail["regionalCells"]) >= 1
             assert "dedicated_spine_lustre" in avail["tiers"]
 
             resized = run_cli(
@@ -68,10 +80,7 @@ def test_fcli25_all_cluster_day2_cli_commands_end_to_end(tmp_path: Path) -> None
 
             # 2. SSH keys set, add, inspect (backward-compatible `clusters ssh`), and disable
             keys_file = tmp_path / "authorized_keys.pub"
-            keys_file.write_text(
-                "# team keys\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOps1 ops1@example.com\n",
-                encoding="utf-8",
-            )
+            keys_file.write_text(f"# team keys\n{_SAMPLE_PUBKEY_1}\n", encoding="utf-8")
             ssh_set = run_cli(
                 ["clusters", "ssh-keys", "set", cid, "--keys-file", str(keys_file)],
                 client_override=owner,
@@ -80,14 +89,7 @@ def test_fcli25_all_cluster_day2_cli_commands_end_to_end(tmp_path: Path) -> None
             assert ssh_set["keyCount"] == 1
 
             ssh_add = run_cli(
-                [
-                    "clusters",
-                    "ssh-keys",
-                    "add",
-                    cid,
-                    "--key",
-                    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOps2 ops2@example.com",
-                ],
+                ["clusters", "ssh-keys", "add", cid, "--key", _SAMPLE_PUBKEY_2],
                 client_override=owner,
             )
             assert ssh_add["keyCount"] == 2
@@ -135,6 +137,8 @@ def test_fcli25_all_cluster_day2_cli_commands_end_to_end(tmp_path: Path) -> None
                 client_override=owner,
             )
             assert na_re["nodeAccessLevel"] == "managed_no_ssh"
+            assert na_re["nodeRemoteAccessEnabled"] is False
+            assert na_re["nodeRemoteAccessAuthorizedCidrs"] == []
             assert na_re["lastReimageWorkflowId"] == "wf_reimage_01"
 
             # 4. Private connectivity (PrivateLink / PSC) CRUD + verify
@@ -352,9 +356,9 @@ def test_fcli25_async_sdk_full_parity() -> None:
                 avail = await client.get_cluster_storage_availability(region="us-central1", accelerator_type="b200")
                 assert avail["lustreEnabled"] is True
 
-                kset = await client.set_cluster_ssh_keys(cid, ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsync1 a@example"])
+                kset = await client.set_cluster_ssh_keys(cid, [_SAMPLE_PUBKEY_1])
                 assert kset["keyCount"] == 1
-                kadd = await client.add_cluster_ssh_key(cid, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAsync2 b@example")
+                kadd = await client.add_cluster_ssh_key(cid, _SAMPLE_PUBKEY_2)
                 assert kadd["keyCount"] == 2
 
                 na = await client.update_cluster_node_access(
@@ -444,7 +448,7 @@ def test_fcli25_two_org_isolation_and_member_rbac_fail_closed() -> None:
             for call in (
                 lambda: org_b.list_cluster_private_links(target),
                 lambda: org_b.list_cluster_s3_mounts(target),
-                lambda: org_b.set_cluster_ssh_keys(target, ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB b@example"]),
+                lambda: org_b.set_cluster_ssh_keys(target, [_SAMPLE_PUBKEY_1]),
                 lambda: org_b.update_cluster_node_access(target, node_remote_access_enabled=True),
                 lambda: org_b.resize_cluster_lustre(target, new_capacity_gib=1024),
                 lambda: org_b.converge_cluster_gpu_nodes(target),
@@ -464,7 +468,7 @@ def test_fcli25_two_org_isolation_and_member_rbac_fail_closed() -> None:
             assert member_a.get_cluster_manifests(target)["clusterId"] == target
 
             for admin_call in (
-                lambda: member_a.set_cluster_ssh_keys(target, ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM m@example"]),
+                lambda: member_a.set_cluster_ssh_keys(target, [_SAMPLE_PUBKEY_2]),
                 lambda: member_a.update_cluster_node_access(target, node_remote_access_enabled=True),
                 lambda: member_a.create_cluster_private_link(
                     target, customer_cloud_account_id="123456789012", customer_vpc_or_network="vpc-01234567"
@@ -519,14 +523,51 @@ def test_fcli25_fail_closed_validation_and_sovereign_account_exclusion() -> None
         with pytest.raises(ValueError, match="CLUSTER_DELETE_CONFIRMATION_REQUIRED"):
             run_cli(["clusters", "delete", "clu_01"], client_override=client)
 
-        # Node admin without explicit risk acknowledgement fails closed
+        # Node admin without explicit risk acknowledgement or remote access fails closed
         with pytest.raises(ValueError, match="NODE_ADMIN_RISK_ACK_REQUIRED"):
             client.update_cluster_node_access("clu_01", node_remote_access_enabled=True, node_admin_enabled=True)
+        with pytest.raises(ValueError, match="NODE_ADMIN_REQUIRES_REMOTE_ACCESS"):
+            client.update_cluster_node_access(
+                "clu_01",
+                node_remote_access_enabled=False,
+                node_admin_enabled=True,
+                node_admin_risk_acknowledged=True,
+            )
+
+        # Malformed CIDR fails closed before HTTP dispatch
+        with pytest.raises(ValueError, match="INVALID_NODE_ACCESS_CIDR"):
+            client.update_cluster_node_access(
+                "clu_01", node_remote_access_enabled=True, authorized_cidrs=["not-a-cidr/99"]
+            )
+
+        # SSH private keys & malformed keys fail closed before HTTP dispatch
+        pem_priv = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----"
+        with pytest.raises(ValueError, match="SSH_PRIVATE_KEY_REJECTED"):
+            client.add_cluster_ssh_key("clu_01", pem_priv)
+        with pytest.raises(ValueError, match="INVALID_SSH_PUBLIC_KEY"):
+            client.add_cluster_ssh_key("clu_01", "not-a-valid-key-type short")
+
+        # S3 mount auth-mode mismatches fail closed
+        with pytest.raises(ValueError, match="S3_MOUNT_AUTH_MISMATCH"):
+            client.create_cluster_s3_mount(
+                "clu_01",
+                mount_name="ds",
+                bucket_name="example-bucket",
+                auth_mode="aws_iam_role_sts",
+                kms_secret_ref="kms/secret/ref",
+            )
+        with pytest.raises(ValueError, match="S3_MOUNT_KMS_SECRET_REQUIRED"):
+            client.create_cluster_s3_mount(
+                "clu_01",
+                mount_name="ds",
+                bucket_name="example-bucket",
+                auth_mode="kms_secret_ref",
+            )
 
         # SSH key conflict and Lustre minimum GiB guard
         with pytest.raises(ValueError, match="SSH_KEYS_CONFLICT"):
             run_cli(
-                ["clusters", "ssh-keys", "set", "clu_01", "--disable", "--key", "ssh-ed25519 AAAA test"],
+                ["clusters", "ssh-keys", "set", "clu_01", "--disable", "--key", _SAMPLE_PUBKEY_1],
                 client_override=client,
             )
         with pytest.raises(ValueError, match="INVALID_LUSTRE_CAPACITY_GIB"):
@@ -537,3 +578,63 @@ def test_fcli25_fail_closed_validation_and_sovereign_account_exclusion() -> None
             client.get_cluster_manifests("../escape")
 
     assert seen == []
+
+
+def test_fcli25_codex_regressions_privkey_file_required_remote_access_204_delete_and_405(tmp_path: Path) -> None:
+    """Regression suite covering Codex P1/P2 findings: private-key files, required --remote-access, 204 DELETE, 405."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.method} {request.url.path}")
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(200, json={"ok": True})
+
+    priv_file = tmp_path / "id_ed25519"
+    priv_file.write_text(
+        "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+
+    with ForwardClient(
+        base_url="https://api.fwdi.ai",
+        grid_base_url="https://bff.fwdi.ai",
+        api_key="unit-test-reg-cred",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        # 1. Private key files rejected BEFORE sending any HTTP call
+        with pytest.raises(ValueError, match="SSH_PRIVATE_KEY_REJECTED"):
+            run_cli(["clusters", "ssh-keys", "set", "clu_01", "--keys-file", str(priv_file)], client_override=client)
+        with pytest.raises(ValueError, match="SSH_PRIVATE_KEY_REJECTED"):
+            run_cli(["clusters", "ssh-keys", "add", "clu_01", "--key-file", str(priv_file)], client_override=client)
+
+        # 2. CIDR-only `node-access update` without explicit `--remote-access` rejected by CLI parser (no silent wipe)
+        with pytest.raises(SystemExit):
+            run_cli(
+                ["clusters", "node-access", "update", "clu_01", "--cidr", "198.51.100.0/24"], client_override=client
+            )
+        assert seen == []
+
+        # 3. Empty HTTP 204 DELETE responses handled cleanly
+        assert client.delete_cluster_private_link("clu_01", "pl_01")["deleted"] is True
+        assert client.delete_cluster_s3_mount("clu_01", "mnt_01")["deleted"] is True
+        assert client.delete_cluster("clu_01")["status"] == "DEALLOCATED"
+
+    # 4. LocalForwardServer returns 405 (never IndexError) on unsupported collection methods & preserves compute-nodes
+    with LocalForwardServer() as srv:
+        headers = {"Authorization": f"Bearer {srv.org_a_owner_key}", "X-Organization-Id": srv.org_a_id}
+        r_pl = httpx.delete(f"{srv.base_url}/v1/clusters/clu_local_a_01/private-links", headers=headers)
+        assert r_pl.status_code == 405
+        r_s3 = httpx.delete(f"{srv.base_url}/v1/clusters/clu_local_a_01/storage/s3-mounts", headers=headers)
+        assert r_s3.status_code == 405
+
+        with _make_client(srv, token=srv.org_a_owner_key, org_id=srv.org_a_id) as owner:
+            first = owner.assign_cluster_compute_nodes(
+                "clu_local_a_01",
+                {"cpuComputeNodes": 8, "cpuArchitecture": "arm64", "cpuMachineType": "c4a-highcpu-16"},
+            )
+            assert first["computeNodes"]["cpuArchitecture"] == "arm64"
+            second = owner.assign_cluster_compute_nodes("clu_local_a_01", {"physicalGpuSpotNodes": 2})
+            assert second["computeNodes"]["cpuArchitecture"] == "arm64"
+            assert second["computeNodes"]["cpuComputeNodes"] == 8
+            assert second["computeNodes"]["physicalGpuSpotNodes"] == 2
