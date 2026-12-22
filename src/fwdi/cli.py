@@ -234,6 +234,14 @@ def _resolve_credentials_info(
     org_id = _connection.organization(getattr(args, "org_id", None)) or (
         cfg.get("org_id") if use_profile_origin else None
     )
+    client_id = _connection.env_value("FWDI_CLIENT_ID") or (cfg.get("client_id") if use_profile_origin else None)
+    client_secret = _connection.env_value("FWDI_CLIENT_SECRET") or (
+        cfg.get("client_secret") if use_profile_origin else None
+    )
+    oidc_provider = cfg.get("oidc_provider") if use_profile_origin else None
+    auth_url = _connection.env_value("FWDI_AUTH_URL", "FORWARD_AUTH_URL") or (
+        cfg.get("auth_url") if use_profile_origin else None
+    )
     return {
         "profile": selected_profile,
         "base_url": base_url,
@@ -242,6 +250,10 @@ def _resolve_credentials_info(
         "api_key_source": api_key_source,
         "grid_token": grid_token,
         "org_id": org_id,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "oidc_provider": oidc_provider,
+        "auth_url": auth_url,
     }
 
 
@@ -260,6 +272,10 @@ def _resolve_client(
         api_key=info["api_key"],
         grid_token=info["grid_token"],
         org_id=info["org_id"],
+        client_id=info["client_id"],
+        client_secret=info["client_secret"],
+        oidc_provider=info["oidc_provider"],
+        auth_url=info["auth_url"],
     )
 
 
@@ -744,6 +760,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_auth_login.add_argument("--grid-url", dest="login_grid_url")
     p_auth_login.add_argument("--grid-token", dest="login_grid_token", default=None)
     p_auth_login.add_argument("--org-id", dest="login_org_id", default=None)
+    p_auth_login.add_argument("--client-id", dest="login_client_id", default=None, help="Service account ID (svc_...)")
+    p_auth_login.add_argument(
+        "--client-secret",
+        dest="login_client_secret",
+        default=None,
+        help="Service account secret (fwsa_..., or FWDI_CLIENT_SECRET)",
+    )
+    p_auth_login.add_argument(
+        "--oidc-provider",
+        dest="login_oidc_provider",
+        choices=["github_actions", "kubernetes"],
+        default=None,
+        help="Keyless workload OIDC federation provider",
+    )
+    p_auth_login.add_argument("--auth-url", dest="login_auth_url", default=None, help="Forward auth/OAuth host URL")
     p_auth_logout = auth_sub.add_parser("logout", help="Remove stored credentials for the active or named profile")
     p_auth_logout.add_argument("--profile", dest="logout_profile", default=None)
     auth_sub.add_parser("status", help="Show masked credential status and active profile without secrets")
@@ -816,6 +847,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_keys_rot.add_argument("--secret-out", default=None, help="Write replacement secret to a protected 0600 file")
     p_keys_rev = keys_sub.add_parser("revoke", help="Revoke a workspace API key by ID")
     p_keys_rev.add_argument("key_id")
+
+    # service-accounts (FCLI-30i)
+    p_sa = sub.add_parser(
+        "service-accounts",
+        aliases=["sa"],
+        help="Manage scoped organization service accounts, secrets, and keyless OIDC federation",
+    )
+    sa_sub = p_sa.add_subparsers(dest="sa_action", required=True)
+    sa_sub.add_parser("list", help="List service accounts in the active organization")
+    p_sa_get = sa_sub.add_parser("get", help="Get details for one service account")
+    p_sa_get.add_argument("service_account_id")
+    p_sa_cr = sa_sub.add_parser("create", help="Create a least-privilege service account")
+    p_sa_cr.add_argument("--name", required=True)
+    p_sa_cr.add_argument("--owner-contact", required=True)
+    p_sa_cr.add_argument("--scope", dest="scopes", action="append", required=True, help="Repeat for each granted scope")
+    p_sa_cr.add_argument("--description", default=None)
+    p_sa_cr.add_argument("--issue-secret", action="store_true", default=False)
+    p_sa_cr.add_argument("--expires-in-days", type=int, default=90)
+    p_sa_cr.add_argument("--secret-out", default=None, help="Write one-time fwsa_* secret to a 0600 file")
+    p_sa_up = sa_sub.add_parser("update", help="Update service account metadata or scopes")
+    p_sa_up.add_argument("service_account_id")
+    p_sa_up.add_argument("--name", default=None)
+    p_sa_up.add_argument("--description", default=None)
+    p_sa_up.add_argument("--owner-contact", default=None)
+    p_sa_up.add_argument("--scope", dest="scopes", action="append", default=None)
+    p_sa_dis = sa_sub.add_parser("disable", help="Disable a service account and broadcast immediate revocation")
+    p_sa_dis.add_argument("service_account_id")
+    p_sa_en = sa_sub.add_parser("enable", help="Re-enable a disabled service account")
+    p_sa_en.add_argument("service_account_id")
+    p_sa_del = sa_sub.add_parser("delete", help="Delete a service account and revoke all credentials & rules")
+    p_sa_del.add_argument("service_account_id")
+
+    p_sa_creds = sa_sub.add_parser("credentials", help="Mint, rotate, or revoke service-account client secrets")
+    sa_creds_sub = p_sa_creds.add_subparsers(dest="sa_cred_action", required=True)
+    p_sac_cr = sa_creds_sub.add_parser("create", help="Create a new expiring fwsa_* secret")
+    p_sac_cr.add_argument("service_account_id")
+    p_sac_cr.add_argument("--name", default="primary")
+    p_sac_cr.add_argument("--expires-in-days", type=int, default=90)
+    p_sac_cr.add_argument("--revoke-credential-id", default=None)
+    p_sac_cr.add_argument("--secret-out", default=None, help="Write one-time fwsa_* secret to a 0600 file")
+    p_sac_rev = sa_creds_sub.add_parser("revoke", help="Revoke one service-account secret")
+    p_sac_rev.add_argument("service_account_id")
+    p_sac_rev.add_argument("credential_id")
+
+    p_sa_fed = sa_sub.add_parser("federation", help="Manage keyless GitHub Actions & Kubernetes OIDC trust rules")
+    sa_fed_sub = p_sa_fed.add_subparsers(dest="sa_fed_action", required=True)
+    p_saf_ls = sa_fed_sub.add_parser("list", help="List active federation rules on a service account")
+    p_saf_ls.add_argument("service_account_id")
+    p_saf_add = sa_fed_sub.add_parser("add", help="Add a GitHub Actions or Kubernetes OIDC federation rule")
+    p_saf_add.add_argument("service_account_id")
+    p_saf_add.add_argument("--name", required=True)
+    p_saf_add.add_argument("--provider", choices=["github_actions", "kubernetes", "oidc"], required=True)
+    p_saf_add.add_argument("--issuer", required=True)
+    p_saf_add.add_argument("--audience", default="https://auth.fwdi.ai")
+    p_saf_add.add_argument("--subject-match-json", required=True, help="JSON object with provider claim matchers")
+    p_saf_del = sa_fed_sub.add_parser("delete", help="Delete a federation rule and broadcast revocation")
+    p_saf_del.add_argument("service_account_id")
+    p_saf_del.add_argument("rule_id")
 
     # onboarding & settings (FCLI-15)
     p_onb = sub.add_parser("onboarding", help="Inspect or complete workspace onboarding status")
@@ -2232,15 +2321,29 @@ def _handle_support_command(
 
 
 def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict[str, Any]:
+    client_id = getattr(args, "login_client_id", None) or _connection.env_value("FWDI_CLIENT_ID")
+    client_secret = getattr(args, "login_client_secret", None) or _connection.env_value("FWDI_CLIENT_SECRET")
+    oidc_provider = getattr(args, "login_oidc_provider", None)
+    auth_url = getattr(args, "login_auth_url", None) or _connection.env_value("FWDI_AUTH_URL", "FORWARD_AUTH_URL")
     resolved_key = _connection.api_credential(args.key)
-    if not resolved_key:
+    if not resolved_key and not (client_id and (client_secret or oidc_provider)):
         raise ValueError(
-            "API key required: pass --key fwk_... or export FWDI_API_KEY / FORWARD_API_KEY / FORLEX_API_KEY "
-            "(generate scoped keys at https://console.fwdi.ai/keys)."
+            "API key or service-account credentials required: pass --key fwk_..., "
+            "or --client-id svc_... --client-secret fwsa_... (or --oidc-provider github_actions|kubernetes)."
         )
     base = _connection.api_base(args.url or getattr(args, "base_url", None))
     grid = _connection.control_plane(base, args.login_grid_url or getattr(args, "grid_url", None))
-    cfg_data: dict[str, str] = {"api_key": resolved_key, "base_url": base, "grid_base_url": grid}
+    cfg_data: dict[str, str] = {"base_url": base, "grid_base_url": grid}
+    if resolved_key:
+        cfg_data["api_key"] = resolved_key
+    if client_id:
+        cfg_data["client_id"] = client_id.strip()
+    if client_secret:
+        cfg_data["client_secret"] = client_secret.strip()
+    if oidc_provider:
+        cfg_data["oidc_provider"] = str(oidc_provider).strip()
+    if auth_url:
+        cfg_data["auth_url"] = auth_url.strip().rstrip("/")
     if args.login_grid_token:
         cfg_data["grid_token"] = args.login_grid_token
     if args.login_org_id:
@@ -2250,7 +2353,7 @@ def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict
         getattr(args, "profile", None) or os.getenv("FORWARD_PROFILE") or active_profile or DEFAULT_PROFILE_NAME
     )
     saved = _save_config(cfg_data, config_path=config_path, profile=profile_name)
-    return {
+    out: dict[str, Any] = {
         "status": "authenticated",
         "profile": profile_name,
         "configPath": str(saved),
@@ -2260,6 +2363,114 @@ def _handle_login(args: argparse.Namespace, *, config_path: Path | None) -> dict
         "orgId": args.login_org_id,
         "hasGridToken": bool(args.login_grid_token),
     }
+    if client_id:
+        out["clientId"] = client_id.strip()
+        out["authMode"] = oidc_provider or "client_credentials"
+        if client_secret:
+            out["clientSecretMasked"] = mask_secret(client_secret)
+    return out
+
+
+def _handle_service_accounts(args: argparse.Namespace, client: ForwardClient) -> dict[str, Any]:
+    sa_client = client.service_accounts
+    try:
+        if args.sa_action == "list":
+            return redact_mapping(sa_client.list())
+        if args.sa_action == "get":
+            return redact_mapping(sa_client.get(args.service_account_id))
+        if args.sa_action == "create":
+            created_sa = sa_client.create(
+                name=args.name,
+                owner_contact=args.owner_contact,
+                scopes=args.scopes,
+                description=args.description,
+                issue_initial_credential=args.issue_secret,
+                expires_in_days=args.expires_in_days,
+            )
+            raw_sa_secret = str(created_sa.get("client_secret") or "").strip()
+            sa_secret_file: str | None = None
+            if args.secret_out and raw_sa_secret:
+                written = write_one_time_secret_file(
+                    Path(args.secret_out),
+                    key_id=str(
+                        (created_sa.get("credential") or {}).get("credential_id")
+                        or (created_sa.get("service_account") or {}).get("service_account_id")
+                        or ""
+                    ),
+                    secret=raw_sa_secret,
+                    name=args.name,
+                    purpose="service_account",
+                )
+                sa_secret_file = str(written)
+            redacted_sa = redact_mapping(created_sa)
+            if sa_secret_file:
+                redacted_sa["secretFile"] = sa_secret_file
+                redacted_sa["secretDelivery"] = "protected_file_0600"
+            return redacted_sa
+        if args.sa_action == "update":
+            return redact_mapping(
+                sa_client.update(
+                    args.service_account_id,
+                    name=args.name,
+                    description=args.description,
+                    owner_contact=args.owner_contact,
+                    scopes=args.scopes,
+                )
+            )
+        if args.sa_action == "disable":
+            return redact_mapping(sa_client.disable(args.service_account_id))
+        if args.sa_action == "enable":
+            return redact_mapping(sa_client.enable(args.service_account_id))
+        if args.sa_action == "delete":
+            return redact_mapping(sa_client.delete(args.service_account_id))
+        if args.sa_action == "credentials":
+            if args.sa_cred_action == "create":
+                created_cred = sa_client.create_credential(
+                    args.service_account_id,
+                    name=args.name,
+                    expires_in_days=args.expires_in_days,
+                    revoke_credential_id=args.revoke_credential_id,
+                )
+                raw_cred_secret = str(created_cred.get("client_secret") or "").strip()
+                cred_secret_file: str | None = None
+                if args.secret_out and raw_cred_secret:
+                    written = write_one_time_secret_file(
+                        Path(args.secret_out),
+                        key_id=str((created_cred.get("credential") or {}).get("credential_id") or ""),
+                        secret=raw_cred_secret,
+                        name=args.name,
+                        purpose="service_account",
+                    )
+                    cred_secret_file = str(written)
+                redacted_cred = redact_mapping(created_cred)
+                if cred_secret_file:
+                    redacted_cred["secretFile"] = cred_secret_file
+                    redacted_cred["secretDelivery"] = "protected_file_0600"
+                return redacted_cred
+            if args.sa_cred_action == "revoke":
+                return redact_mapping(sa_client.revoke_credential(args.service_account_id, args.credential_id))
+        if args.sa_action == "federation":
+            if args.sa_fed_action == "list":
+                return redact_mapping(sa_client.list_federation_rules(args.service_account_id))
+            if args.sa_fed_action == "add":
+                parsed_match = json.loads(args.subject_match_json)
+                if not isinstance(parsed_match, dict):
+                    raise ValueError("--subject-match-json must be a JSON object")
+                return redact_mapping(
+                    sa_client.add_federation_rule(
+                        args.service_account_id,
+                        name=args.name,
+                        provider=args.provider,
+                        issuer=args.issuer,
+                        audience=args.audience,
+                        subject_match=parsed_match,
+                    )
+                )
+            if args.sa_fed_action == "delete":
+                return redact_mapping(sa_client.delete_federation_rule(args.service_account_id, args.rule_id))
+        raise ValueError(f"Unsupported service-accounts action: {args.sa_action}")
+    finally:
+        sa_client.close()
 
 
 def _read_structured_file(path_str: str) -> dict[str, Any]:
@@ -3106,6 +3317,9 @@ def _run_parsed_args(
                     return {**parsed_exp, "_raw_stdout": csv_text}
                 parsed_exp.pop("csv", None)
                 return parsed_exp
+
+        if args.command in {"service-accounts", "sa"}:
+            return _handle_service_accounts(args, client)
 
         if args.command == "keys":
             if args.action == "list":

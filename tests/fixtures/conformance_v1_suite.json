@@ -1,0 +1,342 @@
+{
+  "schemaVersion": 1,
+  "contractVersion": "1.0.0-alpha.1",
+  "description": "Language-agnostic Forward Intelligence SDK & CLI conformance vectors (FCLI-29n). Every client (Python, TypeScript, Rust, Kubernetes Operator) must pass 100% of these vectors.",
+  "vectors": [
+    {
+      "id": "auth_401_missing_or_expired",
+      "category": "auth",
+      "request": { "method": "GET", "path": "/v1/deployments" },
+      "responses": [
+        {
+          "status": 401,
+          "headers": { "X-Request-Id": "req_conf_401" },
+          "body": {
+            "detail": "Service-account token has expired",
+            "code": "TOKEN_EXPIRED",
+            "message": "Service-account token has expired",
+            "requestId": "req_conf_401",
+            "retryable": false
+          }
+        }
+      ],
+      "expected": {
+        "errorCode": "TOKEN_EXPIRED",
+        "cliExitCode": 3,
+        "retryable": false,
+        "attempts": 1,
+        "requestId": "req_conf_401"
+      }
+    },
+    {
+      "id": "auth_403_missing_scope",
+      "category": "auth",
+      "request": { "method": "POST", "path": "/v1/deployments" },
+      "responses": [
+        {
+          "status": 403,
+          "headers": { "X-Request-Id": "req_conf_403_scope" },
+          "body": {
+            "detail": "MISSING_SCOPE: Service account lacks required scope 'deployments:write'.",
+            "code": "MISSING_SCOPE",
+            "message": "MISSING_SCOPE: Service account lacks required scope 'deployments:write'.",
+            "requestId": "req_conf_403_scope",
+            "retryable": false,
+            "missingScope": "deployments:write"
+          }
+        }
+      ],
+      "expected": {
+        "errorCode": "MISSING_SCOPE",
+        "missingScope": "deployments:write",
+        "cliExitCode": 4,
+        "retryable": false,
+        "attempts": 1
+      }
+    },
+    {
+      "id": "auth_403_wrong_audience",
+      "category": "auth",
+      "request": { "method": "GET", "path": "/v1/deployments" },
+      "responses": [
+        {
+          "status": 403,
+          "headers": { "X-Request-Id": "req_conf_403_aud" },
+          "body": {
+            "detail": "Token audience is not authorized for this host",
+            "code": "WRONG_AUDIENCE",
+            "message": "Token audience is not authorized for this host",
+            "requestId": "req_conf_403_aud",
+            "retryable": false
+          }
+        }
+      ],
+      "expected": {
+        "errorCode": "WRONG_AUDIENCE",
+        "cliExitCode": 4,
+        "retryable": false,
+        "attempts": 1
+      }
+    },
+    {
+      "id": "auth_403_human_only",
+      "category": "auth",
+      "request": { "method": "POST", "path": "/v1/clusters/on-demand/launch" },
+      "responses": [
+        {
+          "status": 403,
+          "headers": { "X-Request-Id": "req_conf_403_human" },
+          "body": {
+            "detail": "HUMAN_ONLY_OPERATION: requires a human user session",
+            "code": "HUMAN_ONLY_OPERATION",
+            "message": "HUMAN_ONLY_OPERATION: requires a human user session",
+            "requestId": "req_conf_403_human",
+            "retryable": false
+          }
+        }
+      ],
+      "expected": {
+        "errorCode": "HUMAN_ONLY_OPERATION",
+        "cliExitCode": 4,
+        "retryable": false,
+        "attempts": 1
+      }
+    },
+    {
+      "id": "retry_429_respects_retry_after_and_idempotency_key",
+      "category": "retry",
+      "request": {
+        "method": "POST",
+        "path": "/v1/deployments",
+        "idempotent": true,
+        "body": { "name": "retry-test", "modelId": "open/qwen3.8-flash", "tier": "serverless", "gpuCount": 1, "tensorParallelSize": 1 }
+      },
+      "responses": [
+        {
+          "status": 429,
+          "headers": { "Retry-After": "1", "X-Request-Id": "req_conf_429" },
+          "body": {
+            "detail": "Rate limit exceeded",
+            "code": "RATE_LIMITED",
+            "message": "Rate limit exceeded",
+            "requestId": "req_conf_429",
+            "retryable": true,
+            "retryAfterSeconds": 1
+          }
+        },
+        {
+          "status": 200,
+          "headers": { "ETag": "\"etag_dep_1\"", "X-Request-Id": "req_conf_200" },
+          "body": {
+            "id": "dep_conf_1",
+            "tenantId": "org_conf",
+            "name": "retry-test",
+            "modelId": "open/qwen3.8-flash",
+            "tier": "serverless",
+            "status": "pending",
+            "gpuCount": 1,
+            "tensorParallelSize": 1,
+            "alias": "retry-test",
+            "desiredGeneration": 1,
+            "createdAt": "2026-12-22T00:00:00Z",
+            "updatedAt": "2026-12-22T00:00:00Z"
+          }
+        }
+      ],
+      "expected": {
+        "succeeded": true,
+        "attempts": 2,
+        "identicalIdempotencyKeyAcrossAttempts": true,
+        "honoredRetryAfterMinSeconds": 1,
+        "resultId": "dep_conf_1"
+      }
+    },
+    {
+      "id": "retry_503_then_success",
+      "category": "retry",
+      "request": { "method": "GET", "path": "/v1/deployments/dep_conf_1" },
+      "responses": [
+        {
+          "status": 503,
+          "headers": { "Retry-After": "1", "X-Request-Id": "req_conf_503" },
+          "body": {
+            "detail": "Upstream service unavailable",
+            "code": "SERVICE_UNAVAILABLE",
+            "message": "Upstream service unavailable",
+            "requestId": "req_conf_503",
+            "retryable": true,
+            "retryAfterSeconds": 1
+          }
+        },
+        {
+          "status": 200,
+          "headers": { "ETag": "\"etag_dep_1\"", "X-Request-Id": "req_conf_200b" },
+          "body": {
+            "id": "dep_conf_1",
+            "tenantId": "org_conf",
+            "name": "retry-test",
+            "modelId": "open/qwen3.8-flash",
+            "tier": "serverless",
+            "status": "running",
+            "gpuCount": 1,
+            "tensorParallelSize": 1,
+            "alias": "retry-test",
+            "desiredGeneration": 1,
+            "createdAt": "2026-12-22T00:00:00Z",
+            "updatedAt": "2026-12-22T00:00:01Z"
+          }
+        }
+      ],
+      "expected": {
+        "succeeded": true,
+        "attempts": 2,
+        "resultStatus": "running"
+      }
+    },
+    {
+      "id": "conflict_409_idempotency_mismatch_no_retry",
+      "category": "idempotency",
+      "request": { "method": "POST", "path": "/v1/deployments", "idempotent": true },
+      "responses": [
+        {
+          "status": 409,
+          "headers": { "X-Request-Id": "req_conf_409" },
+          "body": {
+            "detail": "IDEMPOTENCY_KEY_CONFLICT",
+            "code": "IDEMPOTENCY_CONFLICT",
+            "message": "Idempotency-Key was already used with a different request payload.",
+            "requestId": "req_conf_409",
+            "retryable": false
+          }
+        }
+      ],
+      "expected": {
+        "errorCode": "IDEMPOTENCY_CONFLICT",
+        "cliExitCode": 6,
+        "retryable": false,
+        "attempts": 1
+      }
+    },
+    {
+      "id": "precondition_412_etag_mismatch",
+      "category": "concurrency",
+      "request": {
+        "method": "PATCH",
+        "path": "/v1/deployments/dep_conf_1",
+        "headers": { "If-Match": "\"stale_etag\"" }
+      },
+      "responses": [
+        {
+          "status": 412,
+          "headers": { "X-Request-Id": "req_conf_412" },
+          "body": {
+            "detail": { "code": "PRECONDITION_FAILED", "message": "ETag mismatch" },
+            "code": "PRECONDITION_FAILED",
+            "message": "ETag mismatch",
+            "requestId": "req_conf_412",
+            "retryable": false
+          }
+        }
+      ],
+      "expected": {
+        "errorCode": "PRECONDITION_FAILED",
+        "cliExitCode": 6,
+        "retryable": false,
+        "attempts": 1
+      }
+    },
+    {
+      "id": "pagination_walks_cursors_to_exhaustion",
+      "category": "pagination",
+      "request": { "method": "GET", "path": "/v1/deployments", "query": { "limit": 2 } },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "deployments": [{ "id": "dep_1" }, { "id": "dep_2" }],
+            "nextCursor": "cur_page_2",
+            "hasMore": true
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "deployments": [{ "id": "dep_3" }],
+            "nextCursor": null,
+            "hasMore": false
+          }
+        }
+      ],
+      "expected": {
+        "collectedIds": ["dep_1", "dep_2", "dep_3"],
+        "pagesFetched": 2
+      }
+    },
+    {
+      "id": "lifecycle_wait_pending_to_running",
+      "category": "lifecycle",
+      "request": { "method": "GET", "path": "/v1/deployments/dep_conf_1" },
+      "responses": [
+        {
+          "status": 200,
+          "headers": { "X-Poll-After": "1" },
+          "body": { "id": "dep_conf_1", "status": "pending" }
+        },
+        {
+          "status": 200,
+          "body": { "id": "dep_conf_1", "status": "running" }
+        }
+      ],
+      "expected": {
+        "terminalStatus": "running",
+        "polls": 2
+      }
+    },
+    {
+      "id": "forward_compat_unknown_fields_and_status",
+      "category": "compatibility",
+      "request": { "method": "GET", "path": "/v1/deployments/dep_future" },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "id": "dep_future",
+            "tenantId": "org_conf",
+            "name": "future-model",
+            "modelId": "open/qwen3.8-flash",
+            "tier": "serverless",
+            "status": "warming_future_phase",
+            "gpuCount": 1,
+            "tensorParallelSize": 1,
+            "alias": "future-model",
+            "desiredGeneration": 1,
+            "createdAt": "2026-12-22T00:00:00Z",
+            "updatedAt": "2026-12-22T00:00:00Z",
+            "brandNewServerField": { "nested": true }
+          }
+        }
+      ],
+      "expected": {
+        "parsedWithoutError": true,
+        "resultId": "dep_future",
+        "resultStatus": "warming_future_phase"
+      }
+    },
+    {
+      "id": "secret_redaction_never_leaks_credentials",
+      "category": "security",
+      "inputs": [
+        "Authorization: Bearer fwsa_super_secret_token_value_1234567890",
+        "apiKey=fwk_live_secret_value_abcdef123456",
+        "client_secret=fwsa_rotated_secret_9876543210"
+      ],
+      "expected": {
+        "mustNotContainSubstrings": [
+          "super_secret_token_value",
+          "live_secret_value_abcdef",
+          "rotated_secret_9876543210"
+        ]
+      }
+    }
+  ]
+}
