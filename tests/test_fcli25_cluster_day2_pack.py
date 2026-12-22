@@ -235,6 +235,7 @@ def test_fcli25_all_cluster_day2_cli_commands_end_to_end(tmp_path: Path) -> None
                     "on_demand",
                     "--simulated-accelerator",
                     "b200",
+                    "--confirm",
                 ],
                 client_override=owner,
             )
@@ -539,6 +540,8 @@ def test_fcli25_fail_closed_validation_and_sovereign_account_exclusion(
             run_cli(["clusters", "swap-generation", "clu_01", "--target-accelerator", "b200"], client_override=client)
         with pytest.raises(ValueError, match="CLUSTER_DELETE_CONFIRMATION_REQUIRED"):
             run_cli(["clusters", "delete", "clu_01"], client_override=client)
+        with pytest.raises(ValueError, match="COMPUTE_NODES_CONFIRMATION_REQUIRED"):
+            run_cli(["clusters", "compute-nodes", "update", "clu_01", "--cpu-nodes", "4"], client_override=client)
 
         # Node admin without explicit risk acknowledgement or remote access fails closed
         with pytest.raises(ValueError, match="NODE_ADMIN_RISK_ACK_REQUIRED"):

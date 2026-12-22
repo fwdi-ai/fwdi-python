@@ -306,7 +306,8 @@ forward clusters s3-mounts list "$CLUSTER_ID"
 forward clusters s3-mounts create "$CLUSTER_ID" --name datasets --bucket example-training-data --provider aws_s3
 forward clusters s3-mounts verify "$CLUSTER_ID" "$MOUNT_ID"
 forward clusters s3-mounts delete "$CLUSTER_ID" "$MOUNT_ID"
-forward clusters compute-nodes update "$CLUSTER_ID" --cpu-nodes 4 --capacity-type spot
+forward clusters compute-nodes update "$CLUSTER_ID" --cpu-nodes 4 --capacity-type spot --confirm
+# Note: lustre-resize, swap-generation, self-heal, and s3-mounts/private-links create|verify are TEST-gated (HTTP 501 in prod).
 forward clusters self-heal "$CLUSTER_ID" --fault-trigger DCGM_FI_DEV_XID_ERRORS=79 --confirm
 forward clusters sla-reconcile "$CLUSTER_ID" --environment test
 forward clusters remittance submit "$CLUSTER_ID" --wire-ref FEDWIRE-20261222-0001

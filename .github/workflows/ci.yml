@@ -86,6 +86,9 @@ jobs:
       - name: Verify metadata (twine check --strict)
         run: uvx twine check --strict dist/fwdi/* dist/fwdi-cli/*
 
+      - name: Scan built wheel & sdist archives for customer/infra leakage
+        run: uv run --no-project python scripts/scan_dist_artifacts.py dist/fwdi dist/fwdi-cli
+
       - name: Smoke-test fwdi and fwdi-cli wheels
         shell: bash
         run: |

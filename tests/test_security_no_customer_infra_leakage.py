@@ -3,39 +3,19 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
-import re
+import io
+import runpy
+import tarfile
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_SCANNER = runpy.run_path(str(REPO_ROOT / "scripts" / "scan_dist_artifacts.py"))
+_scan_text = _SCANNER["scan_text"]
+_scan_archive = _SCANNER["scan_archive"]
 
 SCAN_DIRS = ("src", "meta", "tests", "recipes", "scripts")
 SCAN_ROOT_FILES = ("README.md", "AGENTS.md", "pyproject.toml")
-
-_IPV4_RE = re.compile(r"(?<![0-9.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![0-9.])")
-_GOOGLE_CLIENT_ID_RE = re.compile(r"\b(\d{9,14})-[a-z0-9-]+\.apps\.googleusercontent\.com\b", re.IGNORECASE)
-_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]{3,40}")
-
-# Only loopback, unspecified, RFC 5737 documentation blocks, and generic 10.0.0.0/24 examples are permitted.
-_ALLOWED_IPV4_NETWORKS = (
-    ipaddress.IPv4Network("127.0.0.0/8"),
-    ipaddress.IPv4Network("0.0.0.0/32"),
-    ipaddress.IPv4Network("192.0.2.0/24"),
-    ipaddress.IPv4Network("198.51.100.0/24"),
-    ipaddress.IPv4Network("203.0.113.0/24"),
-    ipaddress.IPv4Network("10.0.0.0/24"),
-)
-
-# SHA-256 digests of forbidden internal/customer identifiers (stored hashed so no customer names appear in OSS source).
-_FORBIDDEN_TOKEN_SHA256: frozenset[str] = frozenset(
-    {
-        "19c114de7d291d14f86dbf783289e87463ebf1fe212c4cde206f18e3380c1a63",
-        "a45af2f9b6e937287adad3954ff5f05ea6b064627b669a2ace5b2059cbe7ed04",
-        "b8f4c28c257fd02fc23fcf9e6b91f8d314fe0520e4f163b10371d542c7abfe07",
-        "ed5bc7c6760a5b93ac0897e5ccf05d94fe1db52668525ee3a4dedd0d898a543d",
-        "f7f00962bf64839e0ab7d257e404de3fb53d7a073dd082807b6da3592852db51",
-    }
-)
 
 
 def _iter_repo_text_files() -> list[Path]:
@@ -67,30 +47,33 @@ def test_no_non_documentation_ipv4_or_customer_infra_literals() -> None:
     for path in _iter_repo_text_files():
         rel = path.relative_to(REPO_ROOT).as_posix()
         text = path.read_text(encoding="utf-8", errors="ignore")
-
-        for match in _IPV4_RE.finditer(text):
-            raw_ip = match.group(1)
-            try:
-                addr = ipaddress.IPv4Address(raw_ip)
-            except ipaddress.AddressValueError:
-                continue
-            if not any(addr in net for net in _ALLOWED_IPV4_NETWORKS):
-                violations.append(
-                    f"{rel}: non-documentation IPv4 literal '{raw_ip}' "
-                    "(use RFC 5737 TEST-NET 192.0.2.x / 198.51.100.x / 203.0.113.x or 10.0.0.x)"
-                )
-
-        for match in _GOOGLE_CLIENT_ID_RE.finditer(text):
-            numeric_prefix = match.group(1)
-            if set(numeric_prefix) != {"0"}:
-                violations.append(
-                    f"{rel}: real-looking Google OAuth client numeric prefix '{numeric_prefix}' "
-                    "(use all-zero placeholder 000000000000-example.apps.googleusercontent.com)"
-                )
-
-        for tok_match in _TOKEN_RE.finditer(text.lower()):
-            digest = hashlib.sha256(tok_match.group(0).encode("utf-8")).hexdigest()
-            if digest in _FORBIDDEN_TOKEN_SHA256:
-                violations.append(f"{rel}: matched forbidden customer/internal identifier digest {digest[:12]}")
+        violations.extend(_scan_text(rel, text, is_python=path.suffix == ".py"))
 
     assert not violations, "Customer/internal infrastructure leakage detected:\n" + "\n".join(violations)
+
+
+def test_leak_scanner_catches_fragmented_python_joins_in_source_and_sdist(tmp_path: Path) -> None:
+    synthetic_secret = "secret-tenant-999"
+    synthetic_hash = frozenset({hashlib.sha256(synthetic_secret.encode("utf-8")).hexdigest()})
+    fragmented_py = 'ID = "-".join(("secret", "tenant", "999"))\n'
+
+    # Folded AST scan catches split-fragment reconstruction in Python source
+    hits = _scan_text("sample.py", fragmented_py, is_python=True, forbidden=synthetic_hash)
+    assert any("folded string expr" in h for h in hits)
+
+    # Archive scanner catches the exact same leak inside a built .tar.gz sdist
+    sdist = tmp_path / "demo-0.0.1.tar.gz"
+    payload = fragmented_py.encode("utf-8")
+    with tarfile.open(sdist, "w:gz") as tf:
+        info = tarfile.TarInfo(name="demo-0.0.1/tests/test_leak.py")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    sdist_hits = _scan_archive(sdist, forbidden=synthetic_hash)
+    assert any("test_leak.py" in h for h in sdist_hits)
+
+    # Archive scanner also catches the same leak inside a built .whl (ZIP) archive
+    wheel = tmp_path / "demo-0.0.1-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as zf:
+        zf.writestr("demo/leak.py", fragmented_py)
+    wheel_hits = _scan_archive(wheel, forbidden=synthetic_hash)
+    assert any("demo/leak.py" in h for h in wheel_hits)
