@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 from pathlib import Path
 
 import httpx
 import pytest
 
+import fwdi.cluster_ops as cluster_ops_mod
 from fwdi import AsyncForwardClient, ForwardClient, LocalForwardServer, run_cli
 
-# Dynamically built fixtures so zero protected identifiers appear verbatim in OSS source.
-_EXCLUDED_SOVEREIGN_CLUSTER_ID = "-".join(("ent", "c050"))
-_EXCLUDED_SOVEREIGN_ACCOUNT_ID = "".join(("2135", "9869", "6081"))
+_SYNTHETIC_EXCLUDED_CLUSTER = "sov-synthetic-cluster-01"
+_SYNTHETIC_EXCLUDED_ACCOUNT = "000111222333"
 _SAMPLE_PUBKEY_1 = (
     "ssh-ed25519 "
     + base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00 " + b"\x11" * 32).decode("ascii")
@@ -486,13 +487,25 @@ def test_fcli25_two_org_isolation_and_member_rbac_fail_closed() -> None:
                 assert exc_info.value.response.status_code == 403
 
 
-def test_fcli25_fail_closed_validation_and_sovereign_account_exclusion() -> None:
+def test_fcli25_fail_closed_validation_and_sovereign_account_exclusion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Confirm dangerous CLI mutations require --confirm and sovereign accounts/clusters are blocked locally."""
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(f"{request.method} {request.url.path}")
         return httpx.Response(200, json={"ok": True})
+
+    synthetic_hashes: dict[int, frozenset[str]] = {
+        len(_SYNTHETIC_EXCLUDED_CLUSTER): frozenset(
+            {hashlib.sha256(_SYNTHETIC_EXCLUDED_CLUSTER.encode("utf-8")).hexdigest()}
+        ),
+        len(_SYNTHETIC_EXCLUDED_ACCOUNT): frozenset(
+            {hashlib.sha256(_SYNTHETIC_EXCLUDED_ACCOUNT.encode("utf-8")).hexdigest()}
+        ),
+    }
+    monkeypatch.setattr(cluster_ops_mod, "_EXCLUDED_SOVEREIGN_TOKEN_SHA256", synthetic_hashes)
 
     with ForwardClient(
         base_url="https://api.fwdi.ai",
@@ -501,7 +514,7 @@ def test_fcli25_fail_closed_validation_and_sovereign_account_exclusion() -> None
         transport=httpx.MockTransport(handler),
     ) as client:
         # Sovereign account/cluster exclusion before any network request
-        for excluded in (_EXCLUDED_SOVEREIGN_CLUSTER_ID, _EXCLUDED_SOVEREIGN_ACCOUNT_ID):
+        for excluded in (_SYNTHETIC_EXCLUDED_CLUSTER, _SYNTHETIC_EXCLUDED_ACCOUNT):
             with pytest.raises(ValueError, match="SOVEREIGN_ACCOUNT_EXCLUDED"):
                 client.set_cluster_ssh_keys(excluded, [])
             with pytest.raises(ValueError, match="SOVEREIGN_ACCOUNT_EXCLUDED"):
@@ -512,6 +525,10 @@ def test_fcli25_fail_closed_validation_and_sovereign_account_exclusion() -> None
                     customer_cloud_account_id=excluded,
                     customer_vpc_or_network="vpc-01234567",
                 )
+
+        # SDK update_cluster_node_access requires explicit node_remote_access_enabled (cannot silently disable)
+        with pytest.raises(TypeError):
+            client.update_cluster_node_access("clu_01", authorized_cidrs=["198.51.100.0/24"])  # type: ignore[call-arg]
 
         # Confirmation gates fail closed without sending network traffic
         with pytest.raises(ValueError, match="GPU_CONVERGENCE_CONFIRMATION_REQUIRED"):

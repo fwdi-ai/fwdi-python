@@ -2182,7 +2182,7 @@ def build_add_ssh_key_payload(public_key: str) -> dict[str, Any]:
 
 def build_node_access_payload(
     *,
-    node_remote_access_enabled: bool = False,
+    node_remote_access_enabled: bool,
     node_admin_enabled: bool = False,
     node_admin_risk_acknowledged: bool = False,
     authorized_cidrs: Sequence[str] | None = None,
