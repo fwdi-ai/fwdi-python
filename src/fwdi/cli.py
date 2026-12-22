@@ -98,7 +98,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.8.1"
+    __version__ = "0.8.2"
 
 DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
 DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL

@@ -236,7 +236,8 @@ def register_phase2_parsers(
     p_clu_sto_av.add_argument("--gpu", "--accelerator-type", dest="accelerator_type", default="b200")
     p_clu_sto_av.add_argument("--tier1-networking", action="store_true", default=False)
     p_clu_sto_lr = clu_sto_sub.add_parser(
-        "lustre-resize", help="Perform an online Managed Lustre capacity/throughput resize"
+        "lustre-resize",
+        help="Perform an online Managed Lustre capacity/throughput resize (TEST-gated; HTTP 501 in prod)",
     )
     p_clu_sto_lr.add_argument("cluster_id")
     p_clu_sto_lr.add_argument("--capacity-gib", type=int, required=True, help="Target Lustre capacity in GiB (>= 250)")
@@ -331,7 +332,9 @@ def register_phase2_parsers(
     clu_pl_sub = p_clu_pl.add_subparsers(dest="private_links_action", required=True)
     p_pl_ls = clu_pl_sub.add_parser("list", help="List PrivateLink / PSC endpoints attached to a cluster")
     p_pl_ls.add_argument("cluster_id")
-    p_pl_cr = clu_pl_sub.add_parser("create", help="Create a PrivateLink / PSC / cross-cloud VPN endpoint")
+    p_pl_cr = clu_pl_sub.add_parser(
+        "create", help="Create a PrivateLink / PSC / cross-cloud VPN endpoint (TEST-gated; HTTP 501 in prod)"
+    )
     p_pl_cr.add_argument("cluster_id")
     p_pl_cr.add_argument(
         "--type",
@@ -343,7 +346,9 @@ def register_phase2_parsers(
     p_pl_cr.add_argument("--vpc", required=True, help="Customer VPC ID or GCP network name")
     p_pl_cr.add_argument("--region", default="us-east-1")
     p_pl_cr.add_argument("--principal", dest="principals", action="append", default=[], help="Allowed principal ARN/ID")
-    p_pl_vf = clu_pl_sub.add_parser("verify", help="Verify connectivity for a PrivateLink / PSC endpoint")
+    p_pl_vf = clu_pl_sub.add_parser(
+        "verify", help="Verify connectivity for a PrivateLink / PSC endpoint (TEST-gated; HTTP 501 in prod)"
+    )
     p_pl_vf.add_argument("cluster_id")
     p_pl_vf.add_argument("link_id")
     p_pl_rm = clu_pl_sub.add_parser("delete", help="Delete a PrivateLink / PSC endpoint from a cluster")
@@ -354,7 +359,9 @@ def register_phase2_parsers(
     clu_s3_sub = p_clu_s3.add_subparsers(dest="s3_mounts_action", required=True)
     p_s3_ls = clu_s3_sub.add_parser("list", help="List external object-storage mounts for a cluster")
     p_s3_ls.add_argument("cluster_id")
-    p_s3_cr = clu_s3_sub.add_parser("create", help="Mount an external object-storage bucket into a cluster")
+    p_s3_cr = clu_s3_sub.add_parser(
+        "create", help="Mount an external object-storage bucket into a cluster (TEST-gated; HTTP 501 in prod)"
+    )
     p_s3_cr.add_argument("cluster_id")
     p_s3_cr.add_argument("--name", dest="mount_name", required=True)
     p_s3_cr.add_argument("--bucket", dest="bucket_name", required=True)
@@ -373,7 +380,9 @@ def register_phase2_parsers(
     p_s3_cr.add_argument("--auth-mode", choices=["aws_iam_role_sts", "kms_secret_ref"], default="aws_iam_role_sts")
     p_s3_cr.add_argument("--iam-role-arn", default=None)
     p_s3_cr.add_argument("--kms-secret-ref", default=None)
-    p_s3_vf = clu_s3_sub.add_parser("verify", help="Verify access and connectivity for an external bucket mount")
+    p_s3_vf = clu_s3_sub.add_parser(
+        "verify", help="Verify access and connectivity for an external bucket mount (TEST-gated; HTTP 501 in prod)"
+    )
     p_s3_vf.add_argument("cluster_id")
     p_s3_vf.add_argument("mount_id")
     p_s3_rm = clu_s3_sub.add_parser("delete", help="Remove an external object-storage bucket mount")
@@ -394,8 +403,17 @@ def register_phase2_parsers(
     p_cn_up.add_argument("--simulated-accelerator", default=None)
     p_cn_up.add_argument("--physical-gpu-spot-nodes", type=int, default=None)
     p_cn_up.add_argument("--spec-file", default=None)
+    p_cn_up.add_argument(
+        "--confirm",
+        action="store_true",
+        default=False,
+        help="Confirm billable compute node pool update (omitting --kwok-nodes uses backend default of 125 nodes)",
+    )
 
-    p_clu_sh = clu_sub.add_parser("self-heal", help="Trigger an automated hot-spare self-healing replacement")
+    p_clu_sh = clu_sub.add_parser(
+        "self-heal",
+        help="Trigger an automated hot-spare self-healing drill (TEST-gated; HTTP 501 in prod)",
+    )
     p_clu_sh.add_argument("cluster_id")
     p_clu_sh.add_argument("--faulted-unit-id", default=None)
     p_clu_sh.add_argument("--fault-trigger", default="DCGM_FI_DEV_XID_ERRORS=79")
@@ -430,7 +448,8 @@ def register_phase2_parsers(
     p_graf_set.add_argument("--public", choices=["true", "false"], required=True)
 
     p_clu_swap = clu_sub.add_parser(
-        "swap-generation", help="Swap cluster accelerator generation with Oikos contract amendment"
+        "swap-generation",
+        help="Swap cluster accelerator generation with Oikos contract amendment (TEST-gated; HTTP 501 in prod)",
     )
     p_clu_swap.add_argument("cluster_id")
     p_clu_swap.add_argument("--target-accelerator", required=True)
@@ -857,6 +876,11 @@ def handle_phase2_command(
             if s3a == "delete":
                 return client.delete_cluster_s3_mount(args.cluster_id, args.mount_id)
         if args.action == "compute-nodes" and args.compute_nodes_action == "update":
+            if not args.confirm:
+                raise ValueError(
+                    "COMPUTE_NODES_CONFIRMATION_REQUIRED: pass --confirm to dispatch a billable "
+                    "compute node pool update."
+                )
             cn_payload = _load_json_arg(None, file_path=args.spec_file, label="spec") if args.spec_file else {}
             if args.cpu_nodes is not None:
                 cn_payload["cpuComputeNodes"] = int(args.cpu_nodes)
