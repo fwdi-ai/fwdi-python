@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from fwdi._reimaginer_ops import _ALLOWED_SHADOW_SPEC_KEYS
 from fwdi.client import ForwardClient
 from fwdi.local_emulator import (
     build_remote_promotion_plan,
@@ -322,6 +323,58 @@ def register_phase1_and_local_parsers(
     p_reg_so.add_argument("--stage", required=True)
     p_reg_so.add_argument("--signer", required=True)
     p_reg_so.add_argument("--notes", default="")
+
+    # --- FDE Hybrid Reimaginer Workbench (`FCLI-26` / `ENG-9765`) ---
+    p_reim_wb = reim_sub.add_parser(
+        "workbench", help="Inspect Hybrid Human + Digital FDE Workbench state for a Reimaginer engagement"
+    )
+    p_reim_wb.add_argument("engagement_id")
+
+    p_reim_sod = reim_sub.add_parser(
+        "dual-sod-sign-off",
+        help="Record named Business Owner + Security Approver Dual-SoD RADAR sign-off",
+    )
+    p_reim_sod.add_argument("engagement_id")
+    p_reim_sod.add_argument(
+        "--stage",
+        choices=["reimagine", "align", "deploy", "adopt", "realize"],
+        required=True,
+    )
+    p_reim_sod.add_argument("--business-owner", required=True, help="Named business owner principal")
+    p_reim_sod.add_argument("--security-approver", required=True, help="Distinct security approver principal")
+    p_reim_sod.add_argument("--callback-channel", choices=["console", "slack", "linear"], default="console")
+    p_reim_sod.add_argument("--callback-ref", default=None, help="Optional Slack/Linear callback message reference")
+    p_reim_sod.add_argument("--notes", default="")
+
+    p_reim_sc = reim_sub.add_parser(
+        "shadow-calibration",
+        help="Update live Shadow-Mode agreement curve, disagreement clusters & Cost per Accepted Outcome",
+    )
+    p_reim_sc.add_argument("engagement_id")
+    p_reim_sc.add_argument(
+        "--spec-file", default=None, help="Optional JSON/YAML calibration payload (merged with flags)"
+    )
+    p_reim_sc.add_argument("--shadow-days", type=int, default=None, help="Shadow days observed (>= 0)")
+    p_reim_sc.add_argument("--replayed-cases", type=int, default=None, help="Replayed cases count (>= 0)")
+    p_reim_sc.add_argument("--agreement-rate", default=None, help="Human agreement rate in [0, 1] (decimal)")
+    p_reim_sc.add_argument("--min-agreement-rate", default=None, help="Minimum agreement threshold in [0.80, 1.00]")
+    p_reim_sc.add_argument(
+        "--p95-latency-regression-pct", default=None, help="P95 latency regression percentage (>= 0)"
+    )
+    p_reim_sc.add_argument("--ungrounded-schema-refs", type=int, default=None, help="Ungrounded schema reference count")
+    p_reim_sc.add_argument("--accepted-outcomes", type=int, default=None, help="Accepted outcome count (>= 0)")
+    p_reim_sc.add_argument("--total-cost-usd", default=None, help="Total cost in USD (>= 0, decimal)")
+    p_reim_sc.add_argument("--clusters-file", default=None, help="JSON/YAML file listing disagreement_clusters")
+
+    p_reim_sp = reim_sub.add_parser(
+        "skill-patches",
+        help="Approve Teach-by-Correcting SKILL.md patches from Shadow-Mode disagreement clusters",
+    )
+    reim_sp_sub = p_reim_sp.add_subparsers(dest="sp_action", required=True)
+    p_rsp_ap = reim_sp_sub.add_parser("approve", help="Approve a SKILL.md patch for a disagreement cluster")
+    p_rsp_ap.add_argument("engagement_id")
+    p_rsp_ap.add_argument("cluster_id")
+    p_rsp_ap.add_argument("--confirm", action="store_true", default=False, help="Confirm SKILL.md patch approval")
 
     # --- 3D Vector Maps (`FCLI-20b`) ---
     p_vm = sub.add_parser("vector-maps", help="Build, inspect, and query tenant-isolated 3D Vector Maps")
@@ -700,6 +753,94 @@ def handle_phase1_command(
                     signer_name=args.signer,
                     notes=args.notes,
                 )
+        if args.action == "workbench":
+            return client.get_reimaginer_workbench(args.engagement_id)
+        if args.action == "dual-sod-sign-off":
+            return client.record_reimaginer_dual_sod_sign_off(
+                args.engagement_id,
+                stage_id=args.stage,
+                business_owner_principal=args.business_owner,
+                security_approver_principal=args.security_approver,
+                callback_channel=args.callback_channel,
+                callback_message_ref=args.callback_ref,
+                notes=args.notes,
+                idempotency_key=idem_key,
+            )
+        if args.action == "shadow-calibration":
+            spec = _load_json_or_yaml(args.spec_file) if args.spec_file else {}
+            unexpected = sorted(set(spec.keys()) - _ALLOWED_SHADOW_SPEC_KEYS)
+            if unexpected:
+                raise ValueError(
+                    f"SHADOW_CALIBRATION_UNEXPECTED_FIELDS: unrecognized fields in --spec-file: "
+                    f"{', '.join(unexpected)}."
+                )
+            if args.shadow_days is not None:
+                spec["shadow_days_observed"] = int(args.shadow_days)
+            if args.replayed_cases is not None:
+                spec["replayed_cases"] = int(args.replayed_cases)
+            if args.agreement_rate is not None:
+                spec["human_agreement_rate"] = args.agreement_rate
+            if args.min_agreement_rate is not None:
+                spec["min_human_agreement_rate"] = args.min_agreement_rate
+            if args.p95_latency_regression_pct is not None:
+                spec["p95_latency_regression_pct"] = args.p95_latency_regression_pct
+            if args.ungrounded_schema_refs is not None:
+                spec["ungrounded_schema_refs"] = int(args.ungrounded_schema_refs)
+            if args.accepted_outcomes is not None:
+                spec["accepted_outcomes"] = int(args.accepted_outcomes)
+            if args.total_cost_usd is not None:
+                spec["total_cost_usd"] = args.total_cost_usd
+            if args.clusters_file:
+                cp = Path(args.clusters_file).expanduser()
+                if not cp.is_file():
+                    raise FileNotFoundError(f"Clusters file not found: {cp}")
+                loaded_clusters = yaml.safe_load(cp.read_text(encoding="utf-8"))
+                if isinstance(loaded_clusters, dict) and "disagreement_clusters" in loaded_clusters:
+                    loaded_clusters = loaded_clusters["disagreement_clusters"]
+                if not isinstance(loaded_clusters, list):
+                    raise ValueError(
+                        "INVALID_CLUSTERS_FILE: --clusters-file must contain a JSON/YAML list of cluster objects."
+                    )
+                spec["disagreement_clusters"] = loaded_clusters
+            if "disagreement_clusters" in spec and spec["disagreement_clusters"] is None:
+                raise ValueError(
+                    "INVALID_DISAGREEMENT_CLUSTERS: disagreement_clusters cannot be null; omit it or pass a list."
+                )
+            required_keys = (
+                "shadow_days_observed",
+                "replayed_cases",
+                "human_agreement_rate",
+                "accepted_outcomes",
+                "total_cost_usd",
+            )
+            missing = [k for k in required_keys if k not in spec or spec[k] is None]
+            if missing:
+                raise ValueError(
+                    f"SHADOW_CALIBRATION_FIELDS_REQUIRED: missing required calibration fields: {', '.join(missing)}."
+                )
+            return client.update_reimaginer_shadow_calibration(
+                args.engagement_id,
+                shadow_days_observed=spec["shadow_days_observed"],
+                replayed_cases=spec["replayed_cases"],
+                human_agreement_rate=spec["human_agreement_rate"],
+                accepted_outcomes=spec["accepted_outcomes"],
+                total_cost_usd=spec["total_cost_usd"],
+                min_human_agreement_rate=spec.get("min_human_agreement_rate", "0.92"),
+                p95_latency_regression_pct=spec.get("p95_latency_regression_pct", "0.0"),
+                ungrounded_schema_refs=spec.get("ungrounded_schema_refs", 0),
+                disagreement_clusters=spec.get("disagreement_clusters"),
+                idempotency_key=idem_key,
+            )
+        if args.action == "skill-patches" and args.sp_action == "approve":
+            if not args.confirm:
+                raise ValueError(
+                    "SKILL_PATCH_CONFIRMATION_REQUIRED: pass --confirm to approve a Shadow-Mode SKILL.md patch."
+                )
+            return client.approve_reimaginer_skill_patch(
+                args.engagement_id,
+                args.cluster_id,
+                idempotency_key=idem_key,
+            )
 
     if cmd == "vector-maps":
         if args.action == "jobs":
