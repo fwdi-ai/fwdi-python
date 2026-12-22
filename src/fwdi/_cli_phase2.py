@@ -229,6 +229,18 @@ def register_phase2_parsers(
     p_clu_sto_up.add_argument("--rapid-cache-enabled", choices=["true", "false"], default=None)
     p_clu_sto_up.add_argument("--object-storage-capacity-gib", type=int, default=None)
     p_clu_sto_up.add_argument("--spec-file", default=None)
+    p_clu_sto_av = clu_sto_sub.add_parser(
+        "availability", help="Inspect live 4-tier AI storage availability and network physics"
+    )
+    p_clu_sto_av.add_argument("--region", default="us-central1")
+    p_clu_sto_av.add_argument("--gpu", "--accelerator-type", dest="accelerator_type", default="b200")
+    p_clu_sto_av.add_argument("--tier1-networking", action="store_true", default=False)
+    p_clu_sto_lr = clu_sto_sub.add_parser(
+        "lustre-resize", help="Perform an online Managed Lustre capacity/throughput resize"
+    )
+    p_clu_sto_lr.add_argument("cluster_id")
+    p_clu_sto_lr.add_argument("--capacity-gib", type=int, required=True, help="Target Lustre capacity in GiB (>= 250)")
+    p_clu_sto_lr.add_argument("--tier-mbps", type=int, default=None, help="Optional throughput tier in MB/s per TiB")
 
     p_clu_fw = clu_sub.add_parser("firewall", help="Manage remote kubectl endpoint firewall allowlists")
     clu_fw_sub = p_clu_fw.add_subparsers(dest="firewall_action", required=True)
@@ -257,6 +269,176 @@ def register_phase2_parsers(
     p_upg_rb = clu_upg_sub.add_parser("rollback", help="Roll back a dedicated vCluster upgrade to its snapshot")
     p_upg_rb.add_argument("cluster_id")
     p_upg_rb.add_argument("upgrade_id")
+    p_upg_conv = clu_upg_sub.add_parser(
+        "converge-gpu-nodes", help="Converge deferred physical GPU node pools up to the host Kubernetes version"
+    )
+    p_upg_conv.add_argument("cluster_id")
+    p_upg_conv.add_argument(
+        "--disruption-mode",
+        choices=["checkpoint_gated_maintenance_window", "hitless_inference_blue_green"],
+        default="checkpoint_gated_maintenance_window",
+    )
+    p_upg_conv.add_argument("--soak-seconds", type=int, default=3600)
+    p_upg_conv.add_argument(
+        "--confirm", action="store_true", default=False, help="Confirm human approval before converging GPU node pools"
+    )
+
+    # --- Dedicated AI Cluster Day-2 Pack (`FCLI-25` / `ENG-9760`) ---
+    p_clu_sshk = clu_sub.add_parser("ssh-keys", help="Manage authorized SSH public keys for a Dedicated AI Cluster")
+    clu_sshk_sub = p_clu_sshk.add_subparsers(dest="ssh_keys_action", required=True)
+    p_sshk_set = clu_sshk_sub.add_parser("set", help="Replace the authorized SSH public key set (or --disable)")
+    p_sshk_set.add_argument("cluster_id")
+    p_sshk_set.add_argument(
+        "--key", dest="public_keys", action="append", default=[], help="SSH public key (repeatable)"
+    )
+    p_sshk_set.add_argument("--keys-file", default=None, help="File containing one SSH public key per line")
+    p_sshk_set.add_argument(
+        "--disable", action="store_true", default=False, help="Clear all authorized keys and disable SSH login"
+    )
+    p_sshk_add = clu_sshk_sub.add_parser("add", help="Append one SSH public key to a cluster's authorized key set")
+    p_sshk_add.add_argument("cluster_id")
+    p_sshk_add.add_argument("--key", dest="public_key", default=None, help="SSH public key string")
+    p_sshk_add.add_argument("--key-file", default=None, help="Path to a .pub SSH public key file")
+
+    p_clu_na = clu_sub.add_parser("node-access", help="Manage 3-level Node Remote Access posture & Level-2 reimage")
+    clu_na_sub = p_clu_na.add_subparsers(dest="node_access_action", required=True)
+    p_na_up = clu_na_sub.add_parser("update", help="Update cluster Node Remote Access / Node Admin policy")
+    p_na_up.add_argument("cluster_id")
+    p_na_up.add_argument("--remote-access", choices=["true", "false"], default="false")
+    p_na_up.add_argument("--node-admin", choices=["true", "false"], default="false")
+    p_na_up.add_argument(
+        "--acknowledge-risk",
+        action="store_true",
+        default=False,
+        help="Required explicit acknowledgement when enabling Level-2 Node Admin (root/sudo)",
+    )
+    p_na_up.add_argument("--cidr", dest="cidrs", action="append", default=None, help="Authorized CIDR (repeatable)")
+    p_na_up.add_argument("--request-reimage", action="store_true", default=False)
+    p_na_re = clu_na_sub.add_parser(
+        "reimage-complete", help="Submit hardware scrub & reimage evidence to complete a Level-2 downgrade"
+    )
+    p_na_re.add_argument("cluster_id")
+    p_na_re.add_argument("--workflow-id", required=True)
+    p_na_re.add_argument("--hardware-erase-file", required=True, help="JSON file with hardware erase evidence")
+    p_na_re.add_argument("--provider-reimage-file", default=None, help="Optional JSON file with provider reimage proof")
+
+    p_clu_pl = clu_sub.add_parser("private-links", help="Manage AWS PrivateLink / GCP PSC / cross-cloud VPN endpoints")
+    clu_pl_sub = p_clu_pl.add_subparsers(dest="private_links_action", required=True)
+    p_pl_ls = clu_pl_sub.add_parser("list", help="List PrivateLink / PSC endpoints attached to a cluster")
+    p_pl_ls.add_argument("cluster_id")
+    p_pl_cr = clu_pl_sub.add_parser("create", help="Create a PrivateLink / PSC / cross-cloud VPN endpoint")
+    p_pl_cr.add_argument("cluster_id")
+    p_pl_cr.add_argument(
+        "--type",
+        dest="connectivity_type",
+        choices=["aws_privatelink", "gcp_psc", "aws_gcp_cross_cloud_vpn"],
+        default="aws_privatelink",
+    )
+    p_pl_cr.add_argument("--account-id", required=True, help="Customer AWS account ID or GCP project ID")
+    p_pl_cr.add_argument("--vpc", required=True, help="Customer VPC ID or GCP network name")
+    p_pl_cr.add_argument("--region", default="us-east-1")
+    p_pl_cr.add_argument("--principal", dest="principals", action="append", default=[], help="Allowed principal ARN/ID")
+    p_pl_vf = clu_pl_sub.add_parser("verify", help="Verify connectivity for a PrivateLink / PSC endpoint")
+    p_pl_vf.add_argument("cluster_id")
+    p_pl_vf.add_argument("link_id")
+    p_pl_rm = clu_pl_sub.add_parser("delete", help="Delete a PrivateLink / PSC endpoint from a cluster")
+    p_pl_rm.add_argument("cluster_id")
+    p_pl_rm.add_argument("link_id")
+
+    p_clu_s3 = clu_sub.add_parser("s3-mounts", help="Manage external S3 / GCS / R2 / MinIO / Wasabi bucket mounts")
+    clu_s3_sub = p_clu_s3.add_subparsers(dest="s3_mounts_action", required=True)
+    p_s3_ls = clu_s3_sub.add_parser("list", help="List external object-storage mounts for a cluster")
+    p_s3_ls.add_argument("cluster_id")
+    p_s3_cr = clu_s3_sub.add_parser("create", help="Mount an external object-storage bucket into a cluster")
+    p_s3_cr.add_argument("cluster_id")
+    p_s3_cr.add_argument("--name", dest="mount_name", required=True)
+    p_s3_cr.add_argument("--bucket", dest="bucket_name", required=True)
+    p_s3_cr.add_argument(
+        "--provider",
+        dest="provider_type",
+        choices=["aws_s3", "cloudflare_r2", "gcs_s3_hmac", "minio_s3", "wasabi_s3"],
+        default="aws_s3",
+    )
+    p_s3_cr.add_argument("--region", default="us-east-1")
+    p_s3_cr.add_argument("--endpoint-url", default=None)
+    p_s3_cr.add_argument("--prefix", default="")
+    p_s3_cr.add_argument(
+        "--read-write", action="store_true", default=False, help="Mount read-write (default read-only)"
+    )
+    p_s3_cr.add_argument("--auth-mode", choices=["aws_iam_role_sts", "kms_secret_ref"], default="aws_iam_role_sts")
+    p_s3_cr.add_argument("--iam-role-arn", default=None)
+    p_s3_cr.add_argument("--kms-secret-ref", default=None)
+    p_s3_vf = clu_s3_sub.add_parser("verify", help="Verify access and connectivity for an external bucket mount")
+    p_s3_vf.add_argument("cluster_id")
+    p_s3_vf.add_argument("mount_id")
+    p_s3_rm = clu_s3_sub.add_parser("delete", help="Remove an external object-storage bucket mount")
+    p_s3_rm.add_argument("cluster_id")
+    p_s3_rm.add_argument("mount_id")
+
+    p_clu_cn = clu_sub.add_parser("compute-nodes", help="Assign or scale compute node pools on a Managed AI Cluster")
+    clu_cn_sub = p_clu_cn.add_subparsers(dest="compute_nodes_action", required=True)
+    p_cn_up = clu_cn_sub.add_parser("update", help="Update cluster compute node pool assignments")
+    p_cn_up.add_argument("cluster_id")
+    p_cn_up.add_argument("--cpu-nodes", type=int, default=None)
+    p_cn_up.add_argument("--cpu-arch", default=None)
+    p_cn_up.add_argument("--cpu-machine-type", default=None)
+    p_cn_up.add_argument("--capacity-type", choices=["spot", "on_demand"], default=None)
+    p_cn_up.add_argument("--simulated-gpus-per-cpu-node", type=int, default=None)
+    p_cn_up.add_argument("--kwok-nodes", type=int, default=None)
+    p_cn_up.add_argument("--simulated-gpus-per-kwok-node", type=int, default=None)
+    p_cn_up.add_argument("--simulated-accelerator", default=None)
+    p_cn_up.add_argument("--physical-gpu-spot-nodes", type=int, default=None)
+    p_cn_up.add_argument("--spec-file", default=None)
+
+    p_clu_sh = clu_sub.add_parser("self-heal", help="Trigger an automated hot-spare self-healing replacement")
+    p_clu_sh.add_argument("cluster_id")
+    p_clu_sh.add_argument("--faulted-unit-id", default=None)
+    p_clu_sh.add_argument("--fault-trigger", default="DCGM_FI_DEV_XID_ERRORS=79")
+    p_clu_sh.add_argument("--confirm", action="store_true", default=False, help="Confirm self-healing dispatch")
+
+    p_clu_slar = clu_sub.add_parser(
+        "sla-reconcile", help="Run a dry-run SLA / contract-delivery drift reconciliation for a cluster"
+    )
+    p_clu_slar.add_argument("cluster_id")
+    p_clu_slar.add_argument("--environment", choices=["prod", "test"], default=None)
+    p_clu_slar.add_argument("--escalation-threshold-seconds", type=int, default=None)
+    p_clu_slar.add_argument("--emit-telemetry", action="store_true", default=False)
+    p_clu_slar.add_argument("--no-canonical-presets", action="store_true", default=False)
+    p_clu_slar.add_argument("--spec-file", default=None, help="Optional JSON reconciliation request body")
+
+    p_clu_rem = clu_sub.add_parser("remittance", help="Submit wire prepayment remittance advice for a cluster")
+    clu_rem_sub = p_clu_rem.add_subparsers(dest="remittance_action", required=True)
+    p_rem_sub = clu_rem_sub.add_parser("submit", help="Submit bank wire remittance advice to unlock staging")
+    p_rem_sub.add_argument("cluster_id")
+    p_rem_sub.add_argument("--wire-ref", required=True, help="Bank wire reference / Fedwire IMAD / SWIFT UETR")
+    p_rem_sub.add_argument("--invoice-id", default=None)
+    p_rem_sub.add_argument("--bank-name", default=None)
+    p_rem_sub.add_argument("--amount-usd", type=float, default=None)
+    p_rem_sub.add_argument("--submitted-by", default=None)
+
+    p_clu_graf = clu_sub.add_parser("grafana", help="Inspect or update Grafana observability exposure for a cluster")
+    clu_graf_sub = p_clu_graf.add_subparsers(dest="grafana_action", required=True)
+    p_graf_get = clu_graf_sub.add_parser("get", help="Inspect Grafana exposure status and URL")
+    p_graf_get.add_argument("cluster_id")
+    p_graf_set = clu_graf_sub.add_parser("set", help="Enable or disable public Grafana dashboard exposure")
+    p_graf_set.add_argument("cluster_id")
+    p_graf_set.add_argument("--public", choices=["true", "false"], required=True)
+
+    p_clu_swap = clu_sub.add_parser(
+        "swap-generation", help="Swap cluster accelerator generation with Oikos contract amendment"
+    )
+    p_clu_swap.add_argument("cluster_id")
+    p_clu_swap.add_argument("--target-accelerator", required=True)
+    p_clu_swap.add_argument("--target-xpus", type=int, default=None)
+    p_clu_swap.add_argument("--elapsed-hours", type=int, default=None)
+    p_clu_swap.add_argument("--confirm", action="store_true", default=False, help="Confirm generation swap")
+
+    p_clu_man = clu_sub.add_parser("manifests", help="Fetch rendered supercluster infrastructure manifests")
+    p_clu_man.add_argument("cluster_id")
+
+    p_clu_del = clu_sub.add_parser("delete", help="Deallocate and decommission a Dedicated AI Cluster")
+    p_clu_del.add_argument("cluster_id")
+    p_clu_del.add_argument("--confirm", action="store_true", default=False, help="Confirm cluster decommission")
 
     # --- clusters validation extensions (`validation.py` 8/8 parity) ---
     p_cv_crt = clu_val_sub.add_parser("create", help="Create a cluster validation run")
@@ -491,21 +673,36 @@ def handle_phase2_command(
             if args.lustre_capacity_gib is not None:
                 payload["lustreCapacityGib"] = int(args.lustre_capacity_gib)
             return client.create_cluster(payload, idempotency_key=idem_key)
-        if args.action == "storage" and args.storage_action == "update":
-            payload = _load_json_arg(None, file_path=args.spec_file, label="spec") if args.spec_file else {}
-            if args.storage_tier:
-                payload["storageTier"] = args.storage_tier
-            if args.lustre_enabled is not None:
-                payload["lustreEnabled"] = args.lustre_enabled == "true"
-            if args.lustre_capacity_gib is not None:
-                payload["lustreCapacityGib"] = int(args.lustre_capacity_gib)
-            if args.lustre_tier_mbps is not None:
-                payload["lustreTierMbpsPerTib"] = int(args.lustre_tier_mbps)
-            if args.rapid_cache_enabled is not None:
-                payload["rapidCacheEnabled"] = args.rapid_cache_enabled == "true"
-            if args.object_storage_capacity_gib is not None:
-                payload["objectStorageCapacityGib"] = int(args.object_storage_capacity_gib)
-            return client.update_cluster_storage(args.cluster_id, payload)
+        if args.action == "storage":
+            sa = args.storage_action
+            if sa == "update":
+                payload = _load_json_arg(None, file_path=args.spec_file, label="spec") if args.spec_file else {}
+                if args.storage_tier:
+                    payload["storageTier"] = args.storage_tier
+                if args.lustre_enabled is not None:
+                    payload["lustreEnabled"] = args.lustre_enabled == "true"
+                if args.lustre_capacity_gib is not None:
+                    payload["lustreCapacityGib"] = int(args.lustre_capacity_gib)
+                if args.lustre_tier_mbps is not None:
+                    payload["lustreTierMbpsPerTib"] = int(args.lustre_tier_mbps)
+                if args.rapid_cache_enabled is not None:
+                    payload["rapidCacheEnabled"] = args.rapid_cache_enabled == "true"
+                if args.object_storage_capacity_gib is not None:
+                    payload["objectStorageCapacityGib"] = int(args.object_storage_capacity_gib)
+                return client.update_cluster_storage(args.cluster_id, payload)
+            if sa == "availability":
+                return client.get_cluster_storage_availability(
+                    region=args.region,
+                    accelerator_type=args.accelerator_type,
+                    tier1_networking_enabled=bool(args.tier1_networking),
+                )
+            if sa == "lustre-resize":
+                return client.resize_cluster_lustre(
+                    args.cluster_id,
+                    new_capacity_gib=int(args.capacity_gib),
+                    requested_tier_mbps_per_tib=args.tier_mbps,
+                    idempotency_key=idem_key,
+                )
         if args.action == "firewall" and args.firewall_action == "update":
             return client.update_cluster_firewall(
                 args.cluster_id,
@@ -540,6 +737,181 @@ def handle_phase2_command(
                 return client.get_cluster_upgrade_operation(args.cluster_id, args.operation_id)
             if ua == "rollback":
                 return client.rollback_cluster_upgrade(args.cluster_id, args.upgrade_id)
+            if ua == "converge-gpu-nodes":
+                if not args.confirm:
+                    raise ValueError(
+                        "GPU_CONVERGENCE_CONFIRMATION_REQUIRED: pass --confirm to converge physical GPU node pools."
+                    )
+                return client.converge_cluster_gpu_nodes(
+                    args.cluster_id,
+                    disruption_mode=args.disruption_mode,
+                    soak_duration_seconds=int(args.soak_seconds),
+                    idempotency_key=idem_key,
+                )
+        if args.action == "ssh-keys":
+            ska = args.ssh_keys_action
+            if ska == "set":
+                keys: list[str] = list(args.public_keys or [])
+                if args.keys_file:
+                    raw_lines = Path(args.keys_file).expanduser().read_text(encoding="utf-8").splitlines()
+                    keys.extend(line.strip() for line in raw_lines if line.strip() and not line.strip().startswith("#"))
+                if args.disable:
+                    if keys:
+                        raise ValueError("SSH_KEYS_CONFLICT: --disable cannot be combined with --key or --keys-file.")
+                    return client.set_cluster_ssh_keys(args.cluster_id, [], idempotency_key=idem_key)
+                if not keys:
+                    raise ValueError("SSH_KEYS_REQUIRED: supply --key, --keys-file, or --disable.")
+                return client.set_cluster_ssh_keys(args.cluster_id, keys, idempotency_key=idem_key)
+            if ska == "add":
+                key_val = args.public_key
+                if args.key_file:
+                    if key_val:
+                        raise ValueError("SSH_KEY_CONFLICT: pass either --key or --key-file, not both.")
+                    key_val = Path(args.key_file).expanduser().read_text(encoding="utf-8").strip()
+                if not key_val:
+                    raise ValueError("SSH_KEY_REQUIRED: pass --key or --key-file.")
+                return client.add_cluster_ssh_key(args.cluster_id, key_val, idempotency_key=idem_key)
+        if args.action == "node-access":
+            naa = args.node_access_action
+            if naa == "update":
+                return client.update_cluster_node_access(
+                    args.cluster_id,
+                    node_remote_access_enabled=args.remote_access == "true",
+                    node_admin_enabled=args.node_admin == "true",
+                    node_admin_risk_acknowledged=bool(args.acknowledge_risk),
+                    authorized_cidrs=list(args.cidrs) if args.cidrs is not None else None,
+                    reimage_workflow_requested=bool(args.request_reimage),
+                )
+            if naa == "reimage-complete":
+                erase_ev = _load_json_arg(None, file_path=args.hardware_erase_file, label="hardware-erase")
+                prov_ev = (
+                    _load_json_arg(None, file_path=args.provider_reimage_file, label="provider-reimage")
+                    if args.provider_reimage_file
+                    else None
+                )
+                return client.complete_cluster_node_access_reimage(
+                    args.cluster_id,
+                    workflow_id=args.workflow_id,
+                    hardware_erase_evidence=erase_ev,
+                    provider_reimage_evidence=prov_ev,
+                )
+        if args.action == "private-links":
+            pla = args.private_links_action
+            if pla == "list":
+                return client.list_cluster_private_links(args.cluster_id)
+            if pla == "create":
+                return client.create_cluster_private_link(
+                    args.cluster_id,
+                    connectivity_type=args.connectivity_type,
+                    customer_cloud_account_id=args.account_id,
+                    customer_vpc_or_network=args.vpc,
+                    customer_region=args.region,
+                    allowed_principals=list(args.principals or []),
+                    idempotency_key=idem_key,
+                )
+            if pla == "verify":
+                return client.verify_cluster_private_link(args.cluster_id, args.link_id)
+            if pla == "delete":
+                return client.delete_cluster_private_link(args.cluster_id, args.link_id)
+        if args.action == "s3-mounts":
+            s3a = args.s3_mounts_action
+            if s3a == "list":
+                return client.list_cluster_s3_mounts(args.cluster_id)
+            if s3a == "create":
+                return client.create_cluster_s3_mount(
+                    args.cluster_id,
+                    mount_name=args.mount_name,
+                    bucket_name=args.bucket_name,
+                    provider_type=args.provider_type,
+                    region=args.region,
+                    endpoint_url=args.endpoint_url,
+                    prefix=args.prefix,
+                    read_only=not bool(args.read_write),
+                    auth_mode=args.auth_mode,
+                    iam_role_arn=args.iam_role_arn,
+                    kms_secret_ref=args.kms_secret_ref,
+                    idempotency_key=idem_key,
+                )
+            if s3a == "verify":
+                return client.verify_cluster_s3_mount(args.cluster_id, args.mount_id)
+            if s3a == "delete":
+                return client.delete_cluster_s3_mount(args.cluster_id, args.mount_id)
+        if args.action == "compute-nodes" and args.compute_nodes_action == "update":
+            cn_payload = _load_json_arg(None, file_path=args.spec_file, label="spec") if args.spec_file else {}
+            if args.cpu_nodes is not None:
+                cn_payload["cpuComputeNodes"] = int(args.cpu_nodes)
+            if args.cpu_arch is not None:
+                cn_payload["cpuArchitecture"] = args.cpu_arch
+            if args.cpu_machine_type is not None:
+                cn_payload["cpuMachineType"] = args.cpu_machine_type
+            if args.capacity_type is not None:
+                cn_payload["capacityType"] = args.capacity_type
+            if args.simulated_gpus_per_cpu_node is not None:
+                cn_payload["simulatedGpusPerCpuNode"] = int(args.simulated_gpus_per_cpu_node)
+            if args.kwok_nodes is not None:
+                cn_payload["kwokVirtualGpuNodes"] = int(args.kwok_nodes)
+            if args.simulated_gpus_per_kwok_node is not None:
+                cn_payload["simulatedGpusPerKwokNode"] = int(args.simulated_gpus_per_kwok_node)
+            if args.simulated_accelerator is not None:
+                cn_payload["simulatedAcceleratorType"] = args.simulated_accelerator
+            if args.physical_gpu_spot_nodes is not None:
+                cn_payload["physicalGpuSpotNodes"] = int(args.physical_gpu_spot_nodes)
+            return client.assign_cluster_compute_nodes(args.cluster_id, cn_payload, idempotency_key=idem_key)
+        if args.action == "self-heal":
+            if not args.confirm:
+                raise ValueError("SELF_HEAL_CONFIRMATION_REQUIRED: pass --confirm to dispatch hot-spare self-healing.")
+            return client.trigger_cluster_self_heal(
+                args.cluster_id,
+                faulted_unit_id=args.faulted_unit_id,
+                fault_trigger=args.fault_trigger,
+                idempotency_key=idem_key,
+            )
+        if args.action == "sla-reconcile":
+            sla_payload = _load_json_arg(None, file_path=args.spec_file, label="spec") if args.spec_file else {}
+            if args.environment is not None:
+                sla_payload["environment"] = args.environment
+            if args.escalation_threshold_seconds is not None:
+                sla_payload["escalationThresholdSeconds"] = int(args.escalation_threshold_seconds)
+            if args.emit_telemetry:
+                sla_payload["emitTelemetry"] = True
+            if args.no_canonical_presets:
+                sla_payload["includeCanonicalPresets"] = False
+            return client.reconcile_cluster_contract_delivery(args.cluster_id, sla_payload)
+        if args.action == "remittance" and args.remittance_action == "submit":
+            return client.submit_cluster_remittance_advice(
+                args.cluster_id,
+                bank_wire_reference=args.wire_ref,
+                invoice_id=args.invoice_id,
+                remitter_bank_name=args.bank_name,
+                remitted_amount_usd=args.amount_usd,
+                submitted_by=args.submitted_by,
+                idempotency_key=idem_key,
+            )
+        if args.action == "grafana":
+            ga = args.grafana_action
+            if ga == "get":
+                return client.get_cluster_grafana_observability(args.cluster_id)
+            if ga == "set":
+                return client.update_cluster_grafana_observability(
+                    args.cluster_id,
+                    public_grafana=args.public == "true",
+                )
+        if args.action == "swap-generation":
+            if not args.confirm:
+                raise ValueError("SWAP_GENERATION_CONFIRMATION_REQUIRED: pass --confirm to swap hardware generation.")
+            return client.swap_cluster_generation(
+                args.cluster_id,
+                target_accelerator=args.target_accelerator,
+                target_xpu_count=args.target_xpus,
+                elapsed_hours=args.elapsed_hours,
+                idempotency_key=idem_key,
+            )
+        if args.action == "manifests":
+            return client.get_cluster_manifests(args.cluster_id)
+        if args.action == "delete":
+            if not args.confirm:
+                raise ValueError("CLUSTER_DELETE_CONFIRMATION_REQUIRED: pass --confirm to decommission this cluster.")
+            return client.delete_cluster(args.cluster_id)
         if args.action == "validation":
             va = args.validation_action
             if va == "create":
