@@ -133,6 +133,25 @@ class _LocalForwardState:
         self.activation_requests: dict[str, dict[str, dict[str, Any]]] = {}
         self.cluster_validation_runs: dict[str, dict[str, dict[str, Any]]] = {}
         self.cluster_upgrades: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_ssh_keys: dict[str, dict[str, list[str]]] = {}
+        self.cluster_private_links: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_s3_mounts: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_grafana: dict[str, dict[str, bool]] = {}
+        self.cluster_remediation_policies: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_hardware_faults: dict[str, dict[str, list[dict[str, Any]]]] = {
+            "org_local_a": {
+                "clu_local_a_01": [
+                    {
+                        "incidentId": "hfi_local_a_xid79",
+                        "clusterId": "clu_local_a_01",
+                        "nodeName": "gpu-node-01",
+                        "bootId": "boot_local_01",
+                        "faultCode": "XID_79",
+                        "status": "awaiting_drain_approval",
+                    }
+                ]
+            }
+        }
 
     def authenticate(self, headers: Mapping[str, str]) -> dict[str, str] | None:
         auth = headers.get("Authorization") or headers.get("authorization") or ""
@@ -211,6 +230,309 @@ class _LocalForwardState:
     ) -> None:
         if idem_key:
             self.idempotency[(org_id, method, path, idem_key)] = (_canonical_hash(payload), status, dict(body))
+
+
+def _dispatch_cluster_day2(
+    state: _LocalForwardState,
+    *,
+    org_id: str,
+    is_admin: bool,
+    clu_id: str,
+    clu: dict[str, Any],
+    parts: list[str],
+    method: str,
+    query: dict[str, list[str]],
+    body: dict[str, Any],
+) -> tuple[int, Any] | None:
+    if len(parts) == 1 and method == "DELETE":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        removed = state.clusters.get(org_id, {}).pop(clu_id, None)
+        if removed is None:
+            return 404, {"detail": {"code": "CLUSTER_NOT_FOUND", "message": f"Cluster '{clu_id}' not found."}}
+        removed["status"] = "DEALLOCATED"
+        return 200, removed
+    if len(parts) == 2 and parts[1] == "ssh" and method == "GET":
+        keys = state.cluster_ssh_keys.get(org_id, {}).get(clu_id, [])
+        return 200, {
+            "clusterId": clu_id,
+            "enabled": bool(keys),
+            "keyCount": len(keys),
+            "publicKeys": list(keys),
+            "canManageKeys": is_admin,
+        }
+    if len(parts) == 3 and parts[1] == "ssh" and parts[2] == "keys" and method in {"PUT", "POST"}:
+        if not is_admin:
+            return 403, {"detail": "Only organization administrators can manage cluster SSH keys"}
+        kmap = state.cluster_ssh_keys.setdefault(org_id, {})
+        if method == "PUT":
+            kmap[clu_id] = list(body.get("publicKeys") or [])
+        else:
+            existing_keys = list(kmap.get(clu_id) or [])
+            pk = str(body.get("publicKey") or "")
+            if pk and pk not in existing_keys:
+                existing_keys.append(pk)
+            kmap[clu_id] = existing_keys
+        return 200, {
+            "clusterId": clu_id,
+            "enabled": bool(kmap[clu_id]),
+            "keyCount": len(kmap[clu_id]),
+            "publicKeys": list(kmap[clu_id]),
+            "canManageKeys": True,
+        }
+    if len(parts) == 2 and parts[1] == "node-access" and method == "PUT":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        if bool(body.get("nodeAdminEnabled")) and not bool(body.get("nodeAdminRiskAcknowledged")):
+            return 422, {"detail": "nodeAdminRiskAcknowledged must be true when enabling nodeAdminEnabled."}
+        level = (
+            "customer_node_admin"
+            if body.get("nodeAdminEnabled")
+            else "customer_ssh_nonroot"
+            if body.get("nodeRemoteAccessEnabled")
+            else "managed_no_ssh"
+        )
+        clu["nodeAccessLevel"] = level
+        clu["nodeRemoteAccessEnabled"] = bool(body.get("nodeRemoteAccessEnabled", False))
+        clu["nodeAdminEnabled"] = bool(body.get("nodeAdminEnabled", False))
+        clu["nodeRemoteAccessAuthorizedCidrs"] = body.get("nodeRemoteAccessAuthorizedCidrs")
+        clu["requiresReimageOnRelease"] = bool(body.get("nodeAdminEnabled", False))
+        return 200, clu
+    if len(parts) == 3 and parts[1] == "node-access" and parts[2] == "reimage-complete" and method == "POST":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        clu["nodeAccessLevel"] = "managed_no_ssh"
+        clu["nodeRemoteAccessEnabled"] = False
+        clu["nodeAdminEnabled"] = False
+        clu["nodeRemoteAccessAuthorizedCidrs"] = []
+        clu["requiresReimageOnRelease"] = False
+        clu["lastReimageWorkflowId"] = body.get("workflowId")
+        return 200, clu
+    if len(parts) >= 2 and parts[1] == "private-links":
+        plmap = state.cluster_private_links.setdefault(org_id, {})
+        if len(parts) == 2 and method == "GET":
+            links = [rec for rec in plmap.values() if rec["clusterId"] == clu_id]
+            return 200, {"privateLinks": links}
+        if len(parts) == 2 and method == "POST":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            lid = f"pl_{uuid.uuid4().hex[:8]}"
+            rec = {
+                "id": lid,
+                "clusterId": clu_id,
+                "connectivityType": body.get("connectivityType") or "aws_privatelink",
+                "customerCloudAccountId": body.get("customerCloudAccountId"),
+                "customerRegion": body.get("customerRegion") or "us-east-1",
+                "customerVpcOrNetwork": body.get("customerVpcOrNetwork"),
+                "allowedPrincipals": list(body.get("allowedPrincipals") or []),
+                "status": "PROVISIONED",
+                "verified": False,
+            }
+            plmap[lid] = rec
+            return 200, rec
+        if len(parts) < 3:
+            return 405, {"detail": "Method Not Allowed"}
+        lid = parts[2]
+        link_rec = plmap.get(lid)
+        if link_rec is None or link_rec["clusterId"] != clu_id:
+            return 404, {"detail": "private_link_not_found"}
+        if len(parts) == 4 and parts[3] == "verify" and method == "POST":
+            link_rec["verified"] = True
+            link_rec["status"] = "VERIFIED"
+            return 200, link_rec
+        if len(parts) == 3 and method == "DELETE":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            plmap.pop(lid, None)
+            return 200, {"id": lid, "clusterId": clu_id, "deleted": True}
+    if len(parts) >= 3 and parts[1] == "storage" and parts[2] == "s3-mounts":
+        s3map = state.cluster_s3_mounts.setdefault(org_id, {})
+        if len(parts) == 3 and method == "GET":
+            mounts = [m for m in s3map.values() if m["clusterId"] == clu_id]
+            return 200, {"mounts": mounts}
+        if len(parts) == 3 and method == "POST":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            mid = f"mnt_{uuid.uuid4().hex[:8]}"
+            mrec = {
+                "id": mid,
+                "clusterId": clu_id,
+                "mountName": body.get("mountName"),
+                "providerType": body.get("providerType") or "aws_s3",
+                "bucketName": body.get("bucketName"),
+                "region": body.get("region") or "us-east-1",
+                "endpointUrl": body.get("endpointUrl"),
+                "prefix": body.get("prefix") or "",
+                "readOnly": bool(body.get("readOnly", True)),
+                "authMode": body.get("authMode") or "aws_iam_role_sts",
+                "status": "MOUNTED",
+                "verified": False,
+            }
+            s3map[mid] = mrec
+            return 200, mrec
+        if len(parts) < 4:
+            return 405, {"detail": "Method Not Allowed"}
+        mid = parts[3]
+        existing_mount = s3map.get(mid)
+        if existing_mount is None or existing_mount["clusterId"] != clu_id:
+            return 404, {"detail": "s3_mount_not_found"}
+        if len(parts) == 5 and parts[4] == "verify" and method == "POST":
+            existing_mount["verified"] = True
+            existing_mount["status"] = "VERIFIED"
+            return 200, existing_mount
+        if len(parts) == 4 and method == "DELETE":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            s3map.pop(mid, None)
+            return 200, {"id": mid, "clusterId": clu_id, "deleted": True}
+    if len(parts) == 3 and parts[1] == "lustre" and parts[2] == "resize" and method == "POST":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        new_gib = int(body.get("newCapacityGib") or 0)
+        if new_gib < 250:
+            return 422, {"detail": "newCapacityGib must be >= 250"}
+        clu["lustreEnabled"] = True
+        clu.setdefault("lustre", {})["capacityGib"] = new_gib
+        if body.get("requestedTierMbpsPerTib") is not None:
+            clu["lustre"]["tierMbpsPerTib"] = int(body["requestedTierMbpsPerTib"])
+        return 200, clu
+    if len(parts) == 3 and parts[1] == "upgrade" and parts[2] == "converge-gpu-nodes" and method == "POST":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        op_id = f"upg_op_{uuid.uuid4().hex[:8]}"
+        conv_rec = {
+            "operationId": op_id,
+            "clusterId": clu_id,
+            "status": "SUCCEEDED",
+            "disruptionMode": body.get("disruptionMode") or "checkpoint_gated_maintenance_window",
+            "soakDurationSeconds": int(body.get("soakDurationSeconds") or 3600),
+        }
+        state.cluster_upgrades.setdefault(org_id, {})[op_id] = conv_rec
+        return 200, conv_rec
+    if len(parts) == 2 and parts[1] == "compute-nodes" and method == "POST":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        prev_cn = dict(clu.get("computeNodes") or {})
+        defaults: dict[str, Any] = {
+            "cpuComputeNodes": 4,
+            "cpuArchitecture": None,
+            "cpuMachineType": None,
+            "capacityType": "spot",
+            "simulatedGpusPerCpuNode": 64,
+            "kwokVirtualGpuNodes": 125,
+            "simulatedGpusPerKwokNode": 64,
+            "simulatedAcceleratorType": "b200",
+            "physicalGpuSpotNodes": 0,
+        }
+        merged_cn = {**defaults, **prev_cn}
+        for key in defaults:
+            if key in body and body[key] is not None:
+                merged_cn[key] = body[key]
+        clu["computeNodes"] = merged_cn
+        return 200, clu
+    if len(parts) == 2 and parts[1] == "self-heal" and method == "POST":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        return 200, {
+            "clusterId": clu_id,
+            "status": "SELF_HEALED",
+            "faultedUnitId": body.get("faultedUnitId") or "gpu-unit-01",
+            "faultTrigger": body.get("faultTrigger") or "DCGM_FI_DEV_XID_ERRORS=79",
+            "replacementUnitId": f"spare_{uuid.uuid4().hex[:6]}",
+        }
+    if len(parts) == 3 and parts[1] == "contract-delivery" and parts[2] == "reconcile" and method == "POST":
+        return 200, {
+            "clusterId": clu_id,
+            "environment": body.get("environment") or "test",
+            "drifted": False,
+            "escalationTriggered": False,
+            "includeCanonicalPresets": bool(body.get("includeCanonicalPresets", True)),
+        }
+    if len(parts) == 3 and parts[1] == "prepayment" and parts[2] == "remittance-advice" and method == "POST":
+        clu["status"] = "PREPAYMENT_VERIFICATION_PENDING"
+        clu["canStageControlPlane"] = True
+        clu["bankWireReference"] = body.get("bankWireReference")
+        return 200, clu
+    if len(parts) == 3 and parts[1] == "observability" and parts[2] == "grafana":
+        gmap = state.cluster_grafana.setdefault(org_id, {})
+        if method == "GET":
+            pub = bool(gmap.get(clu_id, False))
+            return 200, {
+                "publicGrafana": pub,
+                "status": "ready" if pub else "off",
+                "url": f"https://grafana.example.test/{clu_id}" if pub else None,
+                "canManage": is_admin,
+            }
+        if method == "PATCH":
+            if not is_admin:
+                return 403, {"detail": "Only active organization owners and administrators can manage Grafana"}
+            pub = bool(body.get("publicGrafana", False))
+            gmap[clu_id] = pub
+            return 200, {
+                "publicGrafana": pub,
+                "status": "ready" if pub else "off",
+                "url": f"https://grafana.example.test/{clu_id}" if pub else None,
+                "canManage": True,
+            }
+    if len(parts) == 2 and parts[1] == "swap-generation" and method == "POST":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        clu["acceleratorType"] = str(body.get("targetAccelerator") or clu.get("acceleratorType") or "b200")
+        if body.get("targetXpuCount") is not None:
+            clu["requestedXpus"] = int(body["targetXpuCount"])
+        return 200, clu
+    if len(parts) == 2 and parts[1] == "manifests" and method == "GET":
+        return 200, {
+            "clusterId": clu_id,
+            "manifests": [{"kind": "Namespace", "name": f"tenant-{clu_id}"}],
+        }
+    if len(parts) == 2 and parts[1] == "hardware-faults" and method == "GET":
+        incidents = list(state.cluster_hardware_faults.get(org_id, {}).get(clu_id, []))
+        status_vals = query.get("status") or []
+        status_f = status_vals[0] if status_vals else None
+        if status_f:
+            incidents = [i for i in incidents if i.get("status") == status_f]
+        return 200, {"clusterId": clu_id, "incidents": incidents, "count": len(incidents)}
+    if len(parts) == 4 and parts[1] == "hardware-faults" and parts[3] == "approve-drain" and method == "POST":
+        if not is_admin:
+            return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+        incidents = state.cluster_hardware_faults.get(org_id, {}).get(clu_id, [])
+        inc = next((i for i in incidents if i.get("incidentId") == parts[2]), None)
+        if inc is None:
+            return 404, {"detail": "hardware_fault_incident_not_found"}
+        inc["status"] = "drain_approved"
+        inc["approvedBootId"] = body.get("bootId")
+        inc["approvalReason"] = body.get("reason") or ""
+        return 200, inc
+    if len(parts) == 2 and parts[1] == "remediation-policy":
+        rpmap = state.cluster_remediation_policies.setdefault(org_id, {})
+        if method == "GET":
+            return 200, rpmap.get(
+                clu_id,
+                {
+                    "clusterId": clu_id,
+                    "mode": "notify_only",
+                    "fleetCircuitBreakerPct": 20.0,
+                    "repeatFaultWindowHours": 72,
+                    "repeatFaultMaxCount": 2,
+                    "idleGraceSeconds": 60,
+                },
+            )
+        if method == "PUT":
+            if not is_admin:
+                return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+            rec_rp = {
+                "clusterId": clu_id,
+                "mode": body.get("mode") or "notify_only",
+                "fleetCircuitBreakerPct": float(body.get("fleetCircuitBreakerPct", 20.0)),
+                "repeatFaultWindowHours": int(body.get("repeatFaultWindowHours", 72)),
+                "repeatFaultMaxCount": int(body.get("repeatFaultMaxCount", 2)),
+                "idleGraceSeconds": int(body.get("idleGraceSeconds", 60)),
+                "customerOptInReceiptId": body.get("customerOptInReceiptId"),
+            }
+            rpmap[clu_id] = rec_rp
+            return 200, rec_rp
+    return None
 
 
 def _dispatch(
@@ -891,6 +1213,18 @@ def _dispatch(
         }
 
     # --- Clusters, Managed Add-Ons, Validation Runs, Upgrades & Delegations ---
+    if path == "/v1/clusters/storage-availability" and method == "GET":
+        reg = (query.get("region") or ["us-central1"])[0]
+        acc = (query.get("acceleratorType") or ["b200"])[0]
+        t1 = ((query.get("tier1NetworkingEnabled") or ["false"])[0]).lower() == "true"
+        return 200, {
+            "region": reg,
+            "acceleratorType": acc,
+            "tier1NetworkingEnabled": t1,
+            "lustreEnabled": True,
+            "regionalCells": [{"cellId": "c01", "env": "test", "region": reg, "providerKind": "gcp_gke"}],
+            "tiers": ["rapid_zonal_elastic", "s3_posix_low_cost", "shared_zonal_lustre", "dedicated_spine_lustre"],
+        }
     if path == "/v1/clusters":
         cmap = state.clusters.setdefault(org_id, {})
         if method == "GET":
@@ -929,6 +1263,19 @@ def _dispatch(
             return 404, {"detail": {"code": "CLUSTER_NOT_FOUND", "message": f"Cluster '{clu_id}' not found."}}
         if len(parts) == 1 and method == "GET":
             return 200, clu
+        day2_res = _dispatch_cluster_day2(
+            state,
+            org_id=org_id,
+            is_admin=is_admin,
+            clu_id=clu_id,
+            clu=clu,
+            parts=parts,
+            method=method,
+            query=query,
+            body=body,
+        )
+        if day2_res is not None:
+            return day2_res
         if len(parts) == 2 and parts[1] == "storage" and method in {"PATCH", "POST"}:
             if not is_admin:
                 return 403, {"detail": "Organization owner or admin role is required for cluster administration."}

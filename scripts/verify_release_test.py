@@ -22,6 +22,7 @@ CHECKS = (
     (("architect", "workspace"), "plans"),
     (("reimaginer", "workspace"), "engagements"),
     (("clusters", "list"), "clusters"),
+    (("clusters", "storage", "availability"), "regionalCells"),
 )
 
 

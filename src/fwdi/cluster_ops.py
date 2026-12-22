@@ -14,8 +14,10 @@ Covers:
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import http.server
+import ipaddress
 import json
 import math
 import os
@@ -2061,3 +2063,438 @@ def build_remediation_policy_payload(
         "customerOptInReceiptId": cleaned_receipt_id,
     }
     return encoded_cluster_id, payload
+
+
+# --- Dedicated AI Cluster Day-2 Maintenance & Implementation Validators (FCLI-25 / ENG-9760) ---
+
+VALID_S3_MOUNT_PROVIDERS: tuple[str, ...] = (
+    "aws_s3",
+    "cloudflare_r2",
+    "gcs_s3_hmac",
+    "minio_s3",
+    "wasabi_s3",
+)
+VALID_S3_MOUNT_AUTH_MODES: tuple[str, ...] = (
+    "aws_iam_role_sts",
+    "kms_secret_ref",
+)
+VALID_PRIVATE_LINK_TYPES: tuple[str, ...] = (
+    "aws_privatelink",
+    "gcp_psc",
+    "aws_gcp_cross_cloud_vpn",
+)
+VALID_GPU_CONVERGENCE_MODES: tuple[str, ...] = (
+    "checkpoint_gated_maintenance_window",
+    "hitless_inference_blue_green",
+)
+
+
+def validate_cluster_id(cluster_id: str) -> str:
+    """Validate ``cluster_id`` fail-closed (including sovereign exclusion) and return URL-quoted segment."""
+    if not isinstance(cluster_id, str) or not cluster_id.strip():
+        raise ValueError("INVALID_CLUSTER_ID: cluster_id must be a non-empty string.")
+    if _has_control_chars(cluster_id):
+        raise ValueError("INVALID_CLUSTER_ID: cluster_id must not contain control characters.")
+    cleaned = cluster_id.strip()
+    if len(cleaned) > _MAX_CLUSTER_PATH_SEGMENT_LEN:
+        raise ValueError(
+            f"INVALID_CLUSTER_ID: cluster_id exceeds maximum length of {_MAX_CLUSTER_PATH_SEGMENT_LEN} characters."
+        )
+    if cleaned in {".", ".."} or "/" in cleaned or "\\" in cleaned:
+        raise ValueError("INVALID_CLUSTER_ID: cluster_id must be a single safe path segment.")
+    if _matches_hashed_identifier(cleaned, _EXCLUDED_SOVEREIGN_TOKEN_SHA256):
+        raise ValueError(
+            "SOVEREIGN_ACCOUNT_EXCLUDED: automated Dedicated AI Cluster Day-2 mutations are permanently "
+            "excluded for sovereign customer accounts and clusters."
+        )
+    return urllib.parse.quote(cleaned, safe="")
+
+
+def validate_cluster_resource_id(resource_id: str, *, field_name: str = "resource_id") -> str:
+    """Validate a cluster child resource ID (mount_id, link_id, etc.) fail-closed and return URL-quoted segment."""
+    code = f"INVALID_{field_name.upper()}"
+    if not isinstance(resource_id, str) or not resource_id.strip():
+        raise ValueError(f"{code}: {field_name} must be a non-empty string.")
+    if _has_control_chars(resource_id):
+        raise ValueError(f"{code}: {field_name} must not contain control characters.")
+    cleaned = resource_id.strip()
+    if len(cleaned) > _MAX_CLUSTER_PATH_SEGMENT_LEN:
+        raise ValueError(f"{code}: {field_name} exceeds maximum length of {_MAX_CLUSTER_PATH_SEGMENT_LEN} characters.")
+    if cleaned in {".", ".."} or "/" in cleaned or "\\" in cleaned:
+        raise ValueError(f"{code}: {field_name} must be a single safe path segment.")
+    return urllib.parse.quote(cleaned, safe="")
+
+
+_ALLOWED_SSH_KEY_TYPES: frozenset[str] = frozenset(
+    {
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "sk-ssh-ed25519@openssh.com",
+        "sk-ecdsa-sha2-nistp256@openssh.com",
+    }
+)
+
+
+def _clean_ssh_public_key(key: str) -> str:
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("INVALID_SSH_PUBLIC_KEY: public key must be a non-empty string.")
+    if "-----BEGIN" in key.upper() or "PRIVATE KEY" in key.upper():
+        raise ValueError(
+            "SSH_PRIVATE_KEY_REJECTED: detected PEM/private-key material; provide only OpenSSH public keys (.pub)."
+        )
+    cleaned = key.strip()
+    if _has_control_chars(cleaned) or "\n" in cleaned or "\r" in cleaned:
+        raise ValueError("INVALID_SSH_PUBLIC_KEY: public key must be a single line without control characters.")
+    if len(cleaned) > 8192:
+        raise ValueError("INVALID_SSH_PUBLIC_KEY: public key exceeds maximum length of 8192 characters.")
+    parts = cleaned.split()
+    if len(parts) < 2 or parts[0] not in _ALLOWED_SSH_KEY_TYPES:
+        raise ValueError(
+            f"INVALID_SSH_PUBLIC_KEY: expected an OpenSSH public key starting with one of: "
+            f"{', '.join(sorted(_ALLOWED_SSH_KEY_TYPES))}."
+        )
+    try:
+        decoded = base64.b64decode(parts[1].encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
+        raise ValueError("INVALID_SSH_PUBLIC_KEY: public key payload is not valid base64.") from exc
+    if len(decoded) < 16:
+        raise ValueError("INVALID_SSH_PUBLIC_KEY: decoded OpenSSH public key blob is too short.")
+    return cleaned
+
+
+def build_ssh_keys_payload(public_keys: Sequence[str]) -> dict[str, Any]:
+    """Validate and build the request body for ``PUT /v1/clusters/{cluster_id}/ssh/keys``."""
+    if isinstance(public_keys, (str, bytes)):
+        raise ValueError("INVALID_SSH_PUBLIC_KEYS: public_keys must be a sequence of SSH public key strings.")
+    cleaned = [_clean_ssh_public_key(k) for k in public_keys]
+    if len(cleaned) > 50:
+        raise ValueError("INVALID_SSH_PUBLIC_KEYS: at most 50 SSH public keys may be configured per cluster.")
+    return {"publicKeys": cleaned}
+
+
+def build_add_ssh_key_payload(public_key: str) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/ssh/keys``."""
+    return {"publicKey": _clean_ssh_public_key(public_key)}
+
+
+def build_node_access_payload(
+    *,
+    node_remote_access_enabled: bool,
+    node_admin_enabled: bool = False,
+    node_admin_risk_acknowledged: bool = False,
+    authorized_cidrs: Sequence[str] | None = None,
+    reimage_workflow_requested: bool = False,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``PUT /v1/clusters/{cluster_id}/node-access``."""
+    for name, val in (
+        ("node_remote_access_enabled", node_remote_access_enabled),
+        ("node_admin_enabled", node_admin_enabled),
+        ("node_admin_risk_acknowledged", node_admin_risk_acknowledged),
+        ("reimage_workflow_requested", reimage_workflow_requested),
+    ):
+        if not isinstance(val, bool):
+            raise ValueError(f"INVALID_NODE_ACCESS: {name} must be a boolean.")
+    if node_admin_enabled and not node_remote_access_enabled:
+        raise ValueError(
+            "NODE_ADMIN_REQUIRES_REMOTE_ACCESS: node_remote_access_enabled must be True "
+            "when enabling Level-2 Node Admin."
+        )
+    if node_admin_enabled and not node_admin_risk_acknowledged:
+        raise ValueError(
+            "NODE_ADMIN_RISK_ACK_REQUIRED: enabling Level-2 Node Admin (root/sudo) requires "
+            "node_admin_risk_acknowledged=True (--acknowledge-risk)."
+        )
+    cleaned_cidrs: list[str] | None = None
+    if authorized_cidrs is not None:
+        if isinstance(authorized_cidrs, (str, bytes)):
+            raise ValueError("INVALID_NODE_ACCESS: authorized_cidrs must be a sequence of CIDR strings.")
+        cleaned_cidrs = []
+        for cidr in authorized_cidrs:
+            if not isinstance(cidr, str) or not cidr.strip() or _has_control_chars(cidr):
+                raise ValueError(f"INVALID_NODE_ACCESS_CIDR: invalid CIDR entry {cidr!r}.")
+            try:
+                network = ipaddress.ip_network(cidr.strip(), strict=False)
+            except ValueError as exc:
+                raise ValueError(f"INVALID_NODE_ACCESS_CIDR: malformed CIDR {cidr!r}: {exc}") from exc
+            cleaned_cidrs.append(str(network))
+    return {
+        "nodeRemoteAccessEnabled": node_remote_access_enabled,
+        "nodeAdminEnabled": node_admin_enabled,
+        "nodeAdminRiskAcknowledged": node_admin_risk_acknowledged,
+        "nodeRemoteAccessAuthorizedCidrs": cleaned_cidrs,
+        "reimageWorkflowRequested": reimage_workflow_requested,
+    }
+
+
+def build_node_access_reimage_payload(
+    *,
+    workflow_id: str,
+    hardware_erase_evidence: Mapping[str, Any],
+    provider_reimage_evidence: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/node-access/reimage-complete``."""
+    if not isinstance(workflow_id, str) or not workflow_id.strip() or _has_control_chars(workflow_id):
+        raise ValueError("INVALID_WORKFLOW_ID: workflow_id must be a non-empty string without control characters.")
+    cleaned_wf = workflow_id.strip()
+    if len(cleaned_wf) > 128:
+        raise ValueError("INVALID_WORKFLOW_ID: workflow_id exceeds maximum length of 128 characters.")
+    if not isinstance(hardware_erase_evidence, Mapping) or not hardware_erase_evidence:
+        raise ValueError("INVALID_HARDWARE_ERASE_EVIDENCE: hardware_erase_evidence must be a non-empty object.")
+    payload: dict[str, Any] = {
+        "workflowId": cleaned_wf,
+        "hardwareEraseEvidence": dict(hardware_erase_evidence),
+    }
+    if provider_reimage_evidence is not None:
+        if not isinstance(provider_reimage_evidence, Mapping):
+            raise ValueError("INVALID_PROVIDER_REIMAGE_EVIDENCE: provider_reimage_evidence must be a JSON object.")
+        payload["providerReimageEvidence"] = dict(provider_reimage_evidence)
+    return payload
+
+
+def build_s3_mount_payload(
+    *,
+    mount_name: str,
+    bucket_name: str,
+    provider_type: str = "aws_s3",
+    region: str = "us-east-1",
+    endpoint_url: str | None = None,
+    prefix: str = "",
+    read_only: bool = True,
+    auth_mode: str = "aws_iam_role_sts",
+    iam_role_arn: str | None = None,
+    kms_secret_ref: str | None = None,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/storage/s3-mounts``."""
+    if not isinstance(mount_name, str) or len(mount_name.strip()) < 2 or len(mount_name.strip()) > 64:
+        raise ValueError("INVALID_MOUNT_NAME: mount_name must be 2..64 characters.")
+    if _has_control_chars(mount_name):
+        raise ValueError("INVALID_MOUNT_NAME: mount_name must not contain control characters.")
+    if not isinstance(bucket_name, str) or len(bucket_name.strip()) < 3 or len(bucket_name.strip()) > 128:
+        raise ValueError("INVALID_BUCKET_NAME: bucket_name must be 3..128 characters.")
+    if _has_control_chars(bucket_name):
+        raise ValueError("INVALID_BUCKET_NAME: bucket_name must not contain control characters.")
+    if provider_type not in VALID_S3_MOUNT_PROVIDERS:
+        raise ValueError(
+            f"INVALID_PROVIDER_TYPE: unsupported provider_type {provider_type!r}; "
+            f"expected one of: {', '.join(VALID_S3_MOUNT_PROVIDERS)}."
+        )
+    if auth_mode not in VALID_S3_MOUNT_AUTH_MODES:
+        raise ValueError(
+            f"INVALID_AUTH_MODE: unsupported auth_mode {auth_mode!r}; "
+            f"expected one of: {', '.join(VALID_S3_MOUNT_AUTH_MODES)}."
+        )
+    if not isinstance(region, str) or not region.strip() or _has_control_chars(region):
+        raise ValueError("INVALID_REGION: region must be a non-empty string.")
+    if not isinstance(prefix, str) or _has_control_chars(prefix):
+        raise ValueError("INVALID_PREFIX: prefix must be a string without control characters.")
+    if not isinstance(read_only, bool):
+        raise ValueError("INVALID_READ_ONLY: read_only must be a boolean.")
+    cleaned_iam_role = iam_role_arn.strip() if isinstance(iam_role_arn, str) and iam_role_arn.strip() else None
+    cleaned_kms_ref = kms_secret_ref.strip() if isinstance(kms_secret_ref, str) and kms_secret_ref.strip() else None
+    if auth_mode == "aws_iam_role_sts" and cleaned_kms_ref is not None:
+        raise ValueError("S3_MOUNT_AUTH_MISMATCH: kms_secret_ref cannot be used with auth_mode='aws_iam_role_sts'.")
+    if auth_mode == "kms_secret_ref":
+        if cleaned_iam_role is not None:
+            raise ValueError("S3_MOUNT_AUTH_MISMATCH: iam_role_arn cannot be used with auth_mode='kms_secret_ref'.")
+        if cleaned_kms_ref is None:
+            raise ValueError("S3_MOUNT_KMS_SECRET_REQUIRED: auth_mode='kms_secret_ref' requires --kms-secret-ref.")
+    payload: dict[str, Any] = {
+        "mountName": mount_name.strip(),
+        "providerType": provider_type,
+        "bucketName": bucket_name.strip(),
+        "region": region.strip(),
+        "endpointUrl": endpoint_url.strip() if isinstance(endpoint_url, str) and endpoint_url.strip() else None,
+        "prefix": prefix,
+        "readOnly": read_only,
+        "authMode": auth_mode,
+        "iamRoleArn": cleaned_iam_role,
+        "kmsSecretRef": cleaned_kms_ref,
+    }
+    return payload
+
+
+def build_private_link_payload(
+    *,
+    connectivity_type: str = "aws_privatelink",
+    customer_cloud_account_id: str,
+    customer_vpc_or_network: str,
+    customer_region: str = "us-east-1",
+    allowed_principals: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/private-links``."""
+    if connectivity_type not in VALID_PRIVATE_LINK_TYPES:
+        raise ValueError(
+            f"INVALID_CONNECTIVITY_TYPE: unsupported connectivity_type {connectivity_type!r}; "
+            f"expected one of: {', '.join(VALID_PRIVATE_LINK_TYPES)}."
+        )
+    if (
+        not isinstance(customer_cloud_account_id, str)
+        or len(customer_cloud_account_id.strip()) < 3
+        or len(customer_cloud_account_id.strip()) > 128
+        or _has_control_chars(customer_cloud_account_id)
+    ):
+        raise ValueError("INVALID_CLOUD_ACCOUNT_ID: customer_cloud_account_id must be 3..128 characters.")
+    if _matches_hashed_identifier(customer_cloud_account_id.strip(), _EXCLUDED_SOVEREIGN_TOKEN_SHA256):
+        raise ValueError(
+            "SOVEREIGN_ACCOUNT_EXCLUDED: PrivateLink/PSC provisioning cannot target an excluded sovereign account."
+        )
+    if (
+        not isinstance(customer_vpc_or_network, str)
+        or len(customer_vpc_or_network.strip()) < 3
+        or len(customer_vpc_or_network.strip()) > 256
+        or _has_control_chars(customer_vpc_or_network)
+    ):
+        raise ValueError("INVALID_VPC_OR_NETWORK: customer_vpc_or_network must be 3..256 characters.")
+    if (
+        not isinstance(customer_region, str)
+        or len(customer_region.strip()) < 2
+        or len(customer_region.strip()) > 64
+        or _has_control_chars(customer_region)
+    ):
+        raise ValueError("INVALID_CUSTOMER_REGION: customer_region must be 2..64 characters.")
+    principals: list[str] = []
+    if allowed_principals is not None:
+        if isinstance(allowed_principals, (str, bytes)):
+            raise ValueError("INVALID_ALLOWED_PRINCIPALS: allowed_principals must be a sequence of strings.")
+        for item in allowed_principals:
+            if not isinstance(item, str) or not item.strip() or _has_control_chars(item):
+                raise ValueError(f"INVALID_ALLOWED_PRINCIPALS: invalid principal {item!r}.")
+            principals.append(item.strip())
+    return {
+        "connectivityType": connectivity_type,
+        "customerCloudAccountId": customer_cloud_account_id.strip(),
+        "customerRegion": customer_region.strip(),
+        "customerVpcOrNetwork": customer_vpc_or_network.strip(),
+        "allowedPrincipals": principals,
+    }
+
+
+def build_lustre_resize_payload(
+    *,
+    new_capacity_gib: int,
+    requested_tier_mbps_per_tib: int | None = None,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/lustre/resize``."""
+    if isinstance(new_capacity_gib, bool) or not isinstance(new_capacity_gib, int) or new_capacity_gib < 250:
+        raise ValueError("INVALID_LUSTRE_CAPACITY_GIB: new_capacity_gib must be an integer >= 250.")
+    if requested_tier_mbps_per_tib is not None and (
+        isinstance(requested_tier_mbps_per_tib, bool)
+        or not isinstance(requested_tier_mbps_per_tib, int)
+        or requested_tier_mbps_per_tib <= 0
+    ):
+        raise ValueError("INVALID_LUSTRE_TIER_MBPS: requested_tier_mbps_per_tib must be a positive integer.")
+    payload: dict[str, Any] = {"newCapacityGib": int(new_capacity_gib)}
+    if requested_tier_mbps_per_tib is not None:
+        payload["requestedTierMbpsPerTib"] = int(requested_tier_mbps_per_tib)
+    return payload
+
+
+def build_converge_gpu_nodes_payload(
+    *,
+    disruption_mode: str = "checkpoint_gated_maintenance_window",
+    soak_duration_seconds: int = 3600,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/upgrade/converge-gpu-nodes``."""
+    if disruption_mode not in VALID_GPU_CONVERGENCE_MODES:
+        raise ValueError(
+            f"INVALID_DISRUPTION_MODE: unsupported disruption_mode {disruption_mode!r}; "
+            f"expected one of: {', '.join(VALID_GPU_CONVERGENCE_MODES)}."
+        )
+    if (
+        isinstance(soak_duration_seconds, bool)
+        or not isinstance(soak_duration_seconds, int)
+        or soak_duration_seconds < 60
+        or soak_duration_seconds > 86400
+    ):
+        raise ValueError("INVALID_SOAK_DURATION_SECONDS: soak_duration_seconds must be an integer in [60, 86400].")
+    return {
+        "disruptionMode": disruption_mode,
+        "soakDurationSeconds": int(soak_duration_seconds),
+    }
+
+
+def build_self_heal_payload(
+    *,
+    faulted_unit_id: str | None = None,
+    fault_trigger: str = "DCGM_FI_DEV_XID_ERRORS=79",
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/self-heal``."""
+    if not isinstance(fault_trigger, str) or not fault_trigger.strip() or _has_control_chars(fault_trigger):
+        raise ValueError("INVALID_FAULT_TRIGGER: fault_trigger must be a non-empty string without control characters.")
+    cleaned_unit: str | None = None
+    if faulted_unit_id is not None:
+        if not isinstance(faulted_unit_id, str) or _has_control_chars(faulted_unit_id):
+            raise ValueError("INVALID_FAULTED_UNIT_ID: faulted_unit_id must be a string without control characters.")
+        if faulted_unit_id.strip():
+            cleaned_unit = faulted_unit_id.strip()
+    return {
+        "faultedUnitId": cleaned_unit,
+        "faultTrigger": fault_trigger.strip(),
+    }
+
+
+def build_remittance_advice_payload(
+    *,
+    bank_wire_reference: str,
+    invoice_id: str | None = None,
+    remitter_bank_name: str | None = None,
+    remitted_amount_usd: float | None = None,
+    submitted_by: str | None = None,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/prepayment/remittance-advice``."""
+    if (
+        not isinstance(bank_wire_reference, str)
+        or len(bank_wire_reference.strip()) < 3
+        or len(bank_wire_reference.strip()) > 128
+        or _has_control_chars(bank_wire_reference)
+    ):
+        raise ValueError("INVALID_BANK_WIRE_REFERENCE: bank_wire_reference must be 3..128 characters.")
+    if remitted_amount_usd is not None and (
+        isinstance(remitted_amount_usd, bool)
+        or not isinstance(remitted_amount_usd, (int, float))
+        or not math.isfinite(float(remitted_amount_usd))
+        or float(remitted_amount_usd) <= 0.0
+    ):
+        raise ValueError("INVALID_REMITTED_AMOUNT_USD: remitted_amount_usd must be a finite number > 0.")
+    payload: dict[str, Any] = {
+        "bankWireReference": bank_wire_reference.strip(),
+        "invoiceId": invoice_id.strip() if isinstance(invoice_id, str) and invoice_id.strip() else None,
+        "remitterBankName": (
+            remitter_bank_name.strip() if isinstance(remitter_bank_name, str) and remitter_bank_name.strip() else None
+        ),
+        "remittedAmountUsd": float(remitted_amount_usd) if remitted_amount_usd is not None else None,
+        "submittedBy": submitted_by.strip() if isinstance(submitted_by, str) and submitted_by.strip() else None,
+    }
+    return payload
+
+
+def build_swap_generation_payload(
+    *,
+    target_accelerator: str,
+    target_xpu_count: int | None = None,
+    elapsed_hours: int | None = None,
+) -> dict[str, Any]:
+    """Validate and build the request body for ``POST /v1/clusters/{cluster_id}/swap-generation``."""
+    if (
+        not isinstance(target_accelerator, str)
+        or not target_accelerator.strip()
+        or _has_control_chars(target_accelerator)
+    ):
+        raise ValueError("INVALID_TARGET_ACCELERATOR: target_accelerator must be a non-empty string.")
+    if target_xpu_count is not None and (
+        isinstance(target_xpu_count, bool) or not isinstance(target_xpu_count, int) or target_xpu_count < 4
+    ):
+        raise ValueError("INVALID_TARGET_XPU_COUNT: target_xpu_count must be an integer >= 4.")
+    if elapsed_hours is not None and (
+        isinstance(elapsed_hours, bool) or not isinstance(elapsed_hours, int) or elapsed_hours < 0
+    ):
+        raise ValueError("INVALID_ELAPSED_HOURS: elapsed_hours must be an integer >= 0.")
+    payload: dict[str, Any] = {"targetAccelerator": target_accelerator.strip()}
+    if target_xpu_count is not None:
+        payload["targetXpuCount"] = int(target_xpu_count)
+    if elapsed_hours is not None:
+        payload["elapsedHours"] = int(elapsed_hours)
+    return payload
