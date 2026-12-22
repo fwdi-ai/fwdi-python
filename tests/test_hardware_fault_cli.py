@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+import fwdi.cluster_ops as cluster_ops_mod
 from fwdi import (
     CUSTOMER_WORKFLOW_INVENTORY,
     AsyncForwardClient,
@@ -22,10 +24,11 @@ from fwdi import (
 )
 from fwdi.cli import _resolve_client, build_parser
 
-# Construct protected identifier fixtures dynamically so no customer identifiers appear verbatim in OSS source.
-_EXCLUDED_SOVEREIGN_CLUSTER_ID = "-".join(("ent", "c050"))
-_EXCLUDED_SOVEREIGN_ACCOUNT_ID = "".join(("2135", "9869", "6081"))
-_OPT_IN_GATED_CLUSTER_ID = "-".join(("lc", "private", "v2"))
+# Purely synthetic fixture identifiers; exclusion/opt-in hash maps are monkeypatched per test
+# so zero customer or account identifiers exist in OSS source or published sdists.
+_EXCLUDED_SOVEREIGN_CLUSTER_ID = "sov-synthetic-cluster-01"
+_EXCLUDED_SOVEREIGN_ACCOUNT_ID = "000111222333"
+_OPT_IN_GATED_CLUSTER_ID = "optin-synthetic-cluster-01"
 
 
 def test_sync_client_all_four_hardware_fault_and_remediation_endpoints() -> None:
@@ -264,7 +267,17 @@ def test_url_path_escaping_for_cluster_id_and_incident_id_across_all_endpoints()
 def test_fail_closed_sovereign_cluster_and_account_rejection_sync_async_and_cli(
     excluded_cluster_id: str,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    synthetic_sovereign_hashes: dict[int, frozenset[str]] = {
+        len(_EXCLUDED_SOVEREIGN_CLUSTER_ID): frozenset(
+            {hashlib.sha256(_EXCLUDED_SOVEREIGN_CLUSTER_ID.encode("utf-8")).hexdigest()}
+        ),
+        len(_EXCLUDED_SOVEREIGN_ACCOUNT_ID): frozenset(
+            {hashlib.sha256(_EXCLUDED_SOVEREIGN_ACCOUNT_ID.encode("utf-8")).hexdigest()}
+        ),
+    }
+    monkeypatch.setattr(cluster_ops_mod, "_EXCLUDED_SOVEREIGN_TOKEN_SHA256", synthetic_sovereign_hashes)
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -329,7 +342,14 @@ def test_fail_closed_sovereign_cluster_and_account_rejection_sync_async_and_cli(
 
 def test_fail_closed_opt_in_gated_cluster_remediation_policy_validation(
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    synthetic_opt_in_hashes: dict[int, frozenset[str]] = {
+        len(_OPT_IN_GATED_CLUSTER_ID): frozenset(
+            {hashlib.sha256(_OPT_IN_GATED_CLUSTER_ID.encode("utf-8")).hexdigest()}
+        ),
+    }
+    monkeypatch.setattr(cluster_ops_mod, "_OPT_IN_REQUIRED_CLUSTER_SHA256", synthetic_opt_in_hashes)
     calls: list[tuple[str, bytes, dict[str, Any] | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -381,7 +401,7 @@ def test_fail_closed_opt_in_gated_cluster_remediation_policy_validation(
         # Staying in notify_only, reading ledger/policy, and approving L2 drain are all allowed.
         client.list_hardware_faults(_OPT_IN_GATED_CLUSTER_ID)
         client.get_remediation_policy(_OPT_IN_GATED_CLUSTER_ID)
-        client.approve_hardware_fault_drain(_OPT_IN_GATED_CLUSTER_ID, "inc_01", boot_id="boot-lc-01")
+        client.approve_hardware_fault_drain(_OPT_IN_GATED_CLUSTER_ID, "inc_01", boot_id="boot-optin-01")
         stay_notify = client.update_remediation_policy(_OPT_IN_GATED_CLUSTER_ID, mode="notify_only")
         assert stay_notify["mode"] == "notify_only"
         assert stay_notify["customerOptInReceiptId"] is None

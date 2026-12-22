@@ -82,6 +82,9 @@ jobs:
       - name: Verify distribution metadata (twine check --strict)
         run: uvx twine check --strict dist/${{ matrix.pkg }}/*
 
+      - name: Scan built wheel & sdist archives for customer/infra leakage
+        run: uv run --no-project python scripts/scan_dist_artifacts.py dist/${{ matrix.pkg }}
+
       - name: Smoke-test built wheel in isolated environment
         shell: bash
         run: |

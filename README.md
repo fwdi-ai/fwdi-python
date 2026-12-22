@@ -222,7 +222,8 @@ fwdi clusters private-links list "$CLUSTER_ID"
 fwdi clusters private-links create "$CLUSTER_ID" --type aws_privatelink --account-id 123456789012 --vpc vpc-0123456789abcdef0
 fwdi clusters s3-mounts list "$CLUSTER_ID"
 fwdi clusters s3-mounts create "$CLUSTER_ID" --name datasets --bucket example-training-data --provider aws_s3
-fwdi clusters compute-nodes update "$CLUSTER_ID" --cpu-nodes 4 --capacity-type spot
+fwdi clusters compute-nodes update "$CLUSTER_ID" --cpu-nodes 4 --capacity-type spot --confirm
+# Note: lustre-resize, swap-generation, self-heal, and s3-mounts/private-links create|verify are TEST-gated (HTTP 501 in prod).
 fwdi clusters self-heal "$CLUSTER_ID" --fault-trigger DCGM_FI_DEV_XID_ERRORS=79 --confirm
 fwdi clusters sla-reconcile "$CLUSTER_ID" --environment test
 fwdi clusters remittance submit "$CLUSTER_ID" --wire-ref FEDWIRE-20261222-0001
