@@ -16,7 +16,7 @@ import httpx
 OutputFormat = Literal["json", "jsonl", "table", "text"]
 
 _SECRET_PATTERN = re.compile(
-    r"(?i)(fwk_[A-Za-z0-9_\-]{6,}|axk_[A-Za-z0-9_\-]{6,}|sk_[A-Za-z0-9_\-]{10,}|Bearer\s+[A-Za-z0-9._\-]{8,})"
+    r"(?i)(fwk_[A-Za-z0-9_\-]{6,}|axk_[A-Za-z0-9_\-]{6,}|fwsa_[A-Za-z0-9_\-]{6,}|sk_[A-Za-z0-9_\-]{10,}|Bearer\s+[A-Za-z0-9._\-]{8,})"
 )
 _SENSITIVE_KEY_TOKENS: tuple[str, ...] = ("api_key", "apikey", "token", "secret", "password", "authorization")
 
@@ -46,6 +46,8 @@ class StructuredCliError:
     http_status: int | None = None
     retry_after_seconds: float | None = None
     remediation: str | None = None
+    request_id: str | None = None
+    missing_scope: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -62,6 +64,10 @@ class StructuredCliError:
             payload["errorDetail"]["retryAfterSeconds"] = self.retry_after_seconds
         if self.remediation:
             payload["errorDetail"]["remediation"] = self.remediation
+        if self.request_id:
+            payload["errorDetail"]["requestId"] = self.request_id
+        if self.missing_scope:
+            payload["errorDetail"]["missingScope"] = self.missing_scope
         return payload
 
 
@@ -110,6 +116,18 @@ def redact_mapping(value: Any) -> Any:
 
 def classify_exception(exc: BaseException) -> StructuredCliError:
     """Map SDK/HTTP/CLI exceptions into stable exit codes and structured error payloads."""
+    from fwdi.service_accounts import ForwardApiError
+
+    if isinstance(exc, ForwardApiError):
+        return StructuredCliError(
+            code=exc.code,
+            message=exc.message,
+            exit_code=exc.cli_exit_code,
+            http_status=exc.status_code,
+            retry_after_seconds=exc.retry_after_seconds,
+            request_id=exc.request_id,
+            missing_scope=exc.missing_scope,
+        )
     if isinstance(exc, httpx.HTTPStatusError):
         status = int(exc.response.status_code)
         retry_after: float | None = None
@@ -120,42 +138,58 @@ def classify_exception(exc: BaseException) -> StructuredCliError:
             except ValueError:
                 retry_after = None
         detail = ""
+        server_code: str | None = None
+        request_id: str | None = exc.response.headers.get("X-Request-Id") or None
+        missing_scope: str | None = None
         try:
             body = exc.response.json()
             if isinstance(body, Mapping):
-                detail = str(body.get("detail") or body.get("error") or body.get("message") or "")
+                detail = str(body.get("message") or body.get("detail") or body.get("error") or "")
+                if isinstance(body.get("code"), str) and body["code"].strip():
+                    server_code = body["code"].strip()
+                if isinstance(body.get("requestId"), str) and body["requestId"].strip():
+                    request_id = body["requestId"].strip()
+                if isinstance(body.get("missingScope"), str) and body["missingScope"].strip():
+                    missing_scope = body["missingScope"].strip()
         except ValueError:
             detail = exc.response.text[:300]
         msg = detail or str(exc)
         if status == 401:
             return StructuredCliError(
-                code="AUTH_REQUIRED",
+                code=server_code or "AUTH_REQUIRED",
                 message=msg,
                 exit_code=CLIExitCode.AUTH,
                 http_status=status,
-                remediation="Run `forward auth login --key <fwk_...>` or export FORWARD_API_KEY / FORLEX_API_KEY.",
+                request_id=request_id,
+                remediation=(
+                    "Run `forward auth login --key <fwk_...>` or `--client-id <svc_...> --client-secret <fwsa_...>`."
+                ),
             )
         if status == 403:
             return StructuredCliError(
-                code="ENTITLEMENT_OR_PERMISSION_DENIED",
+                code=server_code or "ENTITLEMENT_OR_PERMISSION_DENIED",
                 message=msg,
                 exit_code=CLIExitCode.ENTITLEMENT,
                 http_status=status,
+                request_id=request_id,
+                missing_scope=missing_scope,
                 remediation="Run `forward capabilities` to inspect enabled scopes for your active organization.",
             )
         if status == 404:
             return StructuredCliError(
-                code="NOT_FOUND",
+                code=server_code or "NOT_FOUND",
                 message=msg,
                 exit_code=CLIExitCode.NOT_FOUND,
                 http_status=status,
+                request_id=request_id,
             )
-        if status == 409:
+        if status in {409, 412}:
             return StructuredCliError(
-                code="CONFLICT",
+                code=server_code or ("PRECONDITION_FAILED" if status == 412 else "CONFLICT"),
                 message=msg,
                 exit_code=CLIExitCode.CONFLICT,
                 http_status=status,
+                request_id=request_id,
             )
         if status == 422:
             return StructuredCliError(

@@ -51,6 +51,16 @@ from fwdi.local_emulator import (
 from fwdi.operations import CUSTOMER_WORKFLOW_INVENTORY, WorkflowSpec, compute_coverage_scorecard
 from fwdi.qualification import evaluate_release_qualification, render_scorecard_markdown
 from fwdi.secops import AsyncSecOpsClient, SecOpsClient
+from fwdi.service_accounts import (
+    ForwardApiError,
+    ServiceAccountsClient,
+    ServiceAccountTokenProvider,
+    default_auth_url,
+    paginate_cursor,
+    parse_api_error,
+    request_with_contract_retry,
+    wait_for_lifecycle,
+)
 from fwdi.testing import LocalForwardServer
 from fwdi.training import (
     APIFuture,
@@ -89,7 +99,15 @@ __all__ = [
     "AsyncTrainingClient",
     "CLIExitCode",
     "CUSTOMER_WORKFLOW_INVENTORY",
+    "default_auth_url",
+    "paginate_cursor",
+    "parse_api_error",
+    "request_with_contract_retry",
+    "wait_for_lifecycle",
+    "ForwardApiError",
     "ForwardClient",
+    "ServiceAccountTokenProvider",
+    "ServiceAccountsClient",
     "HelmAdaptationChange",
     "HelmAdaptationResult",
     "HelmPreflightFinding",
