@@ -229,6 +229,12 @@ fwdi clusters sla-reconcile "$CLUSTER_ID" --environment test
 fwdi clusters remittance submit "$CLUSTER_ID" --wire-ref FEDWIRE-20261222-0001
 fwdi clusters grafana get "$CLUSTER_ID"
 fwdi clusters grafana set "$CLUSTER_ID" --public true
+fwdi clusters audit-logs status "$CLUSTER_ID"
+fwdi clusters audit-logs enable "$CLUSTER_ID" --profile cis_default
+fwdi clusters audit-logs oidc-identity "$CLUSTER_ID" --jwks-out ./cluster-jwks.json
+fwdi clusters audit-logs sinks create "$CLUSTER_ID" --name gcs-audit --type gcs --bucket example-audit-logs --auth-mode per_cluster_gsa
+fwdi clusters audit-logs sinks list "$CLUSTER_ID"
+fwdi clusters audit-logs events "$CLUSTER_ID" --verb create --limit 25
 fwdi clusters swap-generation "$CLUSTER_ID" --target-accelerator b200 --target-xpus 8 --confirm
 fwdi clusters manifests "$CLUSTER_ID"
 fwdi clusters delete "$CLUSTER_ID" --confirm

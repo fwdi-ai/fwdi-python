@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import ipaddress
 import json
 import threading
 import uuid
@@ -147,6 +148,40 @@ class _LocalForwardState:
         self.cluster_s3_mounts: dict[str, dict[str, dict[str, Any]]] = {}
         self.cluster_grafana: dict[str, dict[str, bool]] = {}
         self.cluster_remediation_policies: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_audit_configs: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_audit_sinks: dict[str, dict[str, dict[str, Any]]] = {}
+        self.cluster_audit_events: dict[str, dict[str, list[dict[str, Any]]]] = {
+            "org_local_a": {
+                "clu_local_a_01": [
+                    {
+                        "kind": "Event",
+                        "apiVersion": "audit.k8s.io/v1",
+                        "auditID": "evt-local-a-001",
+                        "level": "RequestResponse",
+                        "stage": "ResponseComplete",
+                        "stageTimestamp": "2026-12-23T10:00:00Z",
+                        "verb": "create",
+                        "user": {"username": "ops@example.com"},
+                        "objectRef": {"namespace": "ml", "resource": "pods", "name": "train-job-0"},
+                        "requestURI": "/api/v1/namespaces/ml/pods",
+                        "responseStatus": {"code": 201},
+                    },
+                    {
+                        "kind": "Event",
+                        "apiVersion": "audit.k8s.io/v1",
+                        "auditID": "evt-local-a-002",
+                        "level": "Metadata",
+                        "stage": "ResponseComplete",
+                        "stageTimestamp": "2026-12-23T10:05:00Z",
+                        "verb": "get",
+                        "user": {"username": "ops@example.com"},
+                        "objectRef": {"namespace": "default", "resource": "secrets", "name": "app-secret"},
+                        "requestURI": "/api/v1/namespaces/default/secrets/app-secret",
+                        "responseStatus": {"code": 200},
+                    },
+                ]
+            }
+        }
         self.cluster_hardware_faults: dict[str, dict[str, list[dict[str, Any]]]] = {
             "org_local_a": {
                 "clu_local_a_01": [
@@ -449,6 +484,8 @@ def _dispatch_cluster_day2(
     method: str,
     query: dict[str, list[str]],
     body: dict[str, Any],
+    idem_key: str | None = None,
+    path: str = "",
 ) -> tuple[int, Any] | None:
     if len(parts) == 1 and method == "DELETE":
         if not is_admin:
@@ -738,6 +775,264 @@ def _dispatch_cluster_day2(
             }
             rpmap[clu_id] = rec_rp
             return 200, rec_rp
+    if len(parts) >= 3 and parts[1] == "audit-logs":
+        cfg_map = state.cluster_audit_configs.setdefault(org_id, {})
+        sink_map = state.cluster_audit_sinks.setdefault(org_id, {})
+        ev_map = state.cluster_audit_events.setdefault(org_id, {})
+        sa_digest = hashlib.sha256(f"{org_id}:{clu_id}".encode()).hexdigest()[:12]
+        writer_sa = f"sa-vcal-{sa_digest}@example-project.iam.gserviceaccount.com"
+        issuer = f"https://{clu_id}.clusters.example.com"
+        current_cfg = cfg_map.setdefault(
+            clu_id,
+            {
+                "clusterId": clu_id,
+                "tenantId": org_id,
+                "enabled": False,
+                "policyProfile": "cis_default",
+                "deliveryMode": "sidecar_webhook",
+                "preserveForwardCisStdout": True,
+                "nonBlockingWebhookMode": "batch",
+                "flushIntervalSeconds": 30,
+                "maxBatchBytes": 5_242_880,
+                "writerServiceAccountEmail": writer_sa,
+                "oidcIssuer": issuer,
+                "oidcDiscoveryRbacEnabled": True,
+                "redactionGuarantees": [
+                    "secrets_metadata_only",
+                    "configmaps_metadata_only",
+                    "tokenreviews_metadata_only",
+                    "private_jwk_fields_stripped",
+                ],
+            },
+        )
+        cluster_sinks = [s for s in sink_map.values() if s["clusterId"] == clu_id]
+        if len(parts) == 3 and parts[2] == "config":
+            if method == "GET":
+                return 200, {
+                    **current_cfg,
+                    "activeSinkCount": len(cluster_sinks),
+                    "verifiedSinkCount": sum(1 for s in cluster_sinks if s.get("verified")),
+                    "reconciliationStatus": "reconciled"
+                    if (current_cfg["enabled"] and cluster_sinks)
+                    else "ready"
+                    if current_cfg["enabled"]
+                    else "disabled",
+                }
+            if method == "PUT":
+                if not is_admin:
+                    return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+                if "enabled" in body and body["enabled"] is not None:
+                    current_cfg["enabled"] = bool(body["enabled"])
+                if "policyProfile" in body and body["policyProfile"] is not None:
+                    prof = str(body["policyProfile"])
+                    if prof not in {"cis_default", "metadata_all", "request_all"}:
+                        return 422, {"detail": {"code": "INVALID_AUDIT_POLICY_PROFILE"}}
+                    current_cfg["policyProfile"] = prof
+                if "flushIntervalSeconds" in body and body["flushIntervalSeconds"] is not None:
+                    current_cfg["flushIntervalSeconds"] = int(body["flushIntervalSeconds"])
+                if "maxBatchBytes" in body and body["maxBatchBytes"] is not None:
+                    current_cfg["maxBatchBytes"] = int(body["maxBatchBytes"])
+                return 200, {
+                    **current_cfg,
+                    "activeSinkCount": len(cluster_sinks),
+                    "verifiedSinkCount": sum(1 for s in cluster_sinks if s.get("verified")),
+                    "reconciliationStatus": "reconciled"
+                    if (current_cfg["enabled"] and cluster_sinks)
+                    else "ready"
+                    if current_cfg["enabled"]
+                    else "disabled",
+                }
+        if len(parts) == 3 and parts[2] == "oidc-identity" and method == "GET":
+            kid = hashlib.sha256(f"{org_id}:{clu_id}:kid".encode()).hexdigest()[:16]
+            public_jwks = {
+                "keys": [
+                    {
+                        "kty": "EC",
+                        "crv": "P-256",
+                        "use": "sig",
+                        "alg": "ES256",
+                        "kid": kid,
+                        "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                        "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0",
+                    }
+                ]
+            }
+            return 200, {
+                "clusterId": clu_id,
+                "tenantId": org_id,
+                "issuer": issuer,
+                "jwksUri": f"{issuer}/openid/v1/jwks",
+                "openidConfigurationUri": f"{issuer}/.well-known/openid-configuration",
+                "jwks": public_jwks,
+                "jwksSha256": hashlib.sha256(
+                    json.dumps(public_jwks, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest(),
+                "jwksSource": "synthesized_local",
+                "writerServiceAccountEmail": writer_sa,
+                "kubectlCommands": {
+                    "fetchJwks": "kubectl get --raw /openid/v1/jwks",
+                    "fetchOpenidConfiguration": "kubectl get --raw /.well-known/openid-configuration",
+                },
+                "wifSetupGuide": {
+                    "gcsPerClusterGsaCommand": (
+                        "gcloud storage buckets add-iam-policy-binding gs://<YOUR_AUDIT_BUCKET> "
+                        f'--member="serviceAccount:{writer_sa}" --role="roles/storage.objectCreator"'
+                    ),
+                    "gcpWifCreateOidcProviderCommand": (
+                        "gcloud iam workload-identity-pools providers create-oidc <PROVIDER_ID> "
+                        "--location=global --workload-identity-pool=<POOL_ID> "
+                        f'--issuer-uri="{issuer}" --jwk-json-path=./cluster-jwks.json '
+                        '--attribute-mapping="google.subject=assertion.sub"'
+                    ),
+                    "cliExportJwksCommand": (
+                        f"fwdi clusters audit-logs oidc-identity {clu_id} --jwks-out ./cluster-jwks.json"
+                    ),
+                },
+            }
+        if len(parts) >= 3 and parts[2] == "sinks":
+            if len(parts) == 3 and method == "GET":
+                return 200, {"clusterId": clu_id, "sinks": cluster_sinks, "count": len(cluster_sinks)}
+            if len(parts) == 3 and method == "POST":
+                if not is_admin:
+                    return 403, {"detail": "Organization owner or admin role is required for cluster administration."}
+                if not idem_key:
+                    return 400, {"detail": {"code": "idempotency_key_required"}}
+                hit = state.check_idempotency(org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body)
+                if hit is not None:
+                    return hit
+                stype = str(body.get("sinkType") or "").lower()
+                if stype not in {"gcs", "s3", "webhook"}:
+                    return 422, {"detail": {"code": "INVALID_SINK_TYPE"}}
+                cfg_payload: dict[str, Any] = {}
+                if stype == "gcs":
+                    raw_b = str(body.get("bucket") or "").strip()
+                    if raw_b.startswith("gs://"):
+                        raw_b = raw_b[5:].strip("/")
+                    if not raw_b:
+                        return 422, {"detail": {"code": "INVALID_BUCKET"}}
+                    amode = str(body.get("authMode") or "per_cluster_gsa")
+                    cfg_payload = {
+                        "bucket": raw_b,
+                        "prefix": str(body.get("prefix") or "k8s-audit-logs").strip("/"),
+                        "authMode": amode,
+                    }
+                    if amode == "customer_wif":
+                        aud = str(body.get("wifAudience") or "").strip()
+                        if not aud.startswith("//iam.googleapis.com/projects/"):
+                            return 422, {"detail": {"code": "INVALID_WIF_AUDIENCE"}}
+                        cfg_payload["wifAudience"] = aud
+                        if body.get("wifServiceAccountEmail"):
+                            cfg_payload["wifServiceAccountEmail"] = str(body["wifServiceAccountEmail"]).strip()
+                elif stype == "s3":
+                    raw_b = str(body.get("bucket") or "").strip()
+                    if raw_b.startswith("s3://"):
+                        raw_b = raw_b[5:].strip("/")
+                    if not raw_b or not body.get("roleArn") or not body.get("region"):
+                        return 422, {"detail": {"code": "INVALID_S3_SINK"}}
+                    cfg_payload = {
+                        "bucket": raw_b,
+                        "prefix": str(body.get("prefix") or "k8s-audit-logs").strip("/"),
+                        "region": str(body["region"]),
+                        "roleArn": str(body["roleArn"]),
+                    }
+                else:
+                    wurl = str(body.get("url") or "").strip()
+                    parsed_w = urlparse(wurl)
+                    whost = (parsed_w.hostname or "").rstrip(".").lower()
+                    blocked_ip = False
+                    if whost:
+                        try:
+                            ip_obj = ipaddress.ip_address(whost)
+                            blocked_ip = (
+                                ip_obj.is_private
+                                or ip_obj.is_loopback
+                                or ip_obj.is_link_local
+                                or ip_obj.is_multicast
+                                or ip_obj.is_reserved
+                                or ip_obj.is_unspecified
+                            )
+                        except ValueError:
+                            blocked_ip = False
+                    if (
+                        parsed_w.scheme != "https"
+                        or not whost
+                        or blocked_ip
+                        or whost in {"localhost", "metadata.google.internal", "metadata.goog"}
+                        or whost.endswith((".internal", ".local", ".cluster.local"))
+                    ):
+                        return 422, {"detail": {"code": "SSRF_HOST_BLOCKED"}}
+                    cfg_payload = {"url": wurl}
+                    if body.get("secretRef"):
+                        cfg_payload["secretRef"] = str(body["secretRef"])
+                sid = f"asnk_{uuid.uuid4().hex[:10]}"
+                rec_sink: dict[str, Any] = {
+                    "sinkId": sid,
+                    "id": sid,
+                    "clusterId": clu_id,
+                    "tenantId": org_id,
+                    "name": str(body.get("name") or sid),
+                    "sinkType": stype,
+                    "config": cfg_payload,
+                    "status": "ACTIVE" if stype == "webhook" else "PENDING_IAM",
+                    "verified": False,
+                    "writerServiceAccountEmail": writer_sa,
+                }
+                sink_map[sid] = rec_sink
+                current_cfg["enabled"] = True
+                state.store_idempotency(
+                    org_id=org_id,
+                    method=method,
+                    path=path,
+                    idem_key=idem_key,
+                    payload=body,
+                    status=201,
+                    body=rec_sink,
+                )
+                return 201, rec_sink
+            if len(parts) >= 4:
+                sid = parts[3]
+                srec = sink_map.get(sid)
+                if srec is None or srec["clusterId"] != clu_id:
+                    return 404, {"detail": {"code": "SINK_NOT_FOUND"}}
+                if len(parts) == 5 and parts[4] == "verify" and method == "POST":
+                    if not is_admin:
+                        return 403, {
+                            "detail": "Organization owner or admin role is required for cluster administration."
+                        }
+                    srec["verified"] = True
+                    srec["status"] = "VERIFIED"
+                    return 200, {**srec, "checks": [{"check": "destination_contract", "status": "pass"}]}
+                if len(parts) == 4 and method == "DELETE":
+                    if not is_admin:
+                        return 403, {
+                            "detail": "Organization owner or admin role is required for cluster administration."
+                        }
+                    sink_map.pop(sid, None)
+                    return 200, {"sinkId": sid, "id": sid, "clusterId": clu_id, "deleted": True}
+        if len(parts) == 3 and parts[2] == "events" and method == "GET":
+            items = list(ev_map.get(clu_id, []))
+            q_verb = (query.get("verb") or [""])[0] or None
+            q_ns = (query.get("namespace") or [""])[0] or None
+            q_res = (query.get("resource") or [""])[0] or None
+            q_user = (query.get("user") or [""])[0] or None
+            q_fmt = (query.get("format") or ["json"])[0]
+            if q_verb:
+                items = [e for e in items if e.get("verb") == q_verb]
+            if q_ns:
+                items = [e for e in items if (e.get("objectRef") or {}).get("namespace") == q_ns]
+            if q_res:
+                items = [e for e in items if (e.get("objectRef") or {}).get("resource") == q_res]
+            if q_user:
+                items = [e for e in items if (e.get("user") or {}).get("username") == q_user]
+            if q_fmt == "ndjson":
+                return 200, "".join(json.dumps(e, sort_keys=True) + "\n" for e in items)
+            return 200, {
+                "clusterId": clu_id,
+                "apiVersion": "audit.k8s.io/v1",
+                "kind": "EventList",
+                "events": items,
+                "count": len(items),
+            }
     return None
 
 
@@ -1485,6 +1780,8 @@ def _dispatch(
             method=method,
             query=query,
             body=body,
+            idem_key=idem_key,
+            path=path,
         )
         if day2_res is not None:
             return day2_res
@@ -2013,9 +2310,14 @@ class LocalForwardServer:
                 with state.lock:
                     status, resp_body = _dispatch(state, method, self.path, hdrs, payload)
                     state.record(method, urlparse(self.path).path, status, resp_body)
-                encoded = json.dumps(resp_body).encode("utf-8")
+                if isinstance(resp_body, str):
+                    encoded = resp_body.encode("utf-8")
+                    content_type = "application/x-ndjson"
+                else:
+                    encoded = json.dumps(resp_body).encode("utf-8")
+                    content_type = "application/json"
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(encoded)))
                 self.end_headers()
                 self.wfile.write(encoded)
