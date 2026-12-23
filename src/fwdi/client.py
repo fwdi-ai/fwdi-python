@@ -3314,6 +3314,182 @@ class ForwardClient:
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_DELETE")
         return r.json() if r.content else {"id": cluster_id, "status": "DEALLOCATED"}
 
+    def get_cluster_audit_logs_config(self, cluster_id: str) -> dict[str, Any]:
+        """Inspect Kubernetes API audit log streaming configuration for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/config")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def update_cluster_audit_logs_config(
+        self,
+        cluster_id: str,
+        *,
+        enabled: bool | None = None,
+        policy_profile: Literal["cis_default", "metadata_all", "request_all"] | None = None,
+        flush_interval_seconds: int | None = None,
+        max_batch_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        """Enable/disable audit log streaming or update the cluster Kubernetes audit policy profile."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload: dict[str, Any] = {}
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if policy_profile is not None:
+            payload["policyProfile"] = policy_profile
+        if flush_interval_seconds is not None:
+            payload["flushIntervalSeconds"] = int(flush_interval_seconds)
+        if max_batch_bytes is not None:
+            payload["maxBatchBytes"] = int(max_batch_bytes)
+        r = self._grid_client.put(f"/v1/clusters/{encoded_id}/audit-logs/config", json=payload)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def get_cluster_audit_logs_oidc_identity(self, cluster_id: str) -> dict[str, Any]:
+        """Fetch cluster OIDC issuer, public-only JWKS (`/openid/v1/jwks`), writer GSA, and WIF setup guide."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/oidc-identity")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def list_cluster_audit_logs_sinks(self, cluster_id: str) -> dict[str, Any]:
+        """List configured Kubernetes audit log streaming sinks for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/sinks")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def create_cluster_audit_logs_sink(
+        self,
+        cluster_id: str,
+        *,
+        name: str,
+        sink_type: Literal["gcs", "s3", "webhook"],
+        bucket: str | None = None,
+        prefix: str | None = None,
+        auth_mode: Literal["per_cluster_gsa", "customer_wif"] | None = None,
+        wif_audience: str | None = None,
+        wif_service_account_email: str | None = None,
+        region: str | None = None,
+        role_arn: str | None = None,
+        url: str | None = None,
+        secret_ref: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a GCS (GSA or customer WIF), S3, or HTTPS webhook audit log streaming sink."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload: dict[str, Any] = {"name": name, "sinkType": sink_type}
+        if bucket is not None:
+            payload["bucket"] = bucket
+        if prefix is not None:
+            payload["prefix"] = prefix
+        if auth_mode is not None:
+            payload["authMode"] = auth_mode
+        if wif_audience is not None:
+            payload["wifAudience"] = wif_audience
+        if wif_service_account_email is not None:
+            payload["wifServiceAccountEmail"] = wif_service_account_email
+        if region is not None:
+            payload["region"] = region
+        if role_arn is not None:
+            payload["roleArn"] = role_arn
+        if url is not None:
+            payload["url"] = url
+        if secret_ref is not None:
+            payload["secretRef"] = secret_ref
+        idem = (idempotency_key or "").strip() or f"audit-sink-{uuid.uuid4().hex[:16]}"
+        r = self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/audit-logs/sinks",
+            json=payload,
+            headers={"Idempotency-Key": idem},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def verify_cluster_audit_logs_sink(self, cluster_id: str, sink_id: str) -> dict[str, Any]:
+        """Verify IAM, TLS, and SSRF policy checks for a configured cluster audit log sink."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_sink = validate_cluster_resource_id(sink_id, field_name="sink_id")
+        r = self._grid_client.post(f"/v1/clusters/{encoded_id}/audit-logs/sinks/{encoded_sink}/verify")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def delete_cluster_audit_logs_sink(self, cluster_id: str, sink_id: str) -> dict[str, Any]:
+        """Remove a configured Kubernetes audit log streaming sink from a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_sink = validate_cluster_resource_id(sink_id, field_name="sink_id")
+        r = self._grid_client.delete(f"/v1/clusters/{encoded_id}/audit-logs/sinks/{encoded_sink}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def query_cluster_audit_logs_events(
+        self,
+        cluster_id: str,
+        *,
+        verb: str | None = None,
+        namespace: str | None = None,
+        resource: str | None = None,
+        user: str | None = None,
+        min_status_code: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Query recent Kubernetes `audit.k8s.io/v1` events for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        params: dict[str, Any] = {"limit": int(limit), "format": "json"}
+        if verb:
+            params["verb"] = verb
+        if namespace:
+            params["namespace"] = namespace
+        if resource:
+            params["resource"] = resource
+        if user:
+            params["user"] = user
+        if min_status_code is not None:
+            params["minStatusCode"] = int(min_status_code)
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/events", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    def export_cluster_audit_logs_events_ndjson(
+        self,
+        cluster_id: str,
+        *,
+        verb: str | None = None,
+        namespace: str | None = None,
+        resource: str | None = None,
+        user: str | None = None,
+        min_status_code: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 100,
+    ) -> str:
+        """Export recent Kubernetes `audit.k8s.io/v1` events as NDJSON text."""
+        encoded_id = validate_cluster_id(cluster_id)
+        params: dict[str, Any] = {"limit": int(limit), "format": "ndjson"}
+        if verb:
+            params["verb"] = verb
+        if namespace:
+            params["namespace"] = namespace
+        if resource:
+            params["resource"] = resource
+        if user:
+            params["user"] = user
+        if min_status_code is not None:
+            params["minStatusCode"] = int(min_status_code)
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        r = self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/events", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.text
+
     def close(self) -> None:
         self._client.close()
         self._grid_client.close()
@@ -5231,6 +5407,182 @@ class AsyncForwardClient:
         r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}")
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_DELETE")
         return r.json() if r.content else {"id": cluster_id, "status": "DEALLOCATED"}
+
+    async def get_cluster_audit_logs_config(self, cluster_id: str) -> dict[str, Any]:
+        """Inspect Kubernetes API audit log streaming configuration for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/config")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def update_cluster_audit_logs_config(
+        self,
+        cluster_id: str,
+        *,
+        enabled: bool | None = None,
+        policy_profile: Literal["cis_default", "metadata_all", "request_all"] | None = None,
+        flush_interval_seconds: int | None = None,
+        max_batch_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        """Enable/disable audit log streaming or update the cluster Kubernetes audit policy profile."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload: dict[str, Any] = {}
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if policy_profile is not None:
+            payload["policyProfile"] = policy_profile
+        if flush_interval_seconds is not None:
+            payload["flushIntervalSeconds"] = int(flush_interval_seconds)
+        if max_batch_bytes is not None:
+            payload["maxBatchBytes"] = int(max_batch_bytes)
+        r = await self._grid_client.put(f"/v1/clusters/{encoded_id}/audit-logs/config", json=payload)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def get_cluster_audit_logs_oidc_identity(self, cluster_id: str) -> dict[str, Any]:
+        """Fetch cluster OIDC issuer, public-only JWKS (`/openid/v1/jwks`), writer GSA, and WIF setup guide."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/oidc-identity")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def list_cluster_audit_logs_sinks(self, cluster_id: str) -> dict[str, Any]:
+        """List configured Kubernetes audit log streaming sinks for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/sinks")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def create_cluster_audit_logs_sink(
+        self,
+        cluster_id: str,
+        *,
+        name: str,
+        sink_type: Literal["gcs", "s3", "webhook"],
+        bucket: str | None = None,
+        prefix: str | None = None,
+        auth_mode: Literal["per_cluster_gsa", "customer_wif"] | None = None,
+        wif_audience: str | None = None,
+        wif_service_account_email: str | None = None,
+        region: str | None = None,
+        role_arn: str | None = None,
+        url: str | None = None,
+        secret_ref: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a GCS (GSA or customer WIF), S3, or HTTPS webhook audit log streaming sink."""
+        encoded_id = validate_cluster_id(cluster_id)
+        payload: dict[str, Any] = {"name": name, "sinkType": sink_type}
+        if bucket is not None:
+            payload["bucket"] = bucket
+        if prefix is not None:
+            payload["prefix"] = prefix
+        if auth_mode is not None:
+            payload["authMode"] = auth_mode
+        if wif_audience is not None:
+            payload["wifAudience"] = wif_audience
+        if wif_service_account_email is not None:
+            payload["wifServiceAccountEmail"] = wif_service_account_email
+        if region is not None:
+            payload["region"] = region
+        if role_arn is not None:
+            payload["roleArn"] = role_arn
+        if url is not None:
+            payload["url"] = url
+        if secret_ref is not None:
+            payload["secretRef"] = secret_ref
+        idem = (idempotency_key or "").strip() or f"audit-sink-{uuid.uuid4().hex[:16]}"
+        r = await self._grid_client.post(
+            f"/v1/clusters/{encoded_id}/audit-logs/sinks",
+            json=payload,
+            headers={"Idempotency-Key": idem},
+        )
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def verify_cluster_audit_logs_sink(self, cluster_id: str, sink_id: str) -> dict[str, Any]:
+        """Verify IAM, TLS, and SSRF policy checks for a configured cluster audit log sink."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_sink = validate_cluster_resource_id(sink_id, field_name="sink_id")
+        r = await self._grid_client.post(f"/v1/clusters/{encoded_id}/audit-logs/sinks/{encoded_sink}/verify")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def delete_cluster_audit_logs_sink(self, cluster_id: str, sink_id: str) -> dict[str, Any]:
+        """Remove a configured Kubernetes audit log streaming sink from a cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        encoded_sink = validate_cluster_resource_id(sink_id, field_name="sink_id")
+        r = await self._grid_client.delete(f"/v1/clusters/{encoded_id}/audit-logs/sinks/{encoded_sink}")
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def query_cluster_audit_logs_events(
+        self,
+        cluster_id: str,
+        *,
+        verb: str | None = None,
+        namespace: str | None = None,
+        resource: str | None = None,
+        user: str | None = None,
+        min_status_code: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Query recent Kubernetes `audit.k8s.io/v1` events for a Dedicated AI Cluster."""
+        encoded_id = validate_cluster_id(cluster_id)
+        params: dict[str, Any] = {"limit": int(limit), "format": "json"}
+        if verb:
+            params["verb"] = verb
+        if namespace:
+            params["namespace"] = namespace
+        if resource:
+            params["resource"] = resource
+        if user:
+            params["user"] = user
+        if min_status_code is not None:
+            params["minStatusCode"] = int(min_status_code)
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/events", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.json()
+
+    async def export_cluster_audit_logs_events_ndjson(
+        self,
+        cluster_id: str,
+        *,
+        verb: str | None = None,
+        namespace: str | None = None,
+        resource: str | None = None,
+        user: str | None = None,
+        min_status_code: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 100,
+    ) -> str:
+        """Export recent Kubernetes `audit.k8s.io/v1` events as NDJSON text."""
+        encoded_id = validate_cluster_id(cluster_id)
+        params: dict[str, Any] = {"limit": int(limit), "format": "ndjson"}
+        if verb:
+            params["verb"] = verb
+        if namespace:
+            params["namespace"] = namespace
+        if resource:
+            params["resource"] = resource
+        if user:
+            params["user"] = user
+        if min_status_code is not None:
+            params["minStatusCode"] = int(min_status_code)
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        r = await self._grid_client.get(f"/v1/clusters/{encoded_id}/audit-logs/events", params=params)
+        _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
+        return r.text
 
     async def aclose(self) -> None:
         await self._client.aclose()
