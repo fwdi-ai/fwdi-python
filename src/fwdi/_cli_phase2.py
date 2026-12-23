@@ -464,6 +464,84 @@ def register_phase2_parsers(
     p_clu_del.add_argument("cluster_id")
     p_clu_del.add_argument("--confirm", action="store_true", default=False, help="Confirm cluster decommission")
 
+    p_clu_al = clu_sub.add_parser(
+        "audit-logs",
+        help="Configure Dedicated AI Cluster Kubernetes audit log streaming, OIDC/JWKS WIF setup, and event queries",
+    )
+    clu_al_sub = p_clu_al.add_subparsers(dest="audit_logs_action", required=True)
+    p_al_st = clu_al_sub.add_parser("status", help="Inspect Kubernetes audit log streaming configuration and policy")
+    p_al_st.add_argument("cluster_id")
+    p_al_en = clu_al_sub.add_parser("enable", help="Enable non-blocking sidecar Kubernetes audit log streaming")
+    p_al_en.add_argument("cluster_id")
+    p_al_en.add_argument(
+        "--profile",
+        choices=["cis_default", "metadata_all", "request_all"],
+        default=None,
+        help="CIS-safe Kubernetes audit policy profile",
+    )
+    p_al_en.add_argument("--flush-interval-seconds", type=int, default=None)
+    p_al_en.add_argument("--max-batch-bytes", type=int, default=None)
+    p_al_dis = clu_al_sub.add_parser("disable", help="Disable customer audit log streaming sinks for a cluster")
+    p_al_dis.add_argument("cluster_id")
+    p_al_pol = clu_al_sub.add_parser("policy", help="Manage Kubernetes audit policy profile for a cluster")
+    al_pol_sub = p_al_pol.add_subparsers(dest="audit_policy_action", required=True)
+    p_al_pol_set = al_pol_sub.add_parser("set", help="Set the Kubernetes audit policy profile")
+    p_al_pol_set.add_argument("cluster_id")
+    p_al_pol_set.add_argument(
+        "--profile",
+        choices=["cis_default", "metadata_all", "request_all"],
+        required=True,
+    )
+    p_al_oidc = clu_al_sub.add_parser(
+        "oidc-identity",
+        help="Inspect cluster ServiceAccount OIDC issuer, public JWKS (/openid/v1/jwks), writer GSA, and WIF guide",
+    )
+    p_al_oidc.add_argument("cluster_id")
+    p_al_oidc.add_argument(
+        "--jwks-out",
+        default=None,
+        help="Optional file path to write the public JWKS JSON for GCP/AWS WIF provider creation",
+    )
+    p_al_sinks = clu_al_sub.add_parser("sinks", help="Manage GCS (GSA/WIF), S3, and HTTPS webhook audit log sinks")
+    al_sinks_sub = p_al_sinks.add_subparsers(dest="audit_sinks_action", required=True)
+    p_al_sk_ls = al_sinks_sub.add_parser("list", help="List configured audit log streaming sinks")
+    p_al_sk_ls.add_argument("cluster_id")
+    p_al_sk_cr = al_sinks_sub.add_parser("create", help="Create a GCS, S3, or HTTPS webhook audit log sink")
+    p_al_sk_cr.add_argument("cluster_id")
+    p_al_sk_cr.add_argument("--name", required=True, help="RFC-1123 sink name (3-63 lowercase chars)")
+    p_al_sk_cr.add_argument("--type", dest="sink_type", choices=["gcs", "s3", "webhook"], required=True)
+    p_al_sk_cr.add_argument("--bucket", default=None, help="Target GCS or S3 bucket name")
+    p_al_sk_cr.add_argument("--prefix", default="k8s-audit-logs", help="Object key prefix for GCS/S3 batches")
+    p_al_sk_cr.add_argument(
+        "--auth-mode",
+        choices=["per_cluster_gsa", "customer_wif"],
+        default=None,
+        help="GCS auth mode: per-cluster GSA or customer GCP Workload Identity Federation",
+    )
+    p_al_sk_cr.add_argument("--wif-audience", default=None, help="GCP WIF OIDC provider audience URI")
+    p_al_sk_cr.add_argument("--wif-service-account", default=None, help="Optional GCP SA email to impersonate via WIF")
+    p_al_sk_cr.add_argument("--region", default=None, help="AWS region for S3 sinks")
+    p_al_sk_cr.add_argument("--role-arn", default=None, help="AWS IAM role ARN for S3 sinks")
+    p_al_sk_cr.add_argument("--url", default=None, help="Public HTTPS URL for webhook sinks")
+    p_al_sk_cr.add_argument("--secret-ref", default=None, help="Optional mounted bearer-token secret reference")
+    p_al_sk_vf = al_sinks_sub.add_parser("verify", help="Verify IAM, TLS, and SSRF checks for an audit log sink")
+    p_al_sk_vf.add_argument("cluster_id")
+    p_al_sk_vf.add_argument("sink_id")
+    p_al_sk_rm = al_sinks_sub.add_parser("delete", help="Delete a configured audit log sink")
+    p_al_sk_rm.add_argument("cluster_id")
+    p_al_sk_rm.add_argument("sink_id")
+    p_al_ev = clu_al_sub.add_parser("events", help="Query or export recent Kubernetes audit.k8s.io/v1 events")
+    p_al_ev.add_argument("cluster_id")
+    p_al_ev.add_argument("--verb", default=None)
+    p_al_ev.add_argument("--namespace", default=None)
+    p_al_ev.add_argument("--resource", default=None)
+    p_al_ev.add_argument("--user", default=None)
+    p_al_ev.add_argument("--min-status-code", type=int, default=None)
+    p_al_ev.add_argument("--since", default=None)
+    p_al_ev.add_argument("--until", default=None)
+    p_al_ev.add_argument("--limit", type=int, default=50)
+    p_al_ev.add_argument("--out", default=None, help="Optional file path to export NDJSON audit events")
+
     # --- clusters validation extensions (`validation.py` 8/8 parity) ---
     p_cv_crt = clu_val_sub.add_parser("create", help="Create a cluster validation run")
     p_cv_crt.add_argument("cluster_id")
@@ -956,6 +1034,89 @@ def handle_phase2_command(
             if not args.confirm:
                 raise ValueError("CLUSTER_DELETE_CONFIRMATION_REQUIRED: pass --confirm to decommission this cluster.")
             return client.delete_cluster(args.cluster_id)
+        if args.action == "audit-logs":
+            ala = args.audit_logs_action
+            if ala == "status":
+                return client.get_cluster_audit_logs_config(args.cluster_id)
+            if ala == "enable":
+                return client.update_cluster_audit_logs_config(
+                    args.cluster_id,
+                    enabled=True,
+                    policy_profile=args.profile,
+                    flush_interval_seconds=args.flush_interval_seconds,
+                    max_batch_bytes=args.max_batch_bytes,
+                )
+            if ala == "disable":
+                return client.update_cluster_audit_logs_config(args.cluster_id, enabled=False)
+            if ala == "policy" and args.audit_policy_action == "set":
+                return client.update_cluster_audit_logs_config(
+                    args.cluster_id,
+                    policy_profile=args.profile,
+                )
+            if ala == "oidc-identity":
+                result = client.get_cluster_audit_logs_oidc_identity(args.cluster_id)
+                if args.jwks_out:
+                    out_path = Path(args.jwks_out).expanduser()
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_text(
+                        json.dumps(result.get("jwks", {"keys": []}), indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                    )
+                    return {**result, "jwksWrittenTo": str(out_path)}
+                return result
+            if ala == "sinks":
+                sa = args.audit_sinks_action
+                if sa == "list":
+                    return client.list_cluster_audit_logs_sinks(args.cluster_id)
+                if sa == "create":
+                    return client.create_cluster_audit_logs_sink(
+                        args.cluster_id,
+                        name=args.name,
+                        sink_type=args.sink_type,
+                        bucket=args.bucket,
+                        prefix=args.prefix,
+                        auth_mode=args.auth_mode,
+                        wif_audience=args.wif_audience,
+                        wif_service_account_email=args.wif_service_account,
+                        region=args.region,
+                        role_arn=args.role_arn,
+                        url=args.url,
+                        secret_ref=args.secret_ref,
+                        idempotency_key=idem_key,
+                    )
+                if sa == "verify":
+                    return client.verify_cluster_audit_logs_sink(args.cluster_id, args.sink_id)
+                if sa == "delete":
+                    return client.delete_cluster_audit_logs_sink(args.cluster_id, args.sink_id)
+            if ala == "events":
+                if args.out:
+                    ndjson_text = client.export_cluster_audit_logs_events_ndjson(
+                        args.cluster_id,
+                        verb=args.verb,
+                        namespace=args.namespace,
+                        resource=args.resource,
+                        user=args.user,
+                        min_status_code=args.min_status_code,
+                        since=args.since,
+                        until=args.until,
+                        limit=args.limit,
+                    )
+                    out_path = Path(args.out).expanduser()
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_text(ndjson_text, encoding="utf-8")
+                    line_count = len([ln for ln in ndjson_text.splitlines() if ln.strip()])
+                    return {"clusterId": args.cluster_id, "writtenTo": str(out_path), "count": line_count}
+                return client.query_cluster_audit_logs_events(
+                    args.cluster_id,
+                    verb=args.verb,
+                    namespace=args.namespace,
+                    resource=args.resource,
+                    user=args.user,
+                    min_status_code=args.min_status_code,
+                    since=args.since,
+                    until=args.until,
+                    limit=args.limit,
+                )
         if args.action == "validation":
             va = args.validation_action
             if va == "create":
