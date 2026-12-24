@@ -44,8 +44,8 @@ def test_fcli15_keys_list_create_secret_file_rotate_and_revoke(tmp_path: Path) -
                 200,
                 json={"id": "key_1", "name": body["name"], "purpose": body.get("purpose"), "secret": secret_value},
             )
-        if request.method == "GET" and request.url.path == "/health":
-            return httpx.Response(200, json={"status": "ok"})
+        if request.method == "GET" and request.url.path == "/v1/models":
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "grid-auto"}]})
         if request.method == "DELETE" and request.url.path == "/v1/keys/key_old":
             return httpx.Response(200, json={"id": "key_old", "status": "revoked"})
         if request.method == "DELETE" and request.url.path == "/v1/keys/key_1":
@@ -643,7 +643,7 @@ def test_fcli15_cli_main_nonzero_on_failed_key_rotation() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/v1/keys":
             return httpx.Response(200, json={"id": "k_new", "name": "rot", "secret": "fwk_rot_bad_123456"})
-        if request.method == "GET" and request.url.path == "/health":
+        if request.method == "GET" and request.url.path == "/v1/models":
             return httpx.Response(401, json={"detail": "unauthorized"})
         return httpx.Response(404)
 

@@ -57,8 +57,8 @@ def test_keys_create_and_rotate_unwrap_nested_grid_bff_key_envelope(tmp_path: Pa
                     "secret": rotate_secret,
                 },
             )
-        if request.method == "GET" and request.url.path == "/health":
-            return httpx.Response(200, json={"status": "ok"})
+        if request.method == "GET" and request.url.path == "/v1/models":
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "grid-auto"}]})
         if request.method == "DELETE" and request.url.path == "/v1/keys/key_nested_01":
             return httpx.Response(200, json={"status": "deleted"})
         raise AssertionError(f"Unexpected request: {request.method} {request.url.path}")

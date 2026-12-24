@@ -672,7 +672,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="fwdi",
         description="Forward Intelligence unified CLI (Model Factory, Agents, Inference, Compute, Clusters, Yield).",
     )
-    parser.add_argument("--version", action="version", version=f"fwdi {__version__}")
+    parser.add_argument("--version", action="version", version=f"fwdi {__version__} (python)")
     parser.add_argument(
         "--output",
         dest="output_format",
@@ -3581,7 +3581,7 @@ def _run_parsed_args(
 
                 def _verify_new_key(new_secret: str) -> dict[str, Any]:
                     if client_override is not None:
-                        return client.health()
+                        return client.list_models()
                     probe = ForwardClient(
                         base_url=client.base_url,
                         api_key=new_secret,
@@ -3589,7 +3589,7 @@ def _run_parsed_args(
                         org_id=client._org_id,
                     )
                     try:
-                        return probe.health()
+                        return probe.list_models()
                     finally:
                         probe.close()
 
