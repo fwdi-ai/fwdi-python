@@ -932,12 +932,65 @@ def build_parser() -> argparse.ArgumentParser:
         p_dom_set.add_argument("--file", dest="policy_file", required=True)
         p_dom_set.add_argument("--dry-run", action="store_true", default=False)
 
-    # audit (FCLI-15)
-    p_aud = sub.add_parser("audit", help="Export organization audit evidence")
+    # audit (FCLI-15 + Serverless/Organization Audit Log Streaming & Querying)
+    p_aud = sub.add_parser(
+        "audit",
+        help="Query, stream, and export organization & serverless multi-tenant audit logs",
+    )
     aud_sub = p_aud.add_subparsers(dest="action", required=True)
     p_aud_exp = aud_sub.add_parser("export", help="Export organization audit log in CSV or JSONL format")
     p_aud_exp.add_argument("--export-format", choices=["csv", "jsonl"], default="jsonl")
     p_aud_exp.add_argument("--out", dest="output_path", default=None)
+    aud_sub.add_parser("status", help="Inspect organization audit log streaming config, writer GSA, and AWS ExternalId")
+    p_aud_en = aud_sub.add_parser("enable", help="Enable organization & serverless audit log streaming")
+    p_aud_en.add_argument(
+        "--categories",
+        default=None,
+        help="Comma-separated categories (control_plane,auth,inference,sandbox,training,batch,billing,security)",
+    )
+    p_aud_en.add_argument("--flush-interval-seconds", type=int, default=None)
+    p_aud_en.add_argument("--retention-days", type=int, default=None)
+    aud_sub.add_parser("disable", help="Disable organization & serverless audit log streaming")
+    p_aud_sk = aud_sub.add_parser(
+        "sinks", help="Manage organization GCS, S3 (STS + ExternalId), and HTTPS webhook sinks"
+    )
+    aud_sk_sub = p_aud_sk.add_subparsers(dest="org_audit_sinks_action", required=True)
+    aud_sk_sub.add_parser("list", help="List configured organization audit log sinks")
+    p_aud_sk_cr = aud_sk_sub.add_parser("create", help="Create an organization GCS, S3, or HTTPS webhook audit sink")
+    p_aud_sk_cr.add_argument("--name", required=True, help="RFC-1123 sink name (3-63 lowercase chars)")
+    p_aud_sk_cr.add_argument("--type", dest="sink_type", choices=["gcs", "s3", "webhook"], required=True)
+    p_aud_sk_cr.add_argument("--bucket", default=None)
+    p_aud_sk_cr.add_argument("--prefix", default="org-audit-logs")
+    p_aud_sk_cr.add_argument(
+        "--auth-mode",
+        dest="org_audit_auth_mode",
+        choices=["per_org_gsa", "customer_wif"],
+        default=None,
+    )
+    p_aud_sk_cr.add_argument("--wif-audience", default=None)
+    p_aud_sk_cr.add_argument("--wif-service-account", default=None)
+    p_aud_sk_cr.add_argument("--region", default=None)
+    p_aud_sk_cr.add_argument("--role-arn", default=None)
+    p_aud_sk_cr.add_argument("--url", default=None)
+    p_aud_sk_cr.add_argument("--secret-ref", default=None)
+    p_aud_sk_vf = aud_sk_sub.add_parser("verify", help="Verify IAM, ExternalId, and HTTPS reachability for a sink")
+    p_aud_sk_vf.add_argument("sink_id")
+    p_aud_sk_rm = aud_sk_sub.add_parser("delete", help="Delete an organization audit log sink")
+    p_aud_sk_rm.add_argument("sink_id")
+    aud_sk_sub.add_parser("flush", help="Flush pending organization & serverless audit events to active sinks")
+    p_aud_ev = aud_sub.add_parser("events", help="Query or export filtered organization & serverless audit events")
+    p_aud_ev.add_argument("--category", default=None)
+    p_aud_ev.add_argument("--service", default=None)
+    p_aud_ev.add_argument("--event-action", dest="event_action", default=None)
+    p_aud_ev.add_argument("--actor", default=None)
+    p_aud_ev.add_argument("--resource-type", default=None)
+    p_aud_ev.add_argument("--resource-id", default=None)
+    p_aud_ev.add_argument("--since", default=None)
+    p_aud_ev.add_argument("--until", default=None)
+    p_aud_ev.add_argument("--cursor", type=int, default=None)
+    p_aud_ev.add_argument("--limit", type=int, default=50)
+    p_aud_ev.add_argument("--export-format", choices=["ndjson", "csv"], default="ndjson")
+    p_aud_ev.add_argument("--out", dest="output_path", default=None)
 
     # webhooks (customer quota webhooks only; internal hardware intake never exposed) (FCLI-15)
     p_wh = sub.add_parser("webhooks", help="Configure and test customer quota alert webhooks")
@@ -3410,25 +3463,103 @@ def _run_parsed_args(
             saved_pol = put_fn(proposed_pol)
             return {**diff_res, "applied": True, "savedPolicy": saved_pol}
 
-        if args.command == "audit" and args.action == "export":
-            raw_audit = client.export_audit(fmt=args.export_format)
-            if args.output_path:
-                aud_path = Path(args.output_path).expanduser()
-                aud_path.parent.mkdir(parents=True, exist_ok=True)
-                aud_path.write_text(raw_audit, encoding="utf-8")
+        if args.command == "audit":
+            if args.action == "export":
+                raw_audit = client.export_audit(fmt=args.export_format)
+                if args.output_path:
+                    aud_path = Path(args.output_path).expanduser()
+                    aud_path.parent.mkdir(parents=True, exist_ok=True)
+                    aud_path.write_text(raw_audit, encoding="utf-8")
+                    return {
+                        "status": "exported",
+                        "format": args.export_format,
+                        "outputPath": str(aud_path),
+                        "bytes": len(raw_audit.encode("utf-8")),
+                        "sha256": "sha256:" + hashlib.sha256(raw_audit.encode("utf-8")).hexdigest(),
+                    }
                 return {
                     "status": "exported",
                     "format": args.export_format,
-                    "outputPath": str(aud_path),
                     "bytes": len(raw_audit.encode("utf-8")),
-                    "sha256": "sha256:" + hashlib.sha256(raw_audit.encode("utf-8")).hexdigest(),
+                    "_raw_stdout": raw_audit,
                 }
-            return {
-                "status": "exported",
-                "format": args.export_format,
-                "bytes": len(raw_audit.encode("utf-8")),
-                "_raw_stdout": raw_audit,
-            }
+            if args.action == "status":
+                return client.get_org_audit_logs_config()
+            if args.action == "enable":
+                cats = (
+                    [c.strip() for c in str(args.categories).split(",") if c.strip()]
+                    if getattr(args, "categories", None)
+                    else None
+                )
+                return client.update_org_audit_logs_config(
+                    streaming_enabled=True,
+                    include_categories=cats,
+                    flush_interval_seconds=args.flush_interval_seconds,
+                    retention_days=args.retention_days,
+                )
+            if args.action == "disable":
+                return client.update_org_audit_logs_config(streaming_enabled=False)
+            if args.action == "sinks":
+                sact = args.org_audit_sinks_action
+                if sact == "list":
+                    return client.list_org_audit_logs_sinks()
+                if sact == "create":
+                    return client.create_org_audit_logs_sink(
+                        name=args.name,
+                        sink_type=args.sink_type,
+                        bucket=args.bucket,
+                        prefix=args.prefix,
+                        auth_mode=args.org_audit_auth_mode,
+                        wif_audience=args.wif_audience,
+                        wif_service_account_email=args.wif_service_account,
+                        region=args.region,
+                        role_arn=args.role_arn,
+                        url=args.url,
+                        secret_ref=args.secret_ref,
+                        idempotency_key=getattr(args, "idempotency_key", None),
+                    )
+                if sact == "verify":
+                    return client.verify_org_audit_logs_sink(args.sink_id)
+                if sact == "delete":
+                    return client.delete_org_audit_logs_sink(args.sink_id)
+                if sact == "flush":
+                    return client.flush_org_audit_logs_sinks()
+            if args.action == "events":
+                if args.output_path:
+                    raw_ev = client.export_org_audit_logs_events(
+                        fmt=args.export_format,
+                        category=args.category,
+                        service=args.service,
+                        action=args.event_action,
+                        actor=args.actor,
+                        resource_type=args.resource_type,
+                        resource_id=args.resource_id,
+                        since=args.since,
+                        until=args.until,
+                        limit=args.limit,
+                    )
+                    ev_path = Path(args.output_path).expanduser()
+                    ev_path.parent.mkdir(parents=True, exist_ok=True)
+                    ev_path.write_text(raw_ev, encoding="utf-8")
+                    return {
+                        "status": "exported",
+                        "format": args.export_format,
+                        "outputPath": str(ev_path),
+                        "bytes": len(raw_ev.encode("utf-8")),
+                        "sha256": "sha256:" + hashlib.sha256(raw_ev.encode("utf-8")).hexdigest(),
+                    }
+                return client.query_org_audit_logs_events(
+                    category=args.category,
+                    service=args.service,
+                    action=args.event_action,
+                    actor=args.actor,
+                    resource_type=args.resource_type,
+                    resource_id=args.resource_id,
+                    since=args.since,
+                    until=args.until,
+                    cursor=args.cursor,
+                    limit=args.limit,
+                )
 
         if args.command == "webhooks" and args.webhook_domain == "quota":
             if args.webhook_action == "set":

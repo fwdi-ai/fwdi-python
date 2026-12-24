@@ -1374,6 +1374,175 @@ class ForwardClient:
         r.raise_for_status()
         return r.text
 
+    def get_org_audit_logs_config(self) -> dict[str, Any]:
+        """Inspect organization-wide Serverless & Control Plane audit log streaming config and IAM setup guide."""
+        r = self._grid_client.get("/v1/audit/config")
+        r.raise_for_status()
+        return r.json()
+
+    def update_org_audit_logs_config(
+        self,
+        *,
+        streaming_enabled: bool | None = None,
+        include_categories: list[str] | None = None,
+        flush_interval_seconds: int | None = None,
+        retention_days: int | None = None,
+    ) -> dict[str, Any]:
+        """Enable/disable organization-wide audit log streaming or update included categories and retention."""
+        payload: dict[str, Any] = {}
+        if streaming_enabled is not None:
+            payload["streamingEnabled"] = bool(streaming_enabled)
+        if include_categories is not None:
+            payload["includeCategories"] = list(include_categories)
+        if flush_interval_seconds is not None:
+            payload["flushIntervalSeconds"] = int(flush_interval_seconds)
+        if retention_days is not None:
+            payload["retentionDays"] = int(retention_days)
+        r = self._grid_client.put("/v1/audit/config", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    def list_org_audit_logs_sinks(self) -> dict[str, Any]:
+        """List configured organization-wide audit log streaming sinks (GCS, S3, HTTPS Webhook)."""
+        r = self._grid_client.get("/v1/audit/sinks")
+        r.raise_for_status()
+        return r.json()
+
+    def create_org_audit_logs_sink(
+        self,
+        *,
+        name: str,
+        sink_type: Literal["gcs", "s3", "webhook"],
+        bucket: str | None = None,
+        prefix: str | None = "org-audit-logs",
+        auth_mode: Literal["per_org_gsa", "customer_wif"] | None = None,
+        wif_audience: str | None = None,
+        wif_service_account_email: str | None = None,
+        region: str | None = None,
+        role_arn: str | None = None,
+        url: str | None = None,
+        secret_ref: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Register an organization-wide GCS, S3 (STS + ExternalId), or HTTPS webhook audit log sink."""
+        payload: dict[str, Any] = {"name": name, "sinkType": sink_type}
+        if bucket is not None:
+            payload["bucket"] = bucket
+        if prefix is not None:
+            payload["prefix"] = prefix
+        if auth_mode is not None:
+            payload["authMode"] = auth_mode
+        if wif_audience is not None:
+            payload["wifAudience"] = wif_audience
+        if wif_service_account_email is not None:
+            payload["wifServiceAccountEmail"] = wif_service_account_email
+        if region is not None:
+            payload["region"] = region
+        if role_arn is not None:
+            payload["roleArn"] = role_arn
+        if url is not None:
+            payload["url"] = url
+        if secret_ref is not None:
+            payload["secretRef"] = secret_ref
+        idem = (idempotency_key or f"osnk-{uuid.uuid4().hex[:16]}").strip()
+        r = self._grid_client.post("/v1/audit/sinks", json=payload, headers={"Idempotency-Key": idem})
+        r.raise_for_status()
+        return r.json()
+
+    def verify_org_audit_logs_sink(self, sink_id: str) -> dict[str, Any]:
+        """Live-probe an organization audit log sink and persist verified status honestly."""
+        encoded_sink = urllib.parse.quote(sink_id.strip(), safe="")
+        r = self._grid_client.post(f"/v1/audit/sinks/{encoded_sink}/verify")
+        r.raise_for_status()
+        return r.json()
+
+    def delete_org_audit_logs_sink(self, sink_id: str) -> dict[str, Any]:
+        """Delete an organization audit log streaming sink."""
+        encoded_sink = urllib.parse.quote(sink_id.strip(), safe="")
+        r = self._grid_client.delete(f"/v1/audit/sinks/{encoded_sink}")
+        r.raise_for_status()
+        return r.json()
+
+    def flush_org_audit_logs_sinks(self) -> dict[str, Any]:
+        """Trigger immediate delivery of pending organization & serverless audit events to active sinks."""
+        r = self._grid_client.post("/v1/audit/sinks/flush")
+        r.raise_for_status()
+        return r.json()
+
+    def query_org_audit_logs_events(
+        self,
+        *,
+        category: str | None = None,
+        service: str | None = None,
+        action: str | None = None,
+        actor: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        cursor: int | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Query tenant-isolated organization & serverless audit events."""
+        params: dict[str, Any] = {"limit": int(limit), "format": "json"}
+        if category:
+            params["category"] = category
+        if service:
+            params["service"] = service
+        if action:
+            params["action"] = action
+        if actor:
+            params["actor"] = actor
+        if resource_type:
+            params["resourceType"] = resource_type
+        if resource_id:
+            params["resourceId"] = resource_id
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        if cursor is not None:
+            params["cursor"] = int(cursor)
+        r = self._grid_client.get("/v1/audit/events", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def export_org_audit_logs_events(
+        self,
+        *,
+        fmt: Literal["ndjson", "csv"] = "ndjson",
+        category: str | None = None,
+        service: str | None = None,
+        action: str | None = None,
+        actor: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 200,
+    ) -> str:
+        """Export filtered organization & serverless audit events as NDJSON or CSV."""
+        params: dict[str, Any] = {"limit": int(limit), "format": fmt}
+        if category:
+            params["category"] = category
+        if service:
+            params["service"] = service
+        if action:
+            params["action"] = action
+        if actor:
+            params["actor"] = actor
+        if resource_type:
+            params["resourceType"] = resource_type
+        if resource_id:
+            params["resourceId"] = resource_id
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        r = self._grid_client.get("/v1/audit/events", params=params)
+        r.raise_for_status()
+        return r.text
+
     def register_quota_webhook(self, url: str) -> dict[str, Any]:
         r = self._grid_client.post("/v1/webhooks/quota", json={"url": url})
         r.raise_for_status()
@@ -3345,6 +3514,7 @@ class ForwardClient:
         policy_profile: Literal["cis_default", "metadata_all", "request_all"] | None = None,
         flush_interval_seconds: int | None = None,
         max_batch_bytes: int | None = None,
+        query_ingest_enabled: bool | None = None,
     ) -> dict[str, Any]:
         """Enable/disable audit log streaming or update the cluster Kubernetes audit policy profile."""
         encoded_id = validate_cluster_id(cluster_id)
@@ -3357,6 +3527,8 @@ class ForwardClient:
             payload["flushIntervalSeconds"] = int(flush_interval_seconds)
         if max_batch_bytes is not None:
             payload["maxBatchBytes"] = int(max_batch_bytes)
+        if query_ingest_enabled is not None:
+            payload["queryIngestEnabled"] = bool(query_ingest_enabled)
         r = self._grid_client.put(f"/v1/clusters/{encoded_id}/audit-logs/config", json=payload)
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
         return r.json()
@@ -5511,6 +5683,7 @@ class AsyncForwardClient:
         policy_profile: Literal["cis_default", "metadata_all", "request_all"] | None = None,
         flush_interval_seconds: int | None = None,
         max_batch_bytes: int | None = None,
+        query_ingest_enabled: bool | None = None,
     ) -> dict[str, Any]:
         """Enable/disable audit log streaming or update the cluster Kubernetes audit policy profile."""
         encoded_id = validate_cluster_id(cluster_id)
@@ -5523,6 +5696,8 @@ class AsyncForwardClient:
             payload["flushIntervalSeconds"] = int(flush_interval_seconds)
         if max_batch_bytes is not None:
             payload["maxBatchBytes"] = int(max_batch_bytes)
+        if query_ingest_enabled is not None:
+            payload["queryIngestEnabled"] = bool(query_ingest_enabled)
         r = await self._grid_client.put(f"/v1/clusters/{encoded_id}/audit-logs/config", json=payload)
         _raise_for_cluster_control_plane_status(r, feature_name="CLUSTER_AUDIT_LOGS")
         return r.json()
@@ -6246,6 +6421,166 @@ class AsyncForwardClient:
         if fmt not in {"csv", "jsonl"}:
             raise ValueError(f"Unsupported audit export format {fmt!r}; expected 'csv' or 'jsonl'.")
         r = await self._grid_client.get("/v1/audit/export", params={"format": fmt})
+        r.raise_for_status()
+        return r.text
+
+    async def get_org_audit_logs_config(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/audit/config")
+        r.raise_for_status()
+        return r.json()
+
+    async def update_org_audit_logs_config(
+        self,
+        *,
+        streaming_enabled: bool | None = None,
+        include_categories: list[str] | None = None,
+        flush_interval_seconds: int | None = None,
+        retention_days: int | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if streaming_enabled is not None:
+            payload["streamingEnabled"] = bool(streaming_enabled)
+        if include_categories is not None:
+            payload["includeCategories"] = list(include_categories)
+        if flush_interval_seconds is not None:
+            payload["flushIntervalSeconds"] = int(flush_interval_seconds)
+        if retention_days is not None:
+            payload["retentionDays"] = int(retention_days)
+        r = await self._grid_client.put("/v1/audit/config", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_org_audit_logs_sinks(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/audit/sinks")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_org_audit_logs_sink(
+        self,
+        *,
+        name: str,
+        sink_type: Literal["gcs", "s3", "webhook"],
+        bucket: str | None = None,
+        prefix: str | None = "org-audit-logs",
+        auth_mode: Literal["per_org_gsa", "customer_wif"] | None = None,
+        wif_audience: str | None = None,
+        wif_service_account_email: str | None = None,
+        region: str | None = None,
+        role_arn: str | None = None,
+        url: str | None = None,
+        secret_ref: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": name, "sinkType": sink_type}
+        if bucket is not None:
+            payload["bucket"] = bucket
+        if prefix is not None:
+            payload["prefix"] = prefix
+        if auth_mode is not None:
+            payload["authMode"] = auth_mode
+        if wif_audience is not None:
+            payload["wifAudience"] = wif_audience
+        if wif_service_account_email is not None:
+            payload["wifServiceAccountEmail"] = wif_service_account_email
+        if region is not None:
+            payload["region"] = region
+        if role_arn is not None:
+            payload["roleArn"] = role_arn
+        if url is not None:
+            payload["url"] = url
+        if secret_ref is not None:
+            payload["secretRef"] = secret_ref
+        idem = (idempotency_key or f"osnk-{uuid.uuid4().hex[:16]}").strip()
+        r = await self._grid_client.post("/v1/audit/sinks", json=payload, headers={"Idempotency-Key": idem})
+        r.raise_for_status()
+        return r.json()
+
+    async def verify_org_audit_logs_sink(self, sink_id: str) -> dict[str, Any]:
+        encoded_sink = urllib.parse.quote(sink_id.strip(), safe="")
+        r = await self._grid_client.post(f"/v1/audit/sinks/{encoded_sink}/verify")
+        r.raise_for_status()
+        return r.json()
+
+    async def delete_org_audit_logs_sink(self, sink_id: str) -> dict[str, Any]:
+        encoded_sink = urllib.parse.quote(sink_id.strip(), safe="")
+        r = await self._grid_client.delete(f"/v1/audit/sinks/{encoded_sink}")
+        r.raise_for_status()
+        return r.json()
+
+    async def flush_org_audit_logs_sinks(self) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/audit/sinks/flush")
+        r.raise_for_status()
+        return r.json()
+
+    async def query_org_audit_logs_events(
+        self,
+        *,
+        category: str | None = None,
+        service: str | None = None,
+        action: str | None = None,
+        actor: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        cursor: int | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": int(limit), "format": "json"}
+        if category:
+            params["category"] = category
+        if service:
+            params["service"] = service
+        if action:
+            params["action"] = action
+        if actor:
+            params["actor"] = actor
+        if resource_type:
+            params["resourceType"] = resource_type
+        if resource_id:
+            params["resourceId"] = resource_id
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        if cursor is not None:
+            params["cursor"] = int(cursor)
+        r = await self._grid_client.get("/v1/audit/events", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def export_org_audit_logs_events(
+        self,
+        *,
+        fmt: Literal["ndjson", "csv"] = "ndjson",
+        category: str | None = None,
+        service: str | None = None,
+        action: str | None = None,
+        actor: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 200,
+    ) -> str:
+        params: dict[str, Any] = {"limit": int(limit), "format": fmt}
+        if category:
+            params["category"] = category
+        if service:
+            params["service"] = service
+        if action:
+            params["action"] = action
+        if actor:
+            params["actor"] = actor
+        if resource_type:
+            params["resourceType"] = resource_type
+        if resource_id:
+            params["resourceId"] = resource_id
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        r = await self._grid_client.get("/v1/audit/events", params=params)
         r.raise_for_status()
         return r.text
 
