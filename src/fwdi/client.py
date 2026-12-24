@@ -2089,6 +2089,143 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Owner-Approved Cluster Company Access, Shared Clusters & Commissions (`ENG-10181` / `RSL-03` / `RSL-07`) ---
+
+    def list_shared_clusters(self, *, assigned_to_me: bool = False) -> dict[str, Any]:
+        params = {"assignedToMe": "true"} if assigned_to_me else None
+        r = self._grid_client.get("/v1/clusters/shared", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_connection_info(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/connection-info")
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_company_approvals(
+        self,
+        cluster_id: str,
+        *,
+        include_inactive: bool = False,
+    ) -> dict[str, Any]:
+        params = {"includeInactive": "true"} if include_inactive else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/access/approvals", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def grant_cluster_company_approval(
+        self,
+        cluster_id: str,
+        *,
+        approved_org_id: str,
+        access_level: str,
+        scope_kind: str,
+        expires_at: str,
+        allowed_namespaces: list[str] | None = None,
+        shell_data_access_acknowledged: bool = False,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "approvedOrgId": approved_org_id,
+            "accessLevel": access_level,
+            "scopeKind": scope_kind,
+            "allowedNamespaces": list(allowed_namespaces or []),
+            "expiresAt": expires_at,
+            "shellDataAccessAcknowledged": shell_data_access_acknowledged,
+        }
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/access/approvals", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def revoke_cluster_company_approval(
+        self,
+        cluster_id: str,
+        approval_id: str,
+        *,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        r = self._grid_client.request(
+            "DELETE",
+            f"/v1/clusters/{cluster_id}/access/approvals/{approval_id}",
+            json={"reason": reason} if reason else None,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def assign_cluster_approval_member(
+        self,
+        cluster_id: str,
+        approval_id: str,
+        *,
+        user_id: str | None = None,
+        user_email: str | None = None,
+        display_name: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if user_id:
+            body["userId"] = user_id
+        if user_email:
+            body["userEmail"] = user_email
+        if display_name:
+            body["displayName"] = display_name
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/access/approvals/{approval_id}/members", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def remove_cluster_approval_member(
+        self,
+        cluster_id: str,
+        approval_id: str,
+        member_user_id: str,
+    ) -> dict[str, Any]:
+        r = self._grid_client.delete(
+            f"/v1/clusters/{cluster_id}/access/approvals/{approval_id}/members/{member_user_id}"
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def list_reseller_links(self, *, include_inactive: bool = False) -> dict[str, Any]:
+        params = {"include_inactive": "true"} if include_inactive else None
+        r = self._grid_client.get("/v1/reseller/links", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def upsert_reseller_link(
+        self,
+        *,
+        client_org_id: str,
+        earning_model: str,
+        operating_role: str,
+        parent_contract_id: str | None = None,
+        starts_at: str | None = None,
+        ends_at: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "clientOrgId": client_org_id,
+            "earningModel": earning_model,
+            "operatingRole": operating_role,
+        }
+        if parent_contract_id:
+            body["parentContractId"] = parent_contract_id
+        if starts_at:
+            body["startsAt"] = starts_at
+        if ends_at:
+            body["endsAt"] = ends_at
+        r = self._grid_client.post("/v1/reseller/links", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def reconcile_reseller_allocations(self, *, grant_envelope: str | None = None) -> dict[str, Any]:
+        headers = {"X-Fwdi-Grant-Envelope": grant_envelope} if grant_envelope else None
+        r = self._grid_client.get("/v1/reseller/allocations/reconcile", headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def get_reseller_commission_statement(self, *, currency: str | None = None) -> dict[str, Any]:
+        params = {"currency": currency} if currency else None
+        r = self._grid_client.get("/v1/reseller/commissions/statement", params=params)
+        r.raise_for_status()
+        return r.json()
+
     # --- Forward Architect, Agent Studio & Reimaginer (`FCLI-20a` / `managed_agents_suite.py`) ---
 
     def get_architect_workspace(self, *, persona_id: str | None = None, demo: bool = False) -> dict[str, Any]:
@@ -6790,6 +6927,144 @@ class AsyncForwardClient:
             json={"reason": reason},
             headers=headers,
         )
+        r.raise_for_status()
+        return r.json()
+
+    async def list_shared_clusters(self, *, assigned_to_me: bool = False) -> dict[str, Any]:
+        params = {"assignedToMe": "true"} if assigned_to_me else None
+        r = await self._grid_client.get("/v1/clusters/shared", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_connection_info(self, cluster_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/connection-info")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_cluster_company_approvals(
+        self,
+        cluster_id: str,
+        *,
+        include_inactive: bool = False,
+    ) -> dict[str, Any]:
+        params = {"includeInactive": "true"} if include_inactive else None
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/access/approvals", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def grant_cluster_company_approval(
+        self,
+        cluster_id: str,
+        *,
+        approved_org_id: str,
+        access_level: str,
+        scope_kind: str,
+        expires_at: str,
+        allowed_namespaces: list[str] | None = None,
+        shell_data_access_acknowledged: bool = False,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "approvedOrgId": approved_org_id,
+            "accessLevel": access_level,
+            "scopeKind": scope_kind,
+            "allowedNamespaces": list(allowed_namespaces or []),
+            "expiresAt": expires_at,
+            "shellDataAccessAcknowledged": shell_data_access_acknowledged,
+        }
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/access/approvals", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def revoke_cluster_company_approval(
+        self,
+        cluster_id: str,
+        approval_id: str,
+        *,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        r = await self._grid_client.request(
+            "DELETE",
+            f"/v1/clusters/{cluster_id}/access/approvals/{approval_id}",
+            json={"reason": reason} if reason else None,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def assign_cluster_approval_member(
+        self,
+        cluster_id: str,
+        approval_id: str,
+        *,
+        user_id: str | None = None,
+        user_email: str | None = None,
+        display_name: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if user_id:
+            body["userId"] = user_id
+        if user_email:
+            body["userEmail"] = user_email
+        if display_name:
+            body["displayName"] = display_name
+        r = await self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/access/approvals/{approval_id}/members",
+            json=body,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def remove_cluster_approval_member(
+        self,
+        cluster_id: str,
+        approval_id: str,
+        member_user_id: str,
+    ) -> dict[str, Any]:
+        r = await self._grid_client.delete(
+            f"/v1/clusters/{cluster_id}/access/approvals/{approval_id}/members/{member_user_id}"
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def list_reseller_links(self, *, include_inactive: bool = False) -> dict[str, Any]:
+        params = {"include_inactive": "true"} if include_inactive else None
+        r = await self._grid_client.get("/v1/reseller/links", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def upsert_reseller_link(
+        self,
+        *,
+        client_org_id: str,
+        earning_model: str,
+        operating_role: str,
+        parent_contract_id: str | None = None,
+        starts_at: str | None = None,
+        ends_at: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "clientOrgId": client_org_id,
+            "earningModel": earning_model,
+            "operatingRole": operating_role,
+        }
+        if parent_contract_id:
+            body["parentContractId"] = parent_contract_id
+        if starts_at:
+            body["startsAt"] = starts_at
+        if ends_at:
+            body["endsAt"] = ends_at
+        r = await self._grid_client.post("/v1/reseller/links", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def reconcile_reseller_allocations(self, *, grant_envelope: str | None = None) -> dict[str, Any]:
+        headers = {"X-Fwdi-Grant-Envelope": grant_envelope} if grant_envelope else None
+        r = await self._grid_client.get("/v1/reseller/allocations/reconcile", headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_reseller_commission_statement(self, *, currency: str | None = None) -> dict[str, Any]:
+        params = {"currency": currency} if currency else None
+        r = await self._grid_client.get("/v1/reseller/commissions/statement", params=params)
         r.raise_for_status()
         return r.json()
 
