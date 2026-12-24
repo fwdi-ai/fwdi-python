@@ -41,7 +41,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://fwdi.ai"
-Documentation = "https://fwdi.ai/docs/forward-cli"
+Documentation = "https://docs.fwdi.ai"
 Repository = "https://github.com/fwdi-ai/fwdi-python"
 Issues = "https://github.com/fwdi-ai/fwdi-python/issues"
 
