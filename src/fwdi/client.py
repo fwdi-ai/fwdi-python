@@ -3340,7 +3340,7 @@ class ForwardClient:
         requested_tier_mbps_per_tib: int | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Perform an online Managed Lustre capacity/throughput resize with Oikos contract amendment."""
+        """Perform an online Managed Lustre capacity/throughput resize with contract amendment."""
         encoded_id = validate_cluster_id(cluster_id)
         payload = build_lustre_resize_payload(
             new_capacity_gib=new_capacity_gib,
@@ -3473,7 +3473,7 @@ class ForwardClient:
         elapsed_hours: int | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Swap cluster hardware generation with Oikos contract amendment."""
+        """Swap cluster hardware generation with contract amendment."""
         encoded_id = validate_cluster_id(cluster_id)
         payload = build_swap_generation_payload(
             target_accelerator=target_accelerator,
@@ -5502,7 +5502,7 @@ class AsyncForwardClient:
         requested_tier_mbps_per_tib: int | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Perform an online Managed Lustre capacity/throughput resize with Oikos contract amendment."""
+        """Perform an online Managed Lustre capacity/throughput resize with contract amendment."""
         encoded_id = validate_cluster_id(cluster_id)
         payload = build_lustre_resize_payload(
             new_capacity_gib=new_capacity_gib,
@@ -5642,7 +5642,7 @@ class AsyncForwardClient:
         elapsed_hours: int | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Swap cluster hardware generation with Oikos contract amendment."""
+        """Swap cluster hardware generation with contract amendment."""
         encoded_id = validate_cluster_id(cluster_id)
         payload = build_swap_generation_payload(
             target_accelerator=target_accelerator,

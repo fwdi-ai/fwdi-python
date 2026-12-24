@@ -194,7 +194,7 @@ def register_phase2_parsers(
     p_trc_rl.add_argument("--target-dataset", default=None)
 
     # --- clusters create / storage / firewall / upgrade / validation extensions ---
-    p_clu_crt = clu_sub.add_parser("create", help="Provision a Dedicated AI Cluster with Oikos contract sync")
+    p_clu_crt = clu_sub.add_parser("create", help="Provision a Dedicated AI Cluster with contract sync")
     p_clu_crt.add_argument("--name", required=True)
     p_clu_crt.add_argument("--gpu", "--accelerator-type", dest="accelerator_type", required=True)
     p_clu_crt.add_argument("--gpus", "--xpu-count", dest="xpu_count", type=int, required=True)
@@ -449,7 +449,7 @@ def register_phase2_parsers(
 
     p_clu_swap = clu_sub.add_parser(
         "swap-generation",
-        help="Swap cluster accelerator generation with Oikos contract amendment (TEST-gated; HTTP 501 in prod)",
+        help="Swap cluster accelerator generation with contract amendment (TEST-gated; HTTP 501 in prod)",
     )
     p_clu_swap.add_argument("cluster_id")
     p_clu_swap.add_argument("--target-accelerator", required=True)

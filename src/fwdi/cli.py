@@ -1015,7 +1015,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sup_bun.add_argument("--out", dest="output_path", default=None, help="Write 0600 bundle JSON after preview")
     p_sup_create = sup_sub.add_parser(
         "create",
-        help="Preview (default) or submit (--confirm) an org-scoped Forward Support request backed by Oikos/Pylon",
+        help="Preview (default) or submit (--confirm) an org-scoped Forward Support request",
     )
     p_sup_create.add_argument("--subject", required=True, help="Short summary of the issue")
     p_sup_create.add_argument("--message", required=True, help="Detailed issue description (auto-scrubbed)")

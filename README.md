@@ -2,9 +2,9 @@
 
 [![PyPI](https://img.shields.io/pypi/v/fwdi.svg)](https://pypi.org/project/fwdi/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Docs](https://img.shields.io/badge/docs-docs.fwdi.ai-0C6DFF.svg)](https://docs.fwdi.ai)
+[![Docs](https://img.shields.io/badge/docs-fwdi.ai%2Fdocs-0C6DFF.svg)](https://fwdi.ai/docs)
 
-Official Python SDK (`ForwardClient` / `AsyncForwardClient`) and unified CLI (`fwdi` / `forward`) for **Forward Intelligence**. Operate Model Factory, Agents, Inference, and Dedicated AI Clusters from one typed Python client and CLI.
+Official Python SDK (`ForwardClient` / `AsyncForwardClient`) and unified CLI (`fwdi` / `forward`) for **Forward Intelligence**. Operate Agent Factory, Model Factory, Inference, and Compute from one typed Python client and CLI.
 
 ## Install
 
@@ -71,12 +71,12 @@ forward qualify docs-parity
 
 | Resource | Link |
 | :--- | :--- |
-| **Quickstart & Platform Guides** | [docs.fwdi.ai/guides/quickstart](https://docs.fwdi.ai/guides/quickstart) |
-| **CLI Reference (45 command groups, 400+ commands)** | [docs.fwdi.ai/cli/overview](https://docs.fwdi.ai/cli/overview) |
-| **Python SDK Reference (sync & async)** | [docs.fwdi.ai/sdk/python/overview](https://docs.fwdi.ai/sdk/python/overview) |
-| **Interactive API Reference (OpenAPI 3.1)** | [docs.fwdi.ai/api-reference/overview](https://docs.fwdi.ai/api-reference/overview) |
-| **Local `$0`-Burn Emulator Guide** | [docs.fwdi.ai/guides/local-emulator](https://docs.fwdi.ai/guides/local-emulator) |
-| **Coding Agent Skill & Docs MCP** | [fwdi.ai/skill.md](https://fwdi.ai/skill.md) · `https://docs.fwdi.ai/mcp` |
+| **Quickstart & Platform Guides** | [fwdi.ai/docs/guides/quickstart](https://fwdi.ai/docs/guides/quickstart) |
+| **CLI Reference (45 command groups, 400+ commands)** | [fwdi.ai/docs/cli/overview](https://fwdi.ai/docs/cli/overview) |
+| **Python SDK Reference (sync & async)** | [fwdi.ai/docs/sdk/python/overview](https://fwdi.ai/docs/sdk/python/overview) |
+| **Interactive API Reference (OpenAPI 3.1)** | [fwdi.ai/docs/api-reference/overview](https://fwdi.ai/docs/api-reference/overview) |
+| **Local `$0`-Burn Emulator Guide** | [fwdi.ai/docs/guides/local-emulator](https://fwdi.ai/docs/guides/local-emulator) |
+| **Coding Agent Skill & Docs MCP** | [fwdi.ai/skill.md](https://fwdi.ai/skill.md) · `https://fwdi.ai/docs/mcp` |
 
 ## License
 
