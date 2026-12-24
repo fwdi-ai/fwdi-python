@@ -1943,9 +1943,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_env_reg.add_argument("--slug", required=True)
     p_env_reg.add_argument("--name", required=True)
     p_env_reg.add_argument("--version", default="0.1.0")
-    p_env_reg.add_argument("--digest", required=True)
+    p_env_reg.add_argument("--digest", required=True, help="Content or manifest digest (sha256:...)")
     p_env_reg.add_argument("--description", default="Custom verifier environment")
-    p_env_push = env_sub.add_parser("push", help="Bundle a local directory and register it in Environments Hub")
+    p_env_push = env_sub.add_parser(
+        "push",
+        help="Hash a local environment directory (sha256) and register its tasks in Environments Hub",
+    )
     p_env_push.add_argument("path", help="Path to local environment directory containing forward-env.json or source")
     p_env_push.add_argument("--slug", default=None)
     p_env_push.add_argument("--name", default=None)
@@ -1959,7 +1962,10 @@ def build_parser() -> argparse.ArgumentParser:
     eval_sub.add_parser("list", help="List hosted evaluation runs")
     p_eval_lb = eval_sub.add_parser("leaderboard", help="Show Forward-EnterpriseBench leaderboard")
     p_eval_lb.add_argument("--env", default=None, help="Filter leaderboard by environment slug")
-    p_eval_run = eval_sub.add_parser("run", help="Run a hosted evaluation ($0 sandbox on Forward Inference)")
+    p_eval_run = eval_sub.add_parser(
+        "run",
+        help="Run a single-turn hosted evaluation (resubmit if interrupted; $0 sandbox fee on Forward Inference)",
+    )
     p_eval_run.add_argument("env_pos", nargs="?", default=None, help="Optional positional environment slug")
     p_eval_run.add_argument("--env", dest="env_opt", default=None, help="Environment slug")
     p_eval_run.add_argument("--model", required=True)
@@ -1983,7 +1989,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--api-base-url",
         dest="external_api_base_url",
         default=os.getenv("FORWARD_EXTERNAL_EVAL_API_BASE_URL"),
-        help="OpenAI-compatible base URL required when --provider=external",
+        help=(
+            "OpenAI-compatible HTTPS base URL when --provider=external "
+            "(shows latency estimate; not billed as Sandbox PAYG)"
+        ),
     )
     p_eval_score = eval_sub.add_parser("score", help="Call non-generative POST /v1/evaluations")
     p_eval_score.add_argument("--prompt", required=True)
