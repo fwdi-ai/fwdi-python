@@ -61,8 +61,8 @@ VALID_REMEDIATION_MODES: tuple[RemediationPolicyMode, ...] = (
 )
 
 DEFAULT_GOOGLE_OIDC_ISSUER = "https://accounts.google.com"
-DEFAULT_OIKOS_OIDC_ISSUER = "https://auth.forlex.ai"
-DEFAULT_OIKOS_OIDC_TEST_ISSUER = "https://auth.test.forlex.ai"
+DEFAULT_OIKOS_OIDC_ISSUER = "https://auth.fwdi.ai"
+DEFAULT_OIKOS_OIDC_TEST_ISSUER = "https://auth.test.fwdi.ai"
 DEFAULT_OIKOS_OIDC_CLIENT_ID = "fwdi-cli"
 DEFAULT_OIKOS_OIDC_SCOPES: tuple[str, ...] = ("openid", "email", "profile", "cluster:kubectl")
 OIKOS_CLUSTER_RESOURCE_PREFIX = "urn:forlex:cluster:"
@@ -74,7 +74,7 @@ def is_oikos_oidc_issuer(issuer: str) -> bool:
     """Return True when ``issuer`` points to an Oikos OAuth 2.1 / OIDC authorization server."""
     host = (urllib.parse.urlparse(issuer.strip()).hostname or "").lower().rstrip(".")
     return (
-        host in {"auth.forlex.ai", "auth.test.forlex.ai"}
+        host in {"auth.fwdi.ai", "auth.test.fwdi.ai", "auth.forlex.ai", "auth.test.forlex.ai"}
         or host.endswith(".oikos.test.platform.forlex.cloud")
         or host.endswith(".oikos.prod.platform.forlex.cloud")
     )
