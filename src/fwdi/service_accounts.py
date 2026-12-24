@@ -378,7 +378,7 @@ def wait_for_lifecycle(
 
 
 class ServiceAccountsClient:
-    """Client for managing organization-owned Forward Service Accounts in Oikos (`FCLI-30i`)."""
+    """Client for managing organization-owned Forward Service Accounts (`auth.fwdi.ai`)."""
 
     def __init__(
         self,
