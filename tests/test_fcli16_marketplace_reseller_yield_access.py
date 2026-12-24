@@ -119,10 +119,11 @@ def test_fcli16_marketplace_preview_vs_confirm_and_aws_grants(tmp_path: Path) ->
             == "srv_1"
         )
 
-        # Default lease without --confirm MUST preview only (no paid effect executed).
+        # Default lease without --confirm MUST preview only (no paid effect executed) and default to container_rootless.
         preview = run_cli(["marketplace", "lease", "srv_1", "--gpu-slices", "2"], client_override=client)
         assert preview["status"] == "preview_only"
         assert preview["paidEffectExecuted"] is False
+        assert preview["proposedLease"]["isolationDriver"] == "container_rootless"
 
         # Confirmed lease executes with grant envelope.
         leased = run_cli(
@@ -366,5 +367,107 @@ def test_fcli16_clusters_access_namespace_delegation_and_security_guards(tmp_pat
             run_cli(["clusters", "access", "viewers", "revoke", "clu_1", "usr_2"], client_override=client)["status"]
             == "revoked"
         )
+    finally:
+        client.close()
+
+
+def test_mkt002_canonical_isolation_drivers_aliases_and_bare_metal_ssh_guard() -> None:
+    from fwdi.cli import (
+        CANONICAL_MARKETPLACE_ISOLATION_DRIVERS,
+        normalize_marketplace_isolation_driver,
+    )
+
+    assert CANONICAL_MARKETPLACE_ISOLATION_DRIVERS == (
+        "container_rootless",
+        "kata_microvm",
+        "cluster_pure_node",
+        "bare_metal_ssh",
+    )
+    assert normalize_marketplace_isolation_driver("openshell_container") == "container_rootless"
+    assert normalize_marketplace_isolation_driver("container_rootless_pquota") == "container_rootless"
+    assert normalize_marketplace_isolation_driver("kubevirt_vm") == "kata_microvm"
+    assert normalize_marketplace_isolation_driver("kata_vm") == "kata_microvm"
+    assert normalize_marketplace_isolation_driver("vcluster_private_node") == "cluster_pure_node"
+    assert normalize_marketplace_isolation_driver("bare_metal_ssh") == "bare_metal_ssh"
+
+    with pytest.raises(ValueError, match="Unsupported marketplace isolation driver"):
+        normalize_marketplace_isolation_driver("gce_confidential_vm")
+
+    client = ForwardClient(
+        base_url="https://api.fwdi.ai/v1",
+        api_key="fwk_mkt002_1234",
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={"leaseId": "lease_ok"})),
+    )
+    try:
+        # Deprecated alias normalizes to canonical driver on the wire
+        alias_preview = run_cli(
+            [
+                "marketplace",
+                "lease",
+                "srv_1",
+                "--isolation-driver",
+                "openshell_container",
+                "--gpu-slices",
+                "4",
+                "--gpu-index-mask",
+                "15",
+            ],
+            client_override=client,
+        )
+        assert alias_preview["proposedLease"]["isolationDriver"] == "container_rootless"
+
+        # gce_confidential_vm fails closed
+        with pytest.raises(ValueError, match="Unsupported marketplace isolation driver"):
+            run_cli(
+                [
+                    "marketplace",
+                    "lease",
+                    "srv_1",
+                    "--isolation-driver",
+                    "gce_confidential_vm",
+                    "--gpu-slices",
+                    "8",
+                    "--gpu-index-mask",
+                    "255",
+                    "--whole-host",
+                ],
+                client_override=client,
+            )
+
+        # bare_metal_ssh prohibited on fractional slices / non-whole-host
+        with pytest.raises(ValueError, match="BARE_METAL_SSH_FRACTIONAL_SLICE_FORBIDDEN"):
+            run_cli(
+                [
+                    "marketplace",
+                    "lease",
+                    "srv_1",
+                    "--isolation-driver",
+                    "bare_metal_ssh",
+                    "--gpu-slices",
+                    "4",
+                    "--gpu-index-mask",
+                    "15",
+                ],
+                client_override=client,
+            )
+
+        # bare_metal_ssh succeeds on 8-GPU whole-host with mask 255
+        whole_preview = run_cli(
+            [
+                "marketplace",
+                "lease",
+                "srv_1",
+                "--isolation-driver",
+                "bare_metal_ssh",
+                "--gpu-slices",
+                "8",
+                "--gpu-index-mask",
+                "255",
+                "--whole-host",
+            ],
+            client_override=client,
+        )
+        assert whole_preview["proposedLease"]["isolationDriver"] == "bare_metal_ssh"
+        assert whole_preview["proposedLease"]["isWholeHost"] is True
     finally:
         client.close()
