@@ -111,6 +111,7 @@ class _LocalForwardState:
         }
         self.cluster_addons: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
         self.cluster_delegations: dict[str, dict[str, dict[str, Any]]] = {}
+        self.deployments: dict[str, dict[str, dict[str, Any]]] = {}
 
         # Agent Factory + Reimaginer state per tenant
         self.architect_plans: dict[str, list[dict[str, Any]]] = {}
@@ -1092,6 +1093,64 @@ def _dispatch(
             ],
             "usage": {"prompt_tokens": 12, "completion_tokens": 16, "total_tokens": 28},
         }
+
+    # --- Deployments (/v1/deployments) ---
+    if path == "/v1/deployments":
+        org_deps = state.deployments.setdefault(org_id, {})
+        if method == "GET":
+            items = list(org_deps.values())
+            return 200, {"deployments": items, "hasMore": False, "nextCursor": None}
+        if method == "POST":
+            hit = state.check_idempotency(org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body)
+            if hit is not None:
+                return hit
+            dep_id = f"dep_local_{uuid.uuid4().hex[:12]}"
+            dep_rec: dict[str, Any] = {
+                "id": dep_id,
+                "tenantId": org_id,
+                "name": str(body.get("name") or dep_id),
+                "modelId": str(body.get("modelId") or "open/qwen3.8-flash"),
+                "tier": str(body.get("tier") or "serverless"),
+                "gpuCount": int(body.get("gpuCount") or 1),
+                "minReplicas": int(body.get("minReplicas") or 0),
+                "maxReplicas": int(body.get("maxReplicas") or 1),
+                "status": "running",
+                "desiredState": "running",
+                "observedState": "running",
+                "desiredGeneration": 1,
+                "observedGeneration": 1,
+                "labels": dict(body.get("labels") or {}) if isinstance(body.get("labels"), dict) else {},
+                "createdAt": _now_iso(),
+            }
+            org_deps[dep_id] = dep_rec
+            state.store_idempotency(
+                org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body, status=200, body=dep_rec
+            )
+            return 200, dep_rec
+    if path.startswith("/v1/deployments/"):
+        org_deps = state.deployments.setdefault(org_id, {})
+        rest = path[len("/v1/deployments/") :].strip("/")
+        parts = rest.split("/")
+        dep_id = parts[0]
+        existing_dep = org_deps.get(dep_id)
+        if existing_dep is None:
+            return 404, {"detail": "Deployment not found", "code": "NOT_FOUND", "message": "Deployment not found"}
+        if len(parts) == 1:
+            if method == "GET":
+                return 200, existing_dep
+            if method == "PATCH":
+                for k, v in body.items():
+                    if k not in {"id", "tenantId"}:
+                        existing_dep[k] = v
+                existing_dep["desiredGeneration"] = int(existing_dep.get("desiredGeneration") or 1) + 1
+                existing_dep["observedGeneration"] = existing_dep["desiredGeneration"]
+                return 200, existing_dep
+            if method == "DELETE":
+                org_deps.pop(dep_id, None)
+                return 200, {"id": dep_id, "status": "deleted"}
+        if len(parts) == 2 and parts[1] == "reconcile" and method == "POST":
+            existing_dep["observedGeneration"] = existing_dep.get("desiredGeneration", 1)
+            return 200, existing_dep
 
     # --- Support Requests (ENG-9252 parity) ---
     if path == "/v1/support/requests":
