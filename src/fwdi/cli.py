@@ -122,6 +122,37 @@ _TERMINAL_STATUSES: frozenset[str] = frozenset(
 )
 _AGENT_STOP_STATUSES: frozenset[str] = _TERMINAL_STATUSES | frozenset({"interrupted", "awaiting_approval"})
 
+CANONICAL_MARKETPLACE_ISOLATION_DRIVERS: tuple[str, ...] = (
+    "container_rootless",
+    "kata_microvm",
+    "cluster_pure_node",
+    "bare_metal_ssh",
+)
+
+MARKETPLACE_ISOLATION_DRIVER_ALIASES: dict[str, str] = {
+    "container_rootless": "container_rootless",
+    "openshell_container": "container_rootless",
+    "container_rootless_pquota": "container_rootless",
+    "kata_microvm": "kata_microvm",
+    "kubevirt_vm": "kata_microvm",
+    "kata_vm": "kata_microvm",
+    "cluster_pure_node": "cluster_pure_node",
+    "vcluster_private_node": "cluster_pure_node",
+    "bare_metal_ssh": "bare_metal_ssh",
+}
+
+
+def normalize_marketplace_isolation_driver(raw: str) -> str:
+    """Normalize a Mode 3 Server Marketplace isolation driver to its canonical MKT-002 enum value."""
+    cleaned = raw.strip().lower()
+    canonical = MARKETPLACE_ISOLATION_DRIVER_ALIASES.get(cleaned)
+    if canonical is None:
+        raise ValueError(
+            f"Unsupported marketplace isolation driver {raw!r}; "
+            f"allowed canonical drivers are {list(CANONICAL_MARKETPLACE_ISOLATION_DRIVERS)}."
+        )
+    return canonical
+
 
 def _load_raw_config(config_path: Path | None = None) -> dict[str, Any]:
     path = config_path or CONFIG_PATH
@@ -2199,7 +2230,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_mkt_srv.add_argument("--grant-envelope", default=None)
     p_mkt_lease = mkt_sub.add_parser("lease", help="Preview or execute an authorized Server Marketplace lease")
     p_mkt_lease.add_argument("server_unit_id")
-    p_mkt_lease.add_argument("--isolation-driver", default="container_rootless_pquota")
+    p_mkt_lease.add_argument(
+        "--isolation-driver",
+        default="container_rootless",
+        help=(
+            "Canonical isolation driver: container_rootless, kata_microvm, cluster_pure_node, or bare_metal_ssh "
+            "(deprecated aliases openshell_container, container_rootless_pquota, kubevirt_vm, kata_vm, "
+            "vcluster_private_node are normalized)"
+        ),
+    )
     p_mkt_lease.add_argument("--gpu-slices", type=int, default=1)
     p_mkt_lease.add_argument("--gpu-index-mask", type=int, default=1)
     p_mkt_lease.add_argument("--whole-host", action="store_true", default=False)
@@ -4970,11 +5009,29 @@ def _run_parsed_args(
             if args.action == "servers":
                 return client.list_marketplace_servers(grant_envelope=args.grant_envelope)
             if args.action == "lease":
+                canonical_driver = normalize_marketplace_isolation_driver(str(args.isolation_driver))
+                gpu_slices = int(args.gpu_slices)
+                gpu_index_mask = int(args.gpu_index_mask)
+                is_whole_host = bool(args.whole_host)
+                if canonical_driver == "bare_metal_ssh" and (
+                    not is_whole_host or gpu_slices != 8 or gpu_index_mask != 0xFF
+                ):
+                    raise ValueError(
+                        "BARE_METAL_SSH_FRACTIONAL_SLICE_FORBIDDEN: bare_metal_ssh is strictly restricted "
+                        "to 8-GPU whole-host servers (--whole-host --gpu-slices 8 --gpu-index-mask 255)."
+                    )
+                if canonical_driver == "cluster_pure_node" and (
+                    not is_whole_host or gpu_slices != 8 or gpu_index_mask != 0xFF
+                ):
+                    raise ValueError(
+                        "DRIVER_REQUIRES_WHOLE_HOST_8_GPU: cluster_pure_node requires an 8-GPU whole-host "
+                        "server (--whole-host --gpu-slices 8 --gpu-index-mask 255)."
+                    )
                 lease_spec: dict[str, Any] = {
-                    "isolationDriver": args.isolation_driver,
-                    "gpuSliceCount": int(args.gpu_slices),
-                    "gpuIndexMask": int(args.gpu_index_mask),
-                    "isWholeHost": bool(args.whole_host),
+                    "isolationDriver": canonical_driver,
+                    "gpuSliceCount": gpu_slices,
+                    "gpuIndexMask": gpu_index_mask,
+                    "isWholeHost": is_whole_host,
                 }
                 if args.preview or not args.confirm:
                     return {
