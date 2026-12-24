@@ -481,6 +481,19 @@ def register_phase2_parsers(
     )
     p_al_en.add_argument("--flush-interval-seconds", type=int, default=None)
     p_al_en.add_argument("--max-batch-bytes", type=int, default=None)
+    p_al_en.add_argument(
+        "--query-ingest",
+        dest="query_ingest_enabled",
+        action="store_true",
+        default=None,
+        help="Automatically mirror redacted Metadata-only events to the Console/CLI query index (default on)",
+    )
+    p_al_en.add_argument(
+        "--no-query-ingest",
+        dest="query_ingest_enabled",
+        action="store_false",
+        help="Disable automatic mirroring of events to Forward's Console/CLI query index",
+    )
     p_al_dis = clu_al_sub.add_parser("disable", help="Disable customer audit log streaming sinks for a cluster")
     p_al_dis.add_argument("cluster_id")
     p_al_pol = clu_al_sub.add_parser("policy", help="Manage Kubernetes audit policy profile for a cluster")
@@ -1045,6 +1058,7 @@ def handle_phase2_command(
                     policy_profile=args.profile,
                     flush_interval_seconds=args.flush_interval_seconds,
                     max_batch_bytes=args.max_batch_bytes,
+                    query_ingest_enabled=getattr(args, "query_ingest_enabled", None),
                 )
             if ala == "disable":
                 return client.update_cluster_audit_logs_config(args.cluster_id, enabled=False)
