@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 import time
 import urllib.parse
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -589,12 +590,469 @@ class ServiceAccountsClient:
         self._http.close()
 
 
+async def async_fetch_github_actions_oidc_token(
+    *,
+    audience: str = DEFAULT_AUTH_URL,
+    client: httpx.AsyncClient | None = None,
+) -> str:
+    """Asynchronously request a short-lived workload OIDC JWT from the GitHub Actions runtime."""
+    request_url = (os.getenv("ACTIONS_ID_TOKEN_REQUEST_URL") or "").strip()
+    request_token = (os.getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN") or "").strip()
+    if not request_url or not request_token:
+        raise ValueError(
+            "GitHub Actions OIDC environment not detected (missing ACTIONS_ID_TOKEN_REQUEST_URL / "
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN; ensure workflow has `permissions: { id-token: write }`)."
+        )
+    sep = "&" if "?" in request_url else "?"
+    full_url = f"{request_url}{sep}audience={urllib.parse.quote(audience, safe='')}"
+    http = client or httpx.AsyncClient(timeout=15.0)
+    try:
+        resp = await http.get(
+            full_url,
+            headers={"Authorization": f"Bearer {request_token}", "Accept": "application/json"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        token = str(data.get("value") or "").strip() if isinstance(data, Mapping) else ""
+        if not token:
+            raise ValueError("GitHub Actions OIDC endpoint returned an empty token.")
+        return token
+    finally:
+        if client is None:
+            await http.aclose()
+
+
+class AsyncServiceAccountTokenProvider:
+    """Async audience-aware OAuth 2.1 token provider for `client_credentials` and keyless OIDC federation."""
+
+    def __init__(
+        self,
+        *,
+        client_id: str,
+        client_secret: str | None = None,
+        oidc_provider: str | None = None,
+        subject_token: str | None = None,
+        subject_token_path: str | Path | None = None,
+        auth_url: str | None = None,
+        scopes: Sequence[str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        cleaned_id = client_id.strip()
+        if not cleaned_id:
+            raise ValueError("client_id is required for service-account authentication.")
+        self.client_id = cleaned_id
+        self._client_secret = client_secret.strip() if client_secret else None
+        self.oidc_provider = oidc_provider.strip().lower() if oidc_provider else None
+        self._subject_token = subject_token.strip() if subject_token else None
+        self._subject_token_path = Path(subject_token_path) if subject_token_path else None
+        self.auth_url = (auth_url or default_auth_url()).rstrip("/")
+        self.scopes = tuple(s.strip() for s in (scopes or ()) if s.strip())
+        self._transport = transport
+        self._lock = asyncio.Lock()
+        self._cache: dict[str, tuple[str, float]] = {}
+
+    def __repr__(self) -> str:
+        mode = self.oidc_provider or ("client_credentials" if self._client_secret else "oidc")
+        return (
+            f"AsyncServiceAccountTokenProvider(client_id={self.client_id!r}, mode={mode!r}, auth_url={self.auth_url!r})"
+        )
+
+    async def _resolve_subject_token(self, http: httpx.AsyncClient) -> str:
+        if self._subject_token:
+            return self._subject_token
+        if self._subject_token_path is not None:
+            return await asyncio.to_thread(read_kubernetes_sa_token, self._subject_token_path)
+        if self.oidc_provider == "github_actions":
+            return await async_fetch_github_actions_oidc_token(audience=self.auth_url, client=http)
+        if self.oidc_provider == "kubernetes":
+            return await asyncio.to_thread(read_kubernetes_sa_token)
+        raise ValueError("No client_secret or OIDC subject_token/provider configured for service account.")
+
+    async def aget_token(self, *, audience: str, force_refresh: bool = False) -> str:
+        """Return a valid short-lived RS256 JWT scoped to `audience`, minting or refreshing on demand."""
+        aud = audience.strip().rstrip("/")
+        now = time.monotonic()
+        if not force_refresh:
+            async with self._lock:
+                cached = self._cache.get(aud)
+                if cached is not None and cached[1] > now + 30.0:
+                    return cached[0]
+
+        async with httpx.AsyncClient(base_url=self.auth_url, timeout=30.0, transport=self._transport) as http:
+            payload: dict[str, Any]
+            if self._client_secret:
+                payload = {
+                    "grant_type": "client_credentials",
+                    "client_id": self.client_id,
+                    "client_secret": self._client_secret,
+                    "resource": aud,
+                }
+            else:
+                subj = await self._resolve_subject_token(http)
+                payload = {
+                    "grant_type": OAUTH_TOKEN_EXCHANGE_GRANT,
+                    "client_id": self.client_id,
+                    "subject_token": subj,
+                    "subject_token_type": JWT_TOKEN_TYPE_URI,
+                    "resource": aud,
+                }
+            if self.scopes:
+                payload["scope"] = " ".join(self.scopes)
+
+            resp = await http.post("/v1/oauth/token", json=payload)
+            if resp.status_code >= 400:
+                raise parse_api_error(resp)
+            data = resp.json()
+            if not isinstance(data, Mapping) or not isinstance(data.get("access_token"), str):
+                raise ForwardApiError(
+                    status_code=502,
+                    code="INTERNAL_ERROR",
+                    message="Token endpoint returned invalid response payload.",
+                    retryable=True,
+                )
+            token = data["access_token"].strip()
+            expires_in = float(data.get("expires_in") or 900)
+            async with self._lock:
+                self._cache[aud] = (token, time.monotonic() + max(expires_in, 60.0))
+            return token
+
+
+async def async_request_with_contract_retry(
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    *,
+    json_body: Any = None,
+    params: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+    idempotent: bool = False,
+    idempotency_key: str | None = None,
+    max_attempts: int = 3,
+    sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> httpx.Response:
+    """Asynchronously execute an HTTP request obeying retry, `Retry-After`, and `Idempotency-Key` rules."""
+    req_headers = dict(headers or {})
+    m = method.upper()
+    can_retry = m in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"} or idempotent
+    if idempotent:
+        existing_key = next((v for k, v in req_headers.items() if k.lower() == "idempotency-key"), None)
+        if not existing_key:
+            req_headers["Idempotency-Key"] = idempotency_key or f"fwdi-{uuid.uuid4().hex}"
+
+    attempts = 0
+    while True:
+        attempts += 1
+        resp = await client.request(m, path, json=json_body, params=params, headers=req_headers)
+        if resp.status_code < 400:
+            return resp
+        err = parse_api_error(resp)
+        if can_retry and err.retryable and resp.status_code in {429, 502, 503, 504} and attempts < max_attempts:
+            delay = (
+                err.retry_after_seconds
+                if err.retry_after_seconds is not None
+                else min(0.5 * (2 ** (attempts - 1)), 10.0)
+            )
+            await sleep_fn(max(delay, 0.0))
+            continue
+        raise err
+
+
+async def async_paginate_cursor(
+    client: httpx.AsyncClient,
+    path: str,
+    *,
+    items_key: str,
+    limit: int = 50,
+    params: Mapping[str, Any] | None = None,
+    sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> tuple[list[dict[str, Any]], int]:
+    """Asynchronously walk opaque signed cursor pages to exhaustion."""
+    collected: list[dict[str, Any]] = []
+    cursor: str | None = None
+    pages = 0
+    while True:
+        query = dict(params or {})
+        query["limit"] = limit
+        if cursor is not None:
+            query["after"] = cursor
+        resp = await async_request_with_contract_retry(client, "GET", path, params=query, sleep_fn=sleep_fn)
+        body = resp.json()
+        pages += 1
+        raw_items = body.get(items_key) if isinstance(body, Mapping) else None
+        if isinstance(raw_items, list):
+            collected.extend(item for item in raw_items if isinstance(item, dict))
+        has_more = bool(body.get("hasMore")) if isinstance(body, Mapping) else False
+        next_cursor = body.get("nextCursor") if isinstance(body, Mapping) else None
+        if not has_more or not isinstance(next_cursor, str) or not next_cursor:
+            break
+        cursor = next_cursor
+    return collected, pages
+
+
+async def async_wait_for_lifecycle(
+    client: httpx.AsyncClient,
+    path: str,
+    *,
+    terminal_states: Sequence[str] = ("running", "succeeded", "completed", "failed", "cancelled", "deleted"),
+    max_polls: int = 60,
+    sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> tuple[dict[str, Any], int]:
+    """Asynchronously poll a lifecycle resource honoring `X-Poll-After` until it reaches a terminal state."""
+    terminal = {s.lower() for s in terminal_states}
+    polls = 0
+    last_body: dict[str, Any] = {}
+    while polls < max_polls:
+        polls += 1
+        resp = await async_request_with_contract_retry(client, "GET", path, sleep_fn=sleep_fn)
+        body = resp.json()
+        last_body = dict(body) if isinstance(body, Mapping) else {}
+        status_val = str(last_body.get("status") or last_body.get("observedState") or "").strip().lower()
+        if status_val in terminal:
+            return last_body, polls
+        raw_poll = resp.headers.get("X-Poll-After")
+        delay = 1.0
+        if raw_poll:
+            try:
+                delay = max(float(raw_poll), 0.0)
+            except ValueError:
+                delay = 1.0
+        await sleep_fn(delay)
+    raise TimeoutError(f"Resource {path} did not reach terminal state after {max_polls} polls")
+
+
+class AsyncServiceAccountsClient:
+    """Asynchronous client for managing organization-owned Forward Service Accounts."""
+
+    def __init__(
+        self,
+        *,
+        auth_url: str,
+        bearer_token: str,
+        org_id: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.auth_url = auth_url.rstrip("/")
+        self._org_id = org_id
+        headers: dict[str, str] = {}
+        if bearer_token.strip():
+            headers["Authorization"] = f"Bearer {bearer_token.strip()}"
+        if org_id:
+            headers["X-Organization-Id"] = org_id
+        self._http = httpx.AsyncClient(base_url=self.auth_url, headers=headers, timeout=30.0, transport=transport)
+
+    async def __aenter__(self) -> AsyncServiceAccountsClient:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        await self.aclose()
+
+    def _org(self, org_id: str | None) -> str:
+        resolved = (org_id or self._org_id or "").strip()
+        if not resolved:
+            raise ValueError("org_id is required for service-account management (pass --org-id or configure profile).")
+        return urllib.parse.quote(resolved, safe="")
+
+    async def list(self, *, org_id: str | None = None) -> dict[str, Any]:
+        resp = await async_request_with_contract_retry(
+            self._http, "GET", f"/v1/organizations/{self._org(org_id)}/service-accounts"
+        )
+        return dict(resp.json())
+
+    async def get(self, service_account_id: str, *, org_id: str | None = None) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        resp = await async_request_with_contract_retry(
+            self._http, "GET", f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}"
+        )
+        return dict(resp.json())
+
+    async def create(
+        self,
+        *,
+        name: str,
+        owner_contact: str,
+        scopes: Sequence[str],
+        description: str | None = None,
+        issue_initial_credential: bool = False,
+        credential_name: str | None = None,
+        expires_in_days: int = 90,
+        org_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": name,
+            "owner_contact": owner_contact,
+            "scopes": list(scopes),
+            "issue_initial_credential": issue_initial_credential,
+            "expires_in_days": expires_in_days,
+        }
+        if description is not None:
+            payload["description"] = description
+        if credential_name is not None:
+            payload["credential_name"] = credential_name
+        resp = await async_request_with_contract_retry(
+            self._http,
+            "POST",
+            f"/v1/organizations/{self._org(org_id)}/service-accounts",
+            json_body=payload,
+        )
+        return dict(resp.json())
+
+    async def update(
+        self,
+        service_account_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        owner_contact: str | None = None,
+        scopes: Sequence[str] | None = None,
+        org_id: str | None = None,
+    ) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if description is not None:
+            payload["description"] = description
+        if owner_contact is not None:
+            payload["owner_contact"] = owner_contact
+        if scopes is not None:
+            payload["scopes"] = list(scopes)
+        resp = await async_request_with_contract_retry(
+            self._http,
+            "PATCH",
+            f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}",
+            json_body=payload,
+        )
+        return dict(resp.json())
+
+    async def disable(self, service_account_id: str, *, org_id: str | None = None) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        resp = await async_request_with_contract_retry(
+            self._http, "POST", f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}/disable"
+        )
+        return dict(resp.json())
+
+    async def enable(self, service_account_id: str, *, org_id: str | None = None) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        resp = await async_request_with_contract_retry(
+            self._http, "POST", f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}/enable"
+        )
+        return dict(resp.json())
+
+    async def delete(self, service_account_id: str, *, org_id: str | None = None) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        resp = await async_request_with_contract_retry(
+            self._http, "DELETE", f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}"
+        )
+        return dict(resp.json())
+
+    async def create_credential(
+        self,
+        service_account_id: str,
+        *,
+        name: str = "primary",
+        expires_in_days: int = 90,
+        revoke_credential_id: str | None = None,
+        org_id: str | None = None,
+    ) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        payload: dict[str, Any] = {"name": name, "expires_in_days": expires_in_days}
+        if revoke_credential_id:
+            payload["revoke_credential_id"] = revoke_credential_id
+        resp = await async_request_with_contract_retry(
+            self._http,
+            "POST",
+            f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}/credentials",
+            json_body=payload,
+        )
+        return dict(resp.json())
+
+    async def revoke_credential(
+        self,
+        service_account_id: str,
+        credential_id: str,
+        *,
+        org_id: str | None = None,
+    ) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        cid = urllib.parse.quote(credential_id.strip(), safe="")
+        resp = await async_request_with_contract_retry(
+            self._http,
+            "DELETE",
+            f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}/credentials/{cid}",
+        )
+        return dict(resp.json())
+
+    async def list_federation_rules(self, service_account_id: str, *, org_id: str | None = None) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        resp = await async_request_with_contract_retry(
+            self._http,
+            "GET",
+            f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}/federation-rules",
+        )
+        return dict(resp.json())
+
+    async def add_federation_rule(
+        self,
+        service_account_id: str,
+        *,
+        name: str,
+        provider: str,
+        issuer: str,
+        audience: str,
+        subject_match: Mapping[str, Any],
+        pinned_jwks_json: Mapping[str, Any] | None = None,
+        org_id: str | None = None,
+    ) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        payload: dict[str, Any] = {
+            "name": name,
+            "provider": provider,
+            "issuer": issuer,
+            "audience": audience,
+            "subject_match": dict(subject_match),
+        }
+        if pinned_jwks_json is not None:
+            payload["pinned_jwks_json"] = dict(pinned_jwks_json)
+        resp = await async_request_with_contract_retry(
+            self._http,
+            "POST",
+            f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}/federation-rules",
+            json_body=payload,
+        )
+        return dict(resp.json())
+
+    async def delete_federation_rule(
+        self,
+        service_account_id: str,
+        rule_id: str,
+        *,
+        org_id: str | None = None,
+    ) -> dict[str, Any]:
+        sa = urllib.parse.quote(service_account_id.strip(), safe="")
+        rid = urllib.parse.quote(rule_id.strip(), safe="")
+        resp = await async_request_with_contract_retry(
+            self._http,
+            "DELETE",
+            f"/v1/organizations/{self._org(org_id)}/service-accounts/{sa}/federation-rules/{rid}",
+        )
+        return dict(resp.json())
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+
 __all__ = [
     "DEFAULT_AUTH_URL",
     "DEFAULT_TEST_AUTH_URL",
+    "AsyncServiceAccountTokenProvider",
+    "AsyncServiceAccountsClient",
     "ForwardApiError",
     "ServiceAccountTokenProvider",
     "ServiceAccountsClient",
+    "async_fetch_github_actions_oidc_token",
+    "async_paginate_cursor",
+    "async_request_with_contract_retry",
+    "async_wait_for_lifecycle",
     "default_auth_url",
     "fetch_github_actions_oidc_token",
     "paginate_cursor",
