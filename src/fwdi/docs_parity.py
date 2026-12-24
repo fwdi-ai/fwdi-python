@@ -231,19 +231,36 @@ def _validate_parsed_runtime_semantics(parsed: argparse.Namespace) -> str | None
     return None
 
 
+_DOC_FILE_SUFFIXES: frozenset[str] = frozenset({".md", ".mdx", ".sh", ".bash", ".vue"})
+
+
+def _expand_doc_paths(paths: Sequence[Path]) -> list[Path]:
+    """Expand any directory entries recursively into supported Markdown, MDX, Vue, and shell files."""
+    expanded: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            for child in sorted(path.rglob("*")):
+                if child.is_file() and child.suffix.lower() in _DOC_FILE_SUFFIXES:
+                    expanded.append(child)
+        else:
+            expanded.append(path)
+    return expanded
+
+
 def verify_docs_parity(
     paths: Sequence[Path],
     *,
     parser_factory: Any,
     validate_runtime: bool = True,
 ) -> dict[str, Any]:
-    """Parse every executable `fwdi`/`forward` command in Markdown, Vue, and shell files."""
+    """Parse every executable `fwdi`/`forward` command in Markdown, MDX, Vue, and shell files."""
     parser: argparse.ArgumentParser = parser_factory()
+    resolved_paths = _expand_doc_paths(paths)
     checked: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     aliases_seen: set[str] = set()
 
-    for path in paths:
+    for path in resolved_paths:
         if not path.is_file():
             failures.append({"file": str(path), "line": 0, "command": "", "error": "file_not_found"})
             continue
@@ -319,7 +336,7 @@ def verify_docs_parity(
 
     return {
         "ok": len(failures) == 0 and len(checked) > 0,
-        "filesChecked": [str(p) for p in paths],
+        "filesChecked": [str(p) for p in resolved_paths],
         "commandsChecked": len(checked),
         "failedCount": len(failures),
         "aliasesObserved": sorted(aliases_seen),
