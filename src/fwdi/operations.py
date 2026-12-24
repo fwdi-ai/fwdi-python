@@ -352,7 +352,7 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
         critical=True,
         cli_command=(
             "forward context list|current|use|set / forward policy governance|routing / "
-            "forward audit export / forward webhooks quota"
+            "forward audit status|enable|disable|sinks|events|export / forward webhooks quota"
         ),
         sdk_method="ForwardClient.get_governance_policy",
         api_endpoints=(
@@ -361,6 +361,14 @@ CUSTOMER_WORKFLOW_INVENTORY: tuple[WorkflowSpec, ...] = (
             "GET /v1/policies/routing",
             "PUT /v1/policies/routing",
             "GET /v1/audit/export",
+            "GET /v1/audit/config",
+            "PUT /v1/audit/config",
+            "GET /v1/audit/sinks",
+            "POST /v1/audit/sinks",
+            "POST /v1/audit/sinks/{sink_id}/verify",
+            "DELETE /v1/audit/sinks/{sink_id}",
+            "POST /v1/audit/sinks/flush",
+            "GET /v1/audit/events",
             "POST /v1/webhooks/quota",
         ),
         required_entitlement_keys=(),
