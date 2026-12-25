@@ -98,7 +98,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.9.1"
+    __version__ = "0.9.2"
 
 DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
 DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL
@@ -2109,7 +2109,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval_score.add_argument("--rubric", default="")
     p_eval_score.add_argument(
         "--mode",
-        choices=["rubric", "opendetector_ai_text", "opendetector_injection"],
+        choices=["rubric", "opendetector_injection"],
         default="rubric",
     )
 
