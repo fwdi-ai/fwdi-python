@@ -110,8 +110,8 @@ def generate_sdk_docs(out_dir: Path, *, check: bool = False) -> dict[str, Any]:
             "---",
             "",
             f"`fwdi` (`v{__version__}`) ships synchronous (`ForwardClient`) and asynchronous "
-            "(`AsyncForwardClient`) clients with 100% method parity across Model Factory, Agents, "
-            "Inference, and Dedicated AI Clusters, plus the zero-dependency `$0`-burn `LocalForwardServer`.",
+            "(`AsyncForwardClient`) clients with 100% method parity across Agent Factory, Model Factory, "
+            "Inference, and Compute, plus the zero-dependency `$0`-burn `LocalForwardServer`.",
             "",
             "## Install",
             "",

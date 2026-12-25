@@ -98,7 +98,7 @@ from fwdi.workspace_ops import (
 try:
     __version__ = _pkg_version("fwdi")
 except PackageNotFoundError:  # pragma: no cover - editable/uninstalled fallback
-    __version__ = "0.9.0"
+    __version__ = "0.9.1"
 
 DEFAULT_BASE_URL = _connection.DEFAULT_BASE_URL
 DEFAULT_GRID_BASE_URL = _connection.DEFAULT_GRID_BASE_URL
@@ -121,6 +121,37 @@ _TERMINAL_STATUSES: frozenset[str] = frozenset(
     }
 )
 _AGENT_STOP_STATUSES: frozenset[str] = _TERMINAL_STATUSES | frozenset({"interrupted", "awaiting_approval"})
+
+CANONICAL_MARKETPLACE_ISOLATION_DRIVERS: tuple[str, ...] = (
+    "container_rootless",
+    "kata_microvm",
+    "cluster_pure_node",
+    "bare_metal_ssh",
+)
+
+MARKETPLACE_ISOLATION_DRIVER_ALIASES: dict[str, str] = {
+    "container_rootless": "container_rootless",
+    "openshell_container": "container_rootless",
+    "container_rootless_pquota": "container_rootless",
+    "kata_microvm": "kata_microvm",
+    "kubevirt_vm": "kata_microvm",
+    "kata_vm": "kata_microvm",
+    "cluster_pure_node": "cluster_pure_node",
+    "vcluster_private_node": "cluster_pure_node",
+    "bare_metal_ssh": "bare_metal_ssh",
+}
+
+
+def normalize_marketplace_isolation_driver(raw: str) -> str:
+    """Normalize a Mode 3 Server Marketplace isolation driver to its canonical MKT-002 enum value."""
+    cleaned = raw.strip().lower()
+    canonical = MARKETPLACE_ISOLATION_DRIVER_ALIASES.get(cleaned)
+    if canonical is None:
+        raise ValueError(
+            f"Unsupported marketplace isolation driver {raw!r}; "
+            f"allowed canonical drivers are {list(CANONICAL_MARKETPLACE_ISOLATION_DRIVERS)}."
+        )
+    return canonical
 
 
 def _load_raw_config(config_path: Path | None = None) -> dict[str, Any]:
@@ -672,7 +703,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="fwdi",
         description="Forward Intelligence unified CLI (Model Factory, Agents, Inference, Compute, Clusters, Yield).",
     )
-    parser.add_argument("--version", action="version", version=f"fwdi {__version__}")
+    parser.add_argument("--version", action="version", version=f"fwdi {__version__} (python)")
     parser.add_argument(
         "--output",
         dest="output_format",
@@ -1015,7 +1046,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sup_bun.add_argument("--out", dest="output_path", default=None, help="Write 0600 bundle JSON after preview")
     p_sup_create = sup_sub.add_parser(
         "create",
-        help="Preview (default) or submit (--confirm) an org-scoped Forward Support request backed by Oikos/Pylon",
+        help="Preview (default) or submit (--confirm) an org-scoped Forward Support request",
     )
     p_sup_create.add_argument("--subject", required=True, help="Short summary of the issue")
     p_sup_create.add_argument("--message", required=True, help="Detailed issue description (auto-scrubbed)")
@@ -1600,6 +1631,52 @@ def build_parser() -> argparse.ArgumentParser:
     p_vw_rv.add_argument("cluster_id")
     p_vw_rv.add_argument("viewer_id")
 
+    # Owner-approved company access (`RSL-03` / `ENG-10184`)
+    p_acc_co = clu_acc_sub.add_parser(
+        "companies",
+        help="Approve, review, and remove external company access to a cluster (owner-approved)",
+    )
+    acc_co_sub = p_acc_co.add_subparsers(dest="company_action", required=True)
+    p_co_ls = acc_co_sub.add_parser("list", help="List company approvals on a cluster")
+    p_co_ls.add_argument("cluster_id")
+    p_co_ls.add_argument("--include-inactive", action="store_true", default=False)
+    p_co_ap = acc_co_sub.add_parser("approve", help="Approve another company to access a cluster you own")
+    p_co_ap.add_argument("cluster_id")
+    p_co_ap.add_argument("--org-id", dest="approved_org_id", required=True)
+    p_co_ap.add_argument("--level", dest="access_level", choices=["view", "operate", "maintain"], default="view")
+    p_co_ap.add_argument("--scope", dest="scope_kind", choices=["namespaces", "cluster"], default="namespaces")
+    p_co_ap.add_argument("-n", "--namespace", dest="allowed_namespaces", action="append", default=[])
+    p_co_ap.add_argument("--expires-at", required=True, help="ISO-8601 expiry timestamp (e.g. 2027-06-01T00:00:00Z)")
+    p_co_ap.add_argument(
+        "--acknowledge-shell-data-access",
+        action="store_true",
+        default=False,
+        help="Required for operate/maintain: acknowledge that a shell can read workload data",
+    )
+    p_co_rv = acc_co_sub.add_parser("revoke", help="Revoke or surrender a company cluster approval")
+    p_co_rv.add_argument("cluster_id")
+    p_co_rv.add_argument("approval_id")
+    p_co_rv.add_argument("--reason", default="")
+    p_co_am = acc_co_sub.add_parser("add-member", help="Assign one of your company's users to an active approval")
+    p_co_am.add_argument("cluster_id")
+    p_co_am.add_argument("approval_id")
+    p_co_am.add_argument("--user-id", default=None)
+    p_co_am.add_argument("--email", dest="user_email", default=None)
+    p_co_am.add_argument("--name", dest="display_name", default=None)
+    p_co_rm = acc_co_sub.add_parser("remove-member", help="Remove a named user from a company approval")
+    p_co_rm.add_argument("cluster_id")
+    p_co_rm.add_argument("approval_id")
+    p_co_rm.add_argument("member_user_id")
+
+    # Shared clusters & non-admin OIDC connection details (`RSL-03`)
+    p_clu_sh = clu_sub.add_parser("shared", help="List clusters shared with your organization ('Shared with us')")
+    p_clu_sh.add_argument("--assigned-to-me", action="store_true", default=False)
+    p_clu_ci = clu_sub.add_parser(
+        "connection-info",
+        help="Fetch secret-free OIDC connection details for a cluster without org-admin rights",
+    )
+    p_clu_ci.add_argument("cluster_id")
+
     # GPU hardware fault incident ledger, L2 drain approval, and remediation policy (DAC-23/25 / ENG-9379)
     p_clu_hf = clu_sub.add_parser(
         "hardware-faults",
@@ -1866,9 +1943,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_env_reg.add_argument("--slug", required=True)
     p_env_reg.add_argument("--name", required=True)
     p_env_reg.add_argument("--version", default="0.1.0")
-    p_env_reg.add_argument("--digest", required=True)
+    p_env_reg.add_argument("--digest", required=True, help="Content or manifest digest (sha256:...)")
     p_env_reg.add_argument("--description", default="Custom verifier environment")
-    p_env_push = env_sub.add_parser("push", help="Bundle a local directory and register it in Environments Hub")
+    p_env_push = env_sub.add_parser(
+        "push",
+        help="Hash a local environment directory (sha256) and register its tasks in Environments Hub",
+    )
     p_env_push.add_argument("path", help="Path to local environment directory containing forward-env.json or source")
     p_env_push.add_argument("--slug", default=None)
     p_env_push.add_argument("--name", default=None)
@@ -1882,7 +1962,10 @@ def build_parser() -> argparse.ArgumentParser:
     eval_sub.add_parser("list", help="List hosted evaluation runs")
     p_eval_lb = eval_sub.add_parser("leaderboard", help="Show Forward-EnterpriseBench leaderboard")
     p_eval_lb.add_argument("--env", default=None, help="Filter leaderboard by environment slug")
-    p_eval_run = eval_sub.add_parser("run", help="Run a hosted evaluation ($0 sandbox on Forward Inference)")
+    p_eval_run = eval_sub.add_parser(
+        "run",
+        help="Run a single-turn hosted evaluation (resubmit if interrupted; $0 sandbox fee on Forward Inference)",
+    )
     p_eval_run.add_argument("env_pos", nargs="?", default=None, help="Optional positional environment slug")
     p_eval_run.add_argument("--env", dest="env_opt", default=None, help="Environment slug")
     p_eval_run.add_argument("--model", required=True)
@@ -1906,7 +1989,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--api-base-url",
         dest="external_api_base_url",
         default=os.getenv("FORWARD_EXTERNAL_EVAL_API_BASE_URL"),
-        help="OpenAI-compatible base URL required when --provider=external",
+        help=(
+            "OpenAI-compatible HTTPS base URL when --provider=external "
+            "(shows latency estimate; not billed as Sandbox PAYG)"
+        ),
     )
     p_eval_score = eval_sub.add_parser("score", help="Call non-generative POST /v1/evaluations")
     p_eval_score.add_argument("--prompt", required=True)
@@ -2153,7 +2239,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_mkt_srv.add_argument("--grant-envelope", default=None)
     p_mkt_lease = mkt_sub.add_parser("lease", help="Preview or execute an authorized Server Marketplace lease")
     p_mkt_lease.add_argument("server_unit_id")
-    p_mkt_lease.add_argument("--isolation-driver", default="container_rootless_pquota")
+    p_mkt_lease.add_argument(
+        "--isolation-driver",
+        default="container_rootless",
+        help=(
+            "Canonical isolation driver: container_rootless, kata_microvm, cluster_pure_node, or bare_metal_ssh "
+            "(deprecated aliases openshell_container, container_rootless_pquota, kubevirt_vm, kata_vm, "
+            "vcluster_private_node are normalized)"
+        ),
+    )
     p_mkt_lease.add_argument("--gpu-slices", type=int, default=1)
     p_mkt_lease.add_argument("--gpu-index-mask", type=int, default=1)
     p_mkt_lease.add_argument("--whole-host", action="store_true", default=False)
@@ -2207,6 +2301,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rsl_al_cr.add_argument("--grant-envelope", default=None)
     p_rsl_al_cr.add_argument("--child-delegation-envelope", default=None)
+    p_rsl_al_rec = rsl_al_sub.add_parser(
+        "reconcile",
+        help="Check and report drift between Grid API and Oikos reseller allocations",
+    )
+    p_rsl_al_rec.add_argument("--grant-envelope", default=None)
+    p_rsl_lnk = rsl_sub.add_parser("links", help="List or set reseller earning/operating model per client")
+    rsl_lnk_sub = p_rsl_lnk.add_subparsers(dest="reseller_action", required=True)
+    p_rsl_lnk_ls = rsl_lnk_sub.add_parser("list", help="List reseller-client links")
+    p_rsl_lnk_ls.add_argument("--include-inactive", action="store_true", default=False)
+    p_rsl_lnk_set = rsl_lnk_sub.add_parser("set", help="Set earning model and operating role for a client")
+    p_rsl_lnk_set.add_argument("--client-org-id", required=True)
+    p_rsl_lnk_set.add_argument("--earning-model", choices=["wholesale", "commission"], required=True)
+    p_rsl_lnk_set.add_argument("--operating-role", choices=["hands_on", "financial_only"], required=True)
+    p_rsl_lnk_set.add_argument("--parent-contract-id", default=None)
+    p_rsl_lnk_set.add_argument("--starts-at", default=None)
+    p_rsl_lnk_set.add_argument("--ends-at", default=None)
+    p_rsl_com = rsl_sub.add_parser("commissions", help="Read-only reseller commission statement (RSL-07)")
+    p_rsl_com.add_argument("--currency", default=None)
     p_rsl_sus = rsl_sub.add_parser("suspend", help="Suspend a reseller child organization and cordon workloads")
     p_rsl_sus.add_argument("child_org_id")
     p_rsl_sus.add_argument("--reason", default="reseller_initiated_suspension")
@@ -2880,6 +2992,41 @@ def _handle_clusters_access_online(
             args.delegation_id,
             child_org_id=getattr(args, "child_org_id", None),
         )
+    if args.access_action == "companies":
+        if args.company_action == "list":
+            return client.list_cluster_company_approvals(
+                args.cluster_id,
+                include_inactive=bool(args.include_inactive),
+            )
+        if args.company_action == "approve":
+            return client.grant_cluster_company_approval(
+                args.cluster_id,
+                approved_org_id=args.approved_org_id,
+                access_level=args.access_level,
+                scope_kind=args.scope_kind,
+                expires_at=args.expires_at,
+                allowed_namespaces=list(args.allowed_namespaces or []),
+                shell_data_access_acknowledged=bool(args.acknowledge_shell_data_access),
+            )
+        if args.company_action == "revoke":
+            return client.revoke_cluster_company_approval(
+                args.cluster_id,
+                args.approval_id,
+                reason=args.reason,
+            )
+        if args.company_action == "add-member":
+            return client.assign_cluster_approval_member(
+                args.cluster_id,
+                args.approval_id,
+                user_id=args.user_id,
+                user_email=args.user_email,
+                display_name=args.display_name,
+            )
+        return client.remove_cluster_approval_member(
+            args.cluster_id,
+            args.approval_id,
+            args.member_user_id,
+        )
     if args.viewers_action == "list":
         return client.list_cluster_grafana_viewers(args.cluster_id)
     if args.viewers_action == "members":
@@ -2887,6 +3034,74 @@ def _handle_clusters_access_online(
     if args.viewers_action == "grant":
         return client.grant_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
     return client.revoke_cluster_grafana_viewer(args.cluster_id, args.viewer_id)
+
+
+def _handle_reseller_command(
+    args: argparse.Namespace,
+    client: ForwardClient,
+) -> dict[str, Any]:
+    """Dispatch `forward reseller ...` subcommands cleanly."""
+    if args.reseller_domain == "sub-orgs" and args.reseller_action == "create":
+        return client.create_reseller_sub_org(
+            {
+                "childOrgId": args.child_org_id,
+                "displayName": args.display_name,
+            },
+            grant_envelope=args.grant_envelope,
+            child_delegation_envelope=args.child_delegation_envelope,
+        )
+    if args.reseller_domain == "allocations":
+        if args.reseller_action == "list":
+            return client.list_reseller_allocations(grant_envelope=args.grant_envelope)
+        if args.reseller_action == "create":
+            quota_doc = _read_structured_file(args.quota_file)
+            storage_scope = quota_doc.get("storage_bucket_scope") or quota_doc.get("storageBucketScope")
+            if storage_scope != "org_isolated":
+                raise ValueError(
+                    "ORG_ISOLATED_STORAGE_REQUIRED: reseller child quotaEnvelope must explicitly set "
+                    "storage_bucket_scope='org_isolated'."
+                )
+            return client.create_reseller_allocation(
+                args.child_org_id,
+                {
+                    "entitlementKey": args.entitlement_key,
+                    "quotaEnvelope": quota_doc,
+                },
+                grant_envelope=args.grant_envelope,
+                child_delegation_envelope=args.child_delegation_envelope,
+            )
+        if args.reseller_action == "reconcile":
+            return client.reconcile_reseller_allocations(grant_envelope=args.grant_envelope)
+    if args.reseller_domain == "links":
+        if args.reseller_action == "list":
+            return client.list_reseller_links(include_inactive=bool(args.include_inactive))
+        return client.upsert_reseller_link(
+            client_org_id=args.client_org_id,
+            earning_model=args.earning_model,
+            operating_role=args.operating_role,
+            parent_contract_id=args.parent_contract_id,
+            starts_at=args.starts_at,
+            ends_at=args.ends_at,
+        )
+    if args.reseller_domain == "commissions":
+        return client.get_reseller_commission_statement(currency=args.currency)
+    if args.reseller_domain == "suspend":
+        if not args.confirm:
+            return {
+                "status": "confirmation_required",
+                "childOrgId": args.child_org_id,
+                "reason": args.reason,
+                "remediation": (
+                    f"Re-run `forward reseller suspend {args.child_org_id} --confirm` "
+                    "to revoke child access and cordon workloads."
+                ),
+            }
+        return client.suspend_reseller_sub_org(
+            args.child_org_id,
+            reason=args.reason,
+            grant_envelope=args.grant_envelope,
+        )
+    raise ValueError(f"Unhandled reseller subcommand: {args.reseller_domain}")
 
 
 def _run_parsed_args(
@@ -3414,7 +3629,7 @@ def _run_parsed_args(
 
                 def _verify_new_key(new_secret: str) -> dict[str, Any]:
                     if client_override is not None:
-                        return client.health()
+                        return client.list_models()
                     probe = ForwardClient(
                         base_url=client.base_url,
                         api_key=new_secret,
@@ -3422,7 +3637,7 @@ def _run_parsed_args(
                         org_id=client._org_id,
                     )
                     try:
-                        return probe.health()
+                        return probe.list_models()
                     finally:
                         probe.close()
 
@@ -3940,6 +4155,10 @@ def _run_parsed_args(
                 return _handle_clusters_addons_online(args, client, idem_key=idem_key, sleep_fn=sleep_fn)
             if args.action == "access":
                 return _handle_clusters_access_online(args, client, idem_key=idem_key)
+            if args.action == "shared":
+                return client.list_shared_clusters(assigned_to_me=bool(args.assigned_to_me))
+            if args.action == "connection-info":
+                return client.get_cluster_connection_info(args.cluster_id)
             if args.action == "hardware-faults":
                 return client.list_hardware_faults(
                     args.cluster_id,
@@ -4799,11 +5018,29 @@ def _run_parsed_args(
             if args.action == "servers":
                 return client.list_marketplace_servers(grant_envelope=args.grant_envelope)
             if args.action == "lease":
+                canonical_driver = normalize_marketplace_isolation_driver(str(args.isolation_driver))
+                gpu_slices = int(args.gpu_slices)
+                gpu_index_mask = int(args.gpu_index_mask)
+                is_whole_host = bool(args.whole_host)
+                if canonical_driver == "bare_metal_ssh" and (
+                    not is_whole_host or gpu_slices != 8 or gpu_index_mask != 0xFF
+                ):
+                    raise ValueError(
+                        "BARE_METAL_SSH_FRACTIONAL_SLICE_FORBIDDEN: bare_metal_ssh is strictly restricted "
+                        "to 8-GPU whole-host servers (--whole-host --gpu-slices 8 --gpu-index-mask 255)."
+                    )
+                if canonical_driver == "cluster_pure_node" and (
+                    not is_whole_host or gpu_slices != 8 or gpu_index_mask != 0xFF
+                ):
+                    raise ValueError(
+                        "DRIVER_REQUIRES_WHOLE_HOST_8_GPU: cluster_pure_node requires an 8-GPU whole-host "
+                        "server (--whole-host --gpu-slices 8 --gpu-index-mask 255)."
+                    )
                 lease_spec: dict[str, Any] = {
-                    "isolationDriver": args.isolation_driver,
-                    "gpuSliceCount": int(args.gpu_slices),
-                    "gpuIndexMask": int(args.gpu_index_mask),
-                    "isWholeHost": bool(args.whole_host),
+                    "isolationDriver": canonical_driver,
+                    "gpuSliceCount": gpu_slices,
+                    "gpuIndexMask": gpu_index_mask,
+                    "isWholeHost": is_whole_host,
                 }
                 if args.preview or not args.confirm:
                     return {
@@ -4847,51 +5084,7 @@ def _run_parsed_args(
                 return client.register_aws_grant(args.connection_id, role_arn=args.role_arn)
 
         if args.command == "reseller":
-            if args.reseller_domain == "sub-orgs" and args.reseller_action == "create":
-                return client.create_reseller_sub_org(
-                    {
-                        "childOrgId": args.child_org_id,
-                        "displayName": args.display_name,
-                    },
-                    grant_envelope=args.grant_envelope,
-                    child_delegation_envelope=args.child_delegation_envelope,
-                )
-            if args.reseller_domain == "allocations":
-                if args.reseller_action == "list":
-                    return client.list_reseller_allocations(grant_envelope=args.grant_envelope)
-                if args.reseller_action == "create":
-                    quota_doc = _read_structured_file(args.quota_file)
-                    storage_scope = quota_doc.get("storage_bucket_scope") or quota_doc.get("storageBucketScope")
-                    if storage_scope != "org_isolated":
-                        raise ValueError(
-                            "ORG_ISOLATED_STORAGE_REQUIRED: reseller child quotaEnvelope must explicitly set "
-                            "storage_bucket_scope='org_isolated'."
-                        )
-                    return client.create_reseller_allocation(
-                        args.child_org_id,
-                        {
-                            "entitlementKey": args.entitlement_key,
-                            "quotaEnvelope": quota_doc,
-                        },
-                        grant_envelope=args.grant_envelope,
-                        child_delegation_envelope=args.child_delegation_envelope,
-                    )
-            if args.reseller_domain == "suspend":
-                if not args.confirm:
-                    return {
-                        "status": "confirmation_required",
-                        "childOrgId": args.child_org_id,
-                        "reason": args.reason,
-                        "remediation": (
-                            f"Re-run `forward reseller suspend {args.child_org_id} --confirm` "
-                            "to revoke child access and cordon workloads."
-                        ),
-                    }
-                return client.suspend_reseller_sub_org(
-                    args.child_org_id,
-                    reason=args.reason,
-                    grant_envelope=args.grant_envelope,
-                )
+            return _handle_reseller_command(args, client)
         raise ValueError(f"Unhandled command: {args.command}")
     finally:
         if should_close:

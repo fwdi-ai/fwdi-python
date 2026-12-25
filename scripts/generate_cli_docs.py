@@ -39,7 +39,7 @@ _PILLAR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("train", "env", "eval", "traces", "volumes"),
     ),
     (
-        "Agents, Studio & Reimaginer",
+        "Agent Factory, Studio & Reimaginer",
         ("agent", "architect", "studio", "reimaginer", "templates", "apps", "vault", "vector-maps"),
     ),
     (

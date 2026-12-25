@@ -208,7 +208,16 @@ class ServiceAccountTokenProvider:
         self.scopes = tuple(s.strip() for s in (scopes or ()) if s.strip())
         self._transport = transport
         self._lock = threading.Lock()
+        self._audience_locks: dict[str, threading.Lock] = {}
         self._cache: dict[str, tuple[str, float]] = {}
+
+    def _audience_lock(self, aud: str) -> threading.Lock:
+        with self._lock:
+            lock = self._audience_locks.get(aud)
+            if lock is None:
+                lock = threading.Lock()
+                self._audience_locks[aud] = lock
+            return lock
 
     def __repr__(self) -> str:
         mode = self.oidc_provider or ("client_credentials" if self._client_secret else "oidc")
@@ -228,50 +237,57 @@ class ServiceAccountTokenProvider:
     def get_token(self, *, audience: str, force_refresh: bool = False) -> str:
         """Return a valid short-lived RS256 JWT scoped to `audience`, minting or refreshing on demand."""
         aud = audience.strip().rstrip("/")
-        now = time.monotonic()
         if not force_refresh:
             with self._lock:
                 cached = self._cache.get(aud)
-                if cached is not None and cached[1] > now + 30.0:
+                if cached is not None and cached[1] > time.monotonic() + 30.0:
                     return cached[0]
 
-        with httpx.Client(base_url=self.auth_url, timeout=30.0, transport=self._transport) as http:
-            payload: dict[str, Any]
-            if self._client_secret:
-                payload = {
-                    "grant_type": "client_credentials",
-                    "client_id": self.client_id,
-                    "client_secret": self._client_secret,
-                    "resource": aud,
-                }
-            else:
-                subj = self._resolve_subject_token(http)
-                payload = {
-                    "grant_type": OAUTH_TOKEN_EXCHANGE_GRANT,
-                    "client_id": self.client_id,
-                    "subject_token": subj,
-                    "subject_token_type": JWT_TOKEN_TYPE_URI,
-                    "resource": aud,
-                }
-            if self.scopes:
-                payload["scope"] = " ".join(self.scopes)
+        aud_lock = self._audience_lock(aud)
+        with aud_lock:
+            if not force_refresh:
+                with self._lock:
+                    cached = self._cache.get(aud)
+                    if cached is not None and cached[1] > time.monotonic() + 30.0:
+                        return cached[0]
 
-            resp = http.post("/v1/oauth/token", json=payload)
-            if resp.status_code >= 400:
-                raise parse_api_error(resp)
-            data = resp.json()
-            if not isinstance(data, Mapping) or not isinstance(data.get("access_token"), str):
-                raise ForwardApiError(
-                    status_code=502,
-                    code="INTERNAL_ERROR",
-                    message="Token endpoint returned invalid response payload.",
-                    retryable=True,
-                )
-            token = data["access_token"].strip()
-            expires_in = float(data.get("expires_in") or 900)
-            with self._lock:
-                self._cache[aud] = (token, time.monotonic() + max(expires_in, 60.0))
-            return token
+            with httpx.Client(base_url=self.auth_url, timeout=30.0, transport=self._transport) as http:
+                payload: dict[str, Any]
+                if self._client_secret:
+                    payload = {
+                        "grant_type": "client_credentials",
+                        "client_id": self.client_id,
+                        "client_secret": self._client_secret,
+                        "resource": aud,
+                    }
+                else:
+                    subj = self._resolve_subject_token(http)
+                    payload = {
+                        "grant_type": OAUTH_TOKEN_EXCHANGE_GRANT,
+                        "client_id": self.client_id,
+                        "subject_token": subj,
+                        "subject_token_type": JWT_TOKEN_TYPE_URI,
+                        "resource": aud,
+                    }
+                if self.scopes:
+                    payload["scope"] = " ".join(self.scopes)
+
+                resp = http.post("/v1/oauth/token", json=payload)
+                if resp.status_code >= 400:
+                    raise parse_api_error(resp)
+                data = resp.json()
+                if not isinstance(data, Mapping) or not isinstance(data.get("access_token"), str):
+                    raise ForwardApiError(
+                        status_code=502,
+                        code="INTERNAL_ERROR",
+                        message="Token endpoint returned invalid response payload.",
+                        retryable=True,
+                    )
+                token = data["access_token"].strip()
+                expires_in = float(data.get("expires_in") or 900)
+                with self._lock:
+                    self._cache[aud] = (token, time.monotonic() + max(expires_in, 60.0))
+                return token
 
 
 def request_with_contract_retry(
@@ -378,7 +394,7 @@ def wait_for_lifecycle(
 
 
 class ServiceAccountsClient:
-    """Client for managing organization-owned Forward Service Accounts in Oikos (`FCLI-30i`)."""
+    """Client for managing organization-owned Forward Service Accounts (`auth.fwdi.ai`)."""
 
     def __init__(
         self,
@@ -649,7 +665,16 @@ class AsyncServiceAccountTokenProvider:
         self.scopes = tuple(s.strip() for s in (scopes or ()) if s.strip())
         self._transport = transport
         self._lock = asyncio.Lock()
+        self._audience_locks: dict[str, asyncio.Lock] = {}
         self._cache: dict[str, tuple[str, float]] = {}
+
+    async def _audience_lock(self, aud: str) -> asyncio.Lock:
+        async with self._lock:
+            lock = self._audience_locks.get(aud)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._audience_locks[aud] = lock
+            return lock
 
     def __repr__(self) -> str:
         mode = self.oidc_provider or ("client_credentials" if self._client_secret else "oidc")
@@ -671,50 +696,57 @@ class AsyncServiceAccountTokenProvider:
     async def aget_token(self, *, audience: str, force_refresh: bool = False) -> str:
         """Return a valid short-lived RS256 JWT scoped to `audience`, minting or refreshing on demand."""
         aud = audience.strip().rstrip("/")
-        now = time.monotonic()
         if not force_refresh:
             async with self._lock:
                 cached = self._cache.get(aud)
-                if cached is not None and cached[1] > now + 30.0:
+                if cached is not None and cached[1] > time.monotonic() + 30.0:
                     return cached[0]
 
-        async with httpx.AsyncClient(base_url=self.auth_url, timeout=30.0, transport=self._transport) as http:
-            payload: dict[str, Any]
-            if self._client_secret:
-                payload = {
-                    "grant_type": "client_credentials",
-                    "client_id": self.client_id,
-                    "client_secret": self._client_secret,
-                    "resource": aud,
-                }
-            else:
-                subj = await self._resolve_subject_token(http)
-                payload = {
-                    "grant_type": OAUTH_TOKEN_EXCHANGE_GRANT,
-                    "client_id": self.client_id,
-                    "subject_token": subj,
-                    "subject_token_type": JWT_TOKEN_TYPE_URI,
-                    "resource": aud,
-                }
-            if self.scopes:
-                payload["scope"] = " ".join(self.scopes)
+        aud_lock = await self._audience_lock(aud)
+        async with aud_lock:
+            if not force_refresh:
+                async with self._lock:
+                    cached = self._cache.get(aud)
+                    if cached is not None and cached[1] > time.monotonic() + 30.0:
+                        return cached[0]
 
-            resp = await http.post("/v1/oauth/token", json=payload)
-            if resp.status_code >= 400:
-                raise parse_api_error(resp)
-            data = resp.json()
-            if not isinstance(data, Mapping) or not isinstance(data.get("access_token"), str):
-                raise ForwardApiError(
-                    status_code=502,
-                    code="INTERNAL_ERROR",
-                    message="Token endpoint returned invalid response payload.",
-                    retryable=True,
-                )
-            token = data["access_token"].strip()
-            expires_in = float(data.get("expires_in") or 900)
-            async with self._lock:
-                self._cache[aud] = (token, time.monotonic() + max(expires_in, 60.0))
-            return token
+            async with httpx.AsyncClient(base_url=self.auth_url, timeout=30.0, transport=self._transport) as http:
+                payload: dict[str, Any]
+                if self._client_secret:
+                    payload = {
+                        "grant_type": "client_credentials",
+                        "client_id": self.client_id,
+                        "client_secret": self._client_secret,
+                        "resource": aud,
+                    }
+                else:
+                    subj = await self._resolve_subject_token(http)
+                    payload = {
+                        "grant_type": OAUTH_TOKEN_EXCHANGE_GRANT,
+                        "client_id": self.client_id,
+                        "subject_token": subj,
+                        "subject_token_type": JWT_TOKEN_TYPE_URI,
+                        "resource": aud,
+                    }
+                if self.scopes:
+                    payload["scope"] = " ".join(self.scopes)
+
+                resp = await http.post("/v1/oauth/token", json=payload)
+                if resp.status_code >= 400:
+                    raise parse_api_error(resp)
+                data = resp.json()
+                if not isinstance(data, Mapping) or not isinstance(data.get("access_token"), str):
+                    raise ForwardApiError(
+                        status_code=502,
+                        code="INTERNAL_ERROR",
+                        message="Token endpoint returned invalid response payload.",
+                        retryable=True,
+                    )
+                token = data["access_token"].strip()
+                expires_in = float(data.get("expires_in") or 900)
+                async with self._lock:
+                    self._cache[aud] = (token, time.monotonic() + max(expires_in, 60.0))
+                return token
 
 
 async def async_request_with_contract_retry(
