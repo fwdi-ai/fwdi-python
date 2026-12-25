@@ -34,6 +34,7 @@ class CLIExitCode(enum.IntEnum):
     RATE_LIMITED = 7
     TRANSIENT = 8
     TIMEOUT = 9
+    AWAITING_OWNER_AGREEMENT = 20
 
 
 @dataclass(frozen=True)
@@ -144,8 +145,14 @@ def classify_exception(exc: BaseException) -> StructuredCliError:
         try:
             body = exc.response.json()
             if isinstance(body, Mapping):
-                detail = str(body.get("message") or body.get("detail") or body.get("error") or "")
-                if isinstance(body.get("code"), str) and body["code"].strip():
+                raw_detail = body.get("detail")
+                if isinstance(raw_detail, Mapping):
+                    detail = str(raw_detail.get("message") or raw_detail.get("code") or "")
+                    if isinstance(raw_detail.get("code"), str) and raw_detail["code"].strip():
+                        server_code = raw_detail["code"].strip()
+                else:
+                    detail = str(body.get("message") or raw_detail or body.get("error") or "")
+                if server_code is None and isinstance(body.get("code"), str) and body["code"].strip():
                     server_code = body["code"].strip()
                 if isinstance(body.get("requestId"), str) and body["requestId"].strip():
                     request_id = body["requestId"].strip()
@@ -184,6 +191,18 @@ def classify_exception(exc: BaseException) -> StructuredCliError:
                 request_id=request_id,
             )
         if status in {409, 412}:
+            if server_code in {"OWNER_AGREEMENT_REQUIRED", "ACTION_AGREEMENT_NOT_APPROVED"}:
+                return StructuredCliError(
+                    code=server_code,
+                    message=msg,
+                    exit_code=CLIExitCode.AWAITING_OWNER_AGREEMENT,
+                    http_status=status,
+                    request_id=request_id,
+                    remediation=(
+                        "Submit a disruptive action request with `forward clusters requests create <cluster_id> "
+                        "--for <owner_org_id> --action <action> --summary ... --reason ...`."
+                    ),
+                )
             return StructuredCliError(
                 code=server_code or ("PRECONDITION_FAILED" if status == 412 else "CONFLICT"),
                 message=msg,
