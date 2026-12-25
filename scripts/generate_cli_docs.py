@@ -23,6 +23,10 @@ _EXIT_CODE_DESCRIPTIONS: dict[CLIExitCode, str] = {
     CLIExitCode.RATE_LIMITED: "Rate limit exceeded; retry after Retry-After seconds (HTTP 429).",
     CLIExitCode.TRANSIENT: "Transient network or upstream 5xx error; safe to retry with backoff.",
     CLIExitCode.TIMEOUT: "Client polling or request timeout exceeded.",
+    CLIExitCode.AWAITING_OWNER_AGREEMENT: (
+        "Disruptive cross-organization cluster action requires the cluster owner's explicit agreement "
+        "(submit/poll `forward clusters requests`)."
+    ),
 }
 
 _PILLAR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (

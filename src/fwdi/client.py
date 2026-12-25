@@ -181,6 +181,8 @@ class ForwardClient:
         transport: httpx.BaseTransport | None = None,
         grid_transport: httpx.BaseTransport | None = None,
         auth_transport: httpx.BaseTransport | None = None,
+        act_for_org: str | None = None,
+        action_request_id: str | None = None,
     ) -> None:
         from fwdi.service_accounts import ServiceAccountTokenProvider, default_auth_url
 
@@ -237,6 +239,27 @@ class ForwardClient:
             timeout=timeout,
             transport=grid_transport if grid_transport is not None else transport,
         )
+        self.set_acting_for(act_for_org, action_request_id=action_request_id)
+
+    def set_acting_for(
+        self,
+        owner_org_id: str | None = None,
+        *,
+        action_request_id: str | None = None,
+    ) -> None:
+        """Bind or clear cross-organization acting-for headers (`X-Fwdi-Act-For-Org`, `X-Fwdi-Action-Request-Id`)."""
+        clean_owner = owner_org_id.strip() if isinstance(owner_org_id, str) and owner_org_id.strip() else None
+        clean_req = (
+            action_request_id.strip() if isinstance(action_request_id, str) and action_request_id.strip() else None
+        )
+        if clean_owner is not None:
+            self._grid_client.headers["X-Fwdi-Act-For-Org"] = clean_owner
+        else:
+            self._grid_client.headers.pop("X-Fwdi-Act-For-Org", None)
+        if clean_req is not None:
+            self._grid_client.headers["X-Fwdi-Action-Request-Id"] = clean_req
+        else:
+            self._grid_client.headers.pop("X-Fwdi-Action-Request-Id", None)
 
     @property
     def service_accounts(self) -> Any:
@@ -2097,8 +2120,124 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def get_cluster_connection_info(self, cluster_id: str) -> dict[str, Any]:
-        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/connection-info")
+    def get_cluster_connection_info(
+        self,
+        cluster_id: str,
+        *,
+        owner_org_id: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"ownerOrgId": owner_org_id.strip()} if owner_org_id and owner_org_id.strip() else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/connection-info", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_action_authority(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/clusters/action-authority")
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_action_requests(
+        self,
+        cluster_id: str,
+        *,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"status": status.strip().upper()} if status and status.strip() else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/action-requests", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_action_request(self, cluster_id: str, request_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/action-requests/{request_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def create_cluster_action_request(
+        self,
+        cluster_id: str,
+        *,
+        action: str,
+        summary: str,
+        reason: str,
+        owner_org_id: str | None = None,
+        machine_ids: list[str] | None = None,
+        operation_id: str = "",
+        requested_window_start: str | None = None,
+        requested_window_end: str | None = None,
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "action": action,
+            "summary": summary,
+            "reason": reason,
+            "machineIds": list(machine_ids or []),
+            "operationId": operation_id,
+        }
+        headers: dict[str, str] = {}
+        if owner_org_id and owner_org_id.strip():
+            body["ownerOrgId"] = owner_org_id.strip()
+            headers["X-Fwdi-Act-For-Org"] = owner_org_id.strip()
+        if requested_window_start:
+            body["requestedWindowStart"] = requested_window_start
+        if requested_window_end:
+            body["requestedWindowEnd"] = requested_window_end
+        if expires_at:
+            body["expiresAt"] = expires_at
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/action-requests", json=body, headers=headers or None)
+        r.raise_for_status()
+        return r.json()
+
+    def decide_cluster_action_request(
+        self,
+        cluster_id: str,
+        request_id: str,
+        *,
+        decision: str,
+        decision_note: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"decision": decision}
+        if decision_note:
+            body["decisionNote"] = decision_note
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/action-requests/{request_id}/decide", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_maintenance_windows(
+        self,
+        cluster_id: str,
+        *,
+        include_inactive: bool = False,
+    ) -> dict[str, Any]:
+        params = {"includeInactive": "true"} if include_inactive else None
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/maintenance-windows", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    def create_cluster_maintenance_window(
+        self,
+        cluster_id: str,
+        *,
+        approved_org_id: str,
+        allowed_actions: list[str],
+        starts_at: str,
+        ends_at: str,
+        allowed_machine_ids: list[str] | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "approvedOrgId": approved_org_id,
+            "allowedActions": list(allowed_actions),
+            "allowedMachineIds": list(allowed_machine_ids or []),
+            "startsAt": starts_at,
+            "endsAt": ends_at,
+            "reason": reason,
+        }
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/maintenance-windows", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    def revoke_cluster_maintenance_window(self, cluster_id: str, window_id: str) -> dict[str, Any]:
+        r = self._grid_client.delete(f"/v1/clusters/{cluster_id}/maintenance-windows/{window_id}")
         r.raise_for_status()
         return r.json()
 
@@ -2123,6 +2262,7 @@ class ForwardClient:
         expires_at: str,
         allowed_namespaces: list[str] | None = None,
         shell_data_access_acknowledged: bool = False,
+        allow_service_accounts: bool = False,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "approvedOrgId": approved_org_id,
@@ -2131,6 +2271,7 @@ class ForwardClient:
             "allowedNamespaces": list(allowed_namespaces or []),
             "expiresAt": expires_at,
             "shellDataAccessAcknowledged": shell_data_access_acknowledged,
+            "allowServiceAccounts": allow_service_accounts,
         }
         r = self._grid_client.post(f"/v1/clusters/{cluster_id}/access/approvals", json=body)
         r.raise_for_status()
@@ -2159,8 +2300,9 @@ class ForwardClient:
         user_id: str | None = None,
         user_email: str | None = None,
         display_name: str | None = None,
+        principal_type: str = "user",
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {}
+        body: dict[str, Any] = {"principalType": principal_type}
         if user_id:
             body["userId"] = user_id
         if user_email:
@@ -3847,6 +3989,8 @@ class AsyncForwardClient:
         transport: httpx.AsyncBaseTransport | None = None,
         grid_transport: httpx.AsyncBaseTransport | None = None,
         auth_transport: httpx.AsyncBaseTransport | None = None,
+        act_for_org: str | None = None,
+        action_request_id: str | None = None,
     ) -> None:
         from fwdi.service_accounts import AsyncServiceAccountTokenProvider, default_auth_url
 
@@ -3903,6 +4047,35 @@ class AsyncForwardClient:
             timeout=timeout,
             transport=grid_transport if grid_transport is not None else transport,
         )
+        self._apply_acting_for(act_for_org, action_request_id=action_request_id)
+
+    def _apply_acting_for(
+        self,
+        owner_org_id: str | None = None,
+        *,
+        action_request_id: str | None = None,
+    ) -> None:
+        clean_owner = owner_org_id.strip() if isinstance(owner_org_id, str) and owner_org_id.strip() else None
+        clean_req = (
+            action_request_id.strip() if isinstance(action_request_id, str) and action_request_id.strip() else None
+        )
+        if clean_owner is not None:
+            self._grid_client.headers["X-Fwdi-Act-For-Org"] = clean_owner
+        else:
+            self._grid_client.headers.pop("X-Fwdi-Act-For-Org", None)
+        if clean_req is not None:
+            self._grid_client.headers["X-Fwdi-Action-Request-Id"] = clean_req
+        else:
+            self._grid_client.headers.pop("X-Fwdi-Action-Request-Id", None)
+
+    async def set_acting_for(
+        self,
+        owner_org_id: str | None = None,
+        *,
+        action_request_id: str | None = None,
+    ) -> None:
+        """Bind or clear cross-organization acting-for headers (`X-Fwdi-Act-For-Org`, `X-Fwdi-Action-Request-Id`)."""
+        self._apply_acting_for(owner_org_id, action_request_id=action_request_id)
 
     @property
     def service_accounts(self) -> Any:
@@ -6936,8 +7109,128 @@ class AsyncForwardClient:
         r.raise_for_status()
         return r.json()
 
-    async def get_cluster_connection_info(self, cluster_id: str) -> dict[str, Any]:
-        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/connection-info")
+    async def get_cluster_connection_info(
+        self,
+        cluster_id: str,
+        *,
+        owner_org_id: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"ownerOrgId": owner_org_id.strip()} if owner_org_id and owner_org_id.strip() else None
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/connection-info", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_action_authority(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/clusters/action-authority")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_cluster_action_requests(
+        self,
+        cluster_id: str,
+        *,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"status": status.strip().upper()} if status and status.strip() else None
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/action-requests", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_action_request(self, cluster_id: str, request_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/action-requests/{request_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_cluster_action_request(
+        self,
+        cluster_id: str,
+        *,
+        action: str,
+        summary: str,
+        reason: str,
+        owner_org_id: str | None = None,
+        machine_ids: list[str] | None = None,
+        operation_id: str = "",
+        requested_window_start: str | None = None,
+        requested_window_end: str | None = None,
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "action": action,
+            "summary": summary,
+            "reason": reason,
+            "machineIds": list(machine_ids or []),
+            "operationId": operation_id,
+        }
+        headers: dict[str, str] = {}
+        if owner_org_id and owner_org_id.strip():
+            body["ownerOrgId"] = owner_org_id.strip()
+            headers["X-Fwdi-Act-For-Org"] = owner_org_id.strip()
+        if requested_window_start:
+            body["requestedWindowStart"] = requested_window_start
+        if requested_window_end:
+            body["requestedWindowEnd"] = requested_window_end
+        if expires_at:
+            body["expiresAt"] = expires_at
+        r = await self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/action-requests",
+            json=body,
+            headers=headers or None,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def decide_cluster_action_request(
+        self,
+        cluster_id: str,
+        request_id: str,
+        *,
+        decision: str,
+        decision_note: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"decision": decision}
+        if decision_note:
+            body["decisionNote"] = decision_note
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/action-requests/{request_id}/decide", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_cluster_maintenance_windows(
+        self,
+        cluster_id: str,
+        *,
+        include_inactive: bool = False,
+    ) -> dict[str, Any]:
+        params = {"includeInactive": "true"} if include_inactive else None
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/maintenance-windows", params=params)
+        r.raise_for_status()
+        return r.json()
+
+    async def create_cluster_maintenance_window(
+        self,
+        cluster_id: str,
+        *,
+        approved_org_id: str,
+        allowed_actions: list[str],
+        starts_at: str,
+        ends_at: str,
+        allowed_machine_ids: list[str] | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "approvedOrgId": approved_org_id,
+            "allowedActions": list(allowed_actions),
+            "allowedMachineIds": list(allowed_machine_ids or []),
+            "startsAt": starts_at,
+            "endsAt": ends_at,
+            "reason": reason,
+        }
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/maintenance-windows", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def revoke_cluster_maintenance_window(self, cluster_id: str, window_id: str) -> dict[str, Any]:
+        r = await self._grid_client.delete(f"/v1/clusters/{cluster_id}/maintenance-windows/{window_id}")
         r.raise_for_status()
         return r.json()
 
@@ -6962,6 +7255,7 @@ class AsyncForwardClient:
         expires_at: str,
         allowed_namespaces: list[str] | None = None,
         shell_data_access_acknowledged: bool = False,
+        allow_service_accounts: bool = False,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "approvedOrgId": approved_org_id,
@@ -6970,6 +7264,7 @@ class AsyncForwardClient:
             "allowedNamespaces": list(allowed_namespaces or []),
             "expiresAt": expires_at,
             "shellDataAccessAcknowledged": shell_data_access_acknowledged,
+            "allowServiceAccounts": allow_service_accounts,
         }
         r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/access/approvals", json=body)
         r.raise_for_status()
@@ -6998,8 +7293,9 @@ class AsyncForwardClient:
         user_id: str | None = None,
         user_email: str | None = None,
         display_name: str | None = None,
+        principal_type: str = "user",
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {}
+        body: dict[str, Any] = {"principalType": principal_type}
         if user_id:
             body["userId"] = user_id
         if user_email:
