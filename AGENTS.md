@@ -8,6 +8,11 @@ Standalone Apache-2.0 repository for the official Forward Intelligence Python SD
 - Release PRs promote accepted `test` commits to `main` (`--base main`).
 - Keep `main` and `test` aligned with parent superproject gitlinks (`branch = .` in `forlex-ai/forlex.backend` at `libs/fwdi.python`).
 
+## Planning & Estimation
+
+- When planning, creating projects, or estimating timing for projects, initiatives, or work streams, always use **milestones** and their hierarchy (Initiative → Project → Milestone → Parent issue → Sub-issue) as references — never calendar durations such as days or weeks.
+- Calendar estimates (days/weeks) are not general and depend heavily on the team and whether execution is human-led or agentic; using the milestone concept and its hierarchy instead of days/weeks favors execution performance.
+
 ## Local Quality Gate
 
 ```bash
