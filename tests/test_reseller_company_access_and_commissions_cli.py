@@ -261,8 +261,204 @@ async def test_async_client_has_reseller_and_company_approval_methods() -> None:
         assert res_lnk_ls["path"] == "/v1/reseller/links"
         res_rec = await async_client.reconcile_reseller_allocations(grant_envelope="env_1")
         assert res_rec["path"] == "/v1/reseller/allocations/reconcile"
+        res_conn_owner = await async_client.get_cluster_connection_info("clu_1", owner_org_id="org_owner_1")
+        assert res_conn_owner["path"] == "/v1/clusters/clu_1/connection-info"
+        res_cat = await async_client.get_cluster_action_authority()
+        assert res_cat["path"] == "/v1/clusters/action-authority"
+        res_ar_c = await async_client.create_cluster_action_request(
+            "clu_1",
+            action="reboot",
+            summary="Reboot node",
+            reason="Clear XID",
+            owner_org_id="org_owner_1",
+            machine_ids=["node-gpu-01"],
+        )
+        assert res_ar_c["path"] == "/v1/clusters/clu_1/action-requests"
+        res_ar_l = await async_client.list_cluster_action_requests("clu_1", status="PENDING")
+        assert res_ar_l["path"] == "/v1/clusters/clu_1/action-requests"
+        res_ar_g = await async_client.get_cluster_action_request("clu_1", "careq_1")
+        assert res_ar_g["path"] == "/v1/clusters/clu_1/action-requests/careq_1"
+        res_ar_d = await async_client.decide_cluster_action_request("clu_1", "careq_1", decision="approve")
+        assert res_ar_d["path"] == "/v1/clusters/clu_1/action-requests/careq_1/decide"
+        res_mw_c = await async_client.create_cluster_maintenance_window(
+            "clu_1",
+            approved_org_id="org_res",
+            allowed_actions=["upgrade"],
+            starts_at="2026-12-25T00:00:00Z",
+            ends_at="2026-12-25T04:00:00Z",
+        )
+        assert res_mw_c["path"] == "/v1/clusters/clu_1/maintenance-windows"
+        res_mw_l = await async_client.list_cluster_maintenance_windows("clu_1")
+        assert res_mw_l["path"] == "/v1/clusters/clu_1/maintenance-windows"
+        res_mw_r = await async_client.revoke_cluster_maintenance_window("clu_1", "cmwin_1")
+        assert res_mw_r["path"] == "/v1/clusters/clu_1/maintenance-windows/cmwin_1"
     finally:
         await async_client.aclose()
+
+
+def test_fcli41d_owner_org_id_acting_for_headers_action_requests_windows_and_exit_code_20(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from fwdi.cli import main
+    from fwdi.contracts import CLIExitCode, classify_exception
+
+    client, calls = _mock_client(
+        {
+            ("GET", "/v1/clusters/clu_shared_1/connection-info"): {
+                "clusterId": "clu_shared_1",
+                "ownerOrgId": "org_owner_1",
+                "staticCredentialsIncluded": False,
+            },
+            ("GET", "/v1/clusters/clu_shared_1"): {
+                "id": "clu_shared_1",
+                "name": "Client Cluster",
+                "status": "ACTIVE",
+            },
+            ("GET", "/v1/clusters/action-authority"): {
+                "schemaVersion": 1,
+                "actions": [{"method": "GET", "path": "/v1/clusters/{cluster_id}", "authority": "approved_company"}],
+                "count": 1,
+            },
+            ("POST", "/v1/clusters/clu_shared_1/action-requests"): {
+                "actionRequest": {"requestId": "careq_1", "status": "PENDING", "action": "reboot"}
+            },
+            ("GET", "/v1/clusters/clu_shared_1/action-requests"): {
+                "actionRequests": [{"requestId": "careq_1", "status": "PENDING"}],
+                "count": 1,
+            },
+            ("GET", "/v1/clusters/clu_shared_1/action-requests/careq_1"): {
+                "actionRequest": {"requestId": "careq_1", "status": "APPROVED"}
+            },
+            ("POST", "/v1/clusters/clu_shared_1/action-requests/careq_1/decide"): {
+                "actionRequest": {"requestId": "careq_1", "status": "APPROVED"}
+            },
+            ("POST", "/v1/clusters/clu_shared_1/maintenance-windows"): {
+                "maintenanceWindow": {"windowId": "cmwin_1", "status": "ACTIVE"}
+            },
+            ("GET", "/v1/clusters/clu_shared_1/maintenance-windows"): {
+                "maintenanceWindows": [{"windowId": "cmwin_1", "status": "ACTIVE"}],
+                "count": 1,
+            },
+            ("DELETE", "/v1/clusters/clu_shared_1/maintenance-windows/cmwin_1"): {
+                "maintenanceWindow": {"windowId": "cmwin_1", "status": "REVOKED"}
+            },
+        }
+    )
+
+    conn = run_cli(
+        ["--output", "json", "clusters", "connection-info", "clu_shared_1", "--owner-org-id", "org_owner_1"],
+        client_override=client,
+    )
+    assert conn["ownerOrgId"] == "org_owner_1"
+    assert calls[-1]["query"].get("ownerOrgId") == "org_owner_1"
+
+    rc_get = main(
+        [
+            "--output",
+            "json",
+            "clusters",
+            "--for",
+            "org_owner_1",
+            "--action-request-id",
+            "careq_1",
+            "get",
+            "clu_shared_1",
+        ],
+        client_override=client,
+    )
+    assert rc_get == 0
+    captured = capsys.readouterr()
+    assert "Acting for org_owner_1" in captured.err
+    assert calls[-1]["headers"].get("x-fwdi-act-for-org") == "org_owner_1"
+    assert calls[-1]["headers"].get("x-fwdi-action-request-id") == "careq_1"
+
+    cat = run_cli(["--output", "json", "clusters", "action-authority"], client_override=client)
+    assert cat["count"] == 1
+
+    rc_pending = main(
+        [
+            "--output",
+            "json",
+            "clusters",
+            "requests",
+            "create",
+            "clu_shared_1",
+            "--for",
+            "org_owner_1",
+            "--action",
+            "reboot",
+            "--summary",
+            "Reboot node-gpu-01",
+            "--reason",
+            "Recover XID 79",
+            "--machine-id",
+            "node-gpu-01",
+        ],
+        client_override=client,
+    )
+    assert rc_pending == int(CLIExitCode.AWAITING_OWNER_AGREEMENT) == 20
+
+    req_409 = httpx.Request("POST", "https://bff.test.fwdi.ai/v1/clusters/clu_shared_1/self-heal")
+    resp_409 = httpx.Response(
+        409,
+        request=req_409,
+        json={"detail": {"code": "OWNER_AGREEMENT_REQUIRED", "message": "Owner agreement required."}},
+    )
+    classified = classify_exception(httpx.HTTPStatusError("409", request=req_409, response=resp_409))
+    assert classified.exit_code == CLIExitCode.AWAITING_OWNER_AGREEMENT == 20
+
+    assert (
+        run_cli(["--output", "json", "clusters", "requests", "list", "clu_shared_1"], client_override=client)["count"]
+        == 1
+    )
+    assert (
+        run_cli(["--output", "json", "clusters", "requests", "get", "clu_shared_1", "careq_1"], client_override=client)[
+            "actionRequest"
+        ]["status"]
+        == "APPROVED"
+    )
+    assert (
+        run_cli(
+            ["--output", "json", "clusters", "requests", "approve", "clu_shared_1", "careq_1", "--note", "Approved"],
+            client_override=client,
+        )["actionRequest"]["status"]
+        == "APPROVED"
+    )
+    assert (
+        run_cli(
+            [
+                "--output",
+                "json",
+                "clusters",
+                "maintenance-windows",
+                "create",
+                "clu_shared_1",
+                "--org-id",
+                "org_res",
+                "--action",
+                "upgrade",
+                "--starts-at",
+                "2026-12-25T00:00:00Z",
+                "--ends-at",
+                "2026-12-25T04:00:00Z",
+            ],
+            client_override=client,
+        )["maintenanceWindow"]["windowId"]
+        == "cmwin_1"
+    )
+    assert (
+        run_cli(
+            ["--output", "json", "clusters", "maintenance-windows", "list", "clu_shared_1"], client_override=client
+        )["count"]
+        == 1
+    )
+    assert (
+        run_cli(
+            ["--output", "json", "clusters", "maintenance-windows", "revoke", "clu_shared_1", "cmwin_1"],
+            client_override=client,
+        )["maintenanceWindow"]["status"]
+        == "REVOKED"
+    )
 
 
 def test_cli_company_access_propagates_403_and_422_errors() -> None:

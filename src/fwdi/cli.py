@@ -1153,6 +1153,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     # clusters (DAC-17 / FCLI-05)
     p_clu = sub.add_parser("clusters", help="Inspect Dedicated AI Clusters and connect via SSO/OIDC kubeconfig")
+    p_clu.add_argument(
+        "--for",
+        "--owner-org-id",
+        dest="act_for_org",
+        default=None,
+        help="Owner org ID when operating a client's cluster as an approved company (X-Fwdi-Act-For-Org)",
+    )
+    p_clu.add_argument(
+        "--action-request-id",
+        dest="action_request_id",
+        default=None,
+        help="Approved single-use owner agreement request ID for disruptive maintain actions",
+    )
     clu_sub = p_clu.add_subparsers(dest="action", required=True)
     clu_sub.add_parser("list", help="List dedicated clusters for the active organization")
     p_clu_get = clu_sub.add_parser("get", help="Inspect a dedicated cluster record and contract metadata")
@@ -1653,6 +1666,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Required for operate/maintain: acknowledge that a shell can read workload data",
     )
+    p_co_ap.add_argument(
+        "--allow-service-accounts",
+        action="store_true",
+        default=False,
+        help="Permit service accounts from the approved company at view or operate level (never maintain)",
+    )
     p_co_rv = acc_co_sub.add_parser("revoke", help="Revoke or surrender a company cluster approval")
     p_co_rv.add_argument("cluster_id")
     p_co_rv.add_argument("approval_id")
@@ -1663,12 +1682,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_co_am.add_argument("--user-id", default=None)
     p_co_am.add_argument("--email", dest="user_email", default=None)
     p_co_am.add_argument("--name", dest="display_name", default=None)
+    p_co_am.add_argument(
+        "--principal-type",
+        dest="principal_type",
+        choices=["user", "service_account"],
+        default="user",
+        help="Principal type ('user' or 'service_account' when owner enabled allowServiceAccounts)",
+    )
     p_co_rm = acc_co_sub.add_parser("remove-member", help="Remove a named user from a company approval")
     p_co_rm.add_argument("cluster_id")
     p_co_rm.add_argument("approval_id")
     p_co_rm.add_argument("member_user_id")
 
-    # Shared clusters & non-admin OIDC connection details (`RSL-03`)
+    # Shared clusters & non-admin OIDC connection details (`RSL-03` / `FCLI-41d`)
     p_clu_sh = clu_sub.add_parser("shared", help="List clusters shared with your organization ('Shared with us')")
     p_clu_sh.add_argument("--assigned-to-me", action="store_true", default=False)
     p_clu_ci = clu_sub.add_parser(
@@ -1676,6 +1702,89 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fetch secret-free OIDC connection details for a cluster without org-admin rights",
     )
     p_clu_ci.add_argument("cluster_id")
+    p_clu_ci.add_argument(
+        "--for",
+        "--owner-org-id",
+        dest="connection_owner_org_id",
+        default=None,
+        help="Explicit cluster owner organization ID when multiple owners share the same cluster ID",
+    )
+
+    # Canonical FCLI-41a Cluster Action Authority catalog, FCLI-41c action requests & maintenance windows
+    clu_sub.add_parser(
+        "action-authority",
+        help="Fetch the canonical FCLI-41a cluster action authority table shared by server, CLI, SDKs, and Console",
+    )
+
+    p_clu_req = clu_sub.add_parser(
+        "requests",
+        help="Manage single-use owner agreements for disruptive cluster actions (FCLI-41c)",
+    )
+    clu_req_sub = p_clu_req.add_subparsers(dest="request_action", required=True)
+    p_req_ls = clu_req_sub.add_parser("list", help="List disruptive action requests for a cluster")
+    p_req_ls.add_argument("cluster_id")
+    p_req_ls.add_argument("--status", default=None)
+    p_req_get = clu_req_sub.add_parser("get", help="Fetch one disruptive action request")
+    p_req_get.add_argument("cluster_id")
+    p_req_get.add_argument("request_id")
+    p_req_cr = clu_req_sub.add_parser("create", help="Request owner agreement before a disruptive maintain action")
+    p_req_cr.add_argument("cluster_id")
+    p_req_cr.add_argument(
+        "--for",
+        "--owner-org-id",
+        dest="req_owner_org_id",
+        default=None,
+        help="Cluster owner organization ID",
+    )
+    p_req_cr.add_argument(
+        "--action",
+        dest="disruptive_action",
+        choices=["checkpoint_drain", "reboot", "replacement", "restoration", "upgrade", "maintenance"],
+        required=True,
+    )
+    p_req_cr.add_argument("--summary", required=True)
+    p_req_cr.add_argument("--reason", required=True)
+    p_req_cr.add_argument("--machine-id", dest="machine_ids", action="append", default=[])
+    p_req_cr.add_argument("--operation-id", default="")
+    p_req_cr.add_argument("--window-start", default=None)
+    p_req_cr.add_argument("--window-end", default=None)
+    p_req_cr.add_argument("--expires-at", default=None)
+    p_req_cr.add_argument("--wait", action="store_true", default=False, help="Poll until owner approves or refuses")
+    p_req_cr.add_argument("--timeout-seconds", type=int, default=300)
+    p_req_ap = clu_req_sub.add_parser("approve", help="Approve a disruptive action request (human cluster owner/admin)")
+    p_req_ap.add_argument("cluster_id")
+    p_req_ap.add_argument("request_id")
+    p_req_ap.add_argument("--note", dest="decision_note", default=None)
+    p_req_rf = clu_req_sub.add_parser("refuse", help="Refuse a disruptive action request (human cluster owner/admin)")
+    p_req_rf.add_argument("cluster_id")
+    p_req_rf.add_argument("request_id")
+    p_req_rf.add_argument("--note", dest="decision_note", default=None)
+
+    p_clu_mw = clu_sub.add_parser(
+        "maintenance-windows",
+        help="Manage pre-agreed cluster maintenance windows for approved companies (FCLI-41c)",
+    )
+    clu_mw_sub = p_clu_mw.add_subparsers(dest="mw_action", required=True)
+    p_mw_ls = clu_mw_sub.add_parser("list", help="List maintenance windows for a cluster")
+    p_mw_ls.add_argument("cluster_id")
+    p_mw_ls.add_argument("--include-inactive", action="store_true", default=False)
+    p_mw_cr = clu_mw_sub.add_parser("create", help="Create a bounded maintenance window (human cluster owner/admin)")
+    p_mw_cr.add_argument("cluster_id")
+    p_mw_cr.add_argument("--org-id", dest="approved_org_id", required=True)
+    p_mw_cr.add_argument(
+        "--action",
+        dest="allowed_actions",
+        action="append",
+        choices=["checkpoint_drain", "reboot", "replacement", "restoration", "upgrade", "maintenance"],
+        required=True,
+    )
+    p_mw_cr.add_argument("--machine-id", dest="allowed_machine_ids", action="append", default=[])
+    p_mw_cr.add_argument("--starts-at", required=True)
+    p_mw_cr.add_argument("--ends-at", required=True)
+    p_mw_cr.add_argument("--reason", default="")
+    p_mw_rv = clu_mw_sub.add_parser("revoke", help="Immediately revoke an active maintenance window")
+    p_mw_rv.add_argument("cluster_id")
+    p_mw_rv.add_argument("window_id")
 
     # GPU hardware fault incident ledger, L2 drain approval, and remediation policy (DAC-23/25 / ENG-9379)
     p_clu_hf = clu_sub.add_parser(
@@ -2961,6 +3070,114 @@ def _handle_clusters_addons_online(
     return receipt
 
 
+def _handle_clusters_requests_online(
+    args: argparse.Namespace,
+    client: ForwardClient,
+    *,
+    sleep_fn: Callable[[float], None] | None,
+) -> dict[str, Any]:
+    import time
+
+    if args.request_action == "list":
+        return client.list_cluster_action_requests(args.cluster_id, status=args.status)
+    if args.request_action == "get":
+        return client.get_cluster_action_request(args.cluster_id, args.request_id)
+    if args.request_action == "create":
+        req_owner = getattr(args, "req_owner_org_id", None) or getattr(args, "act_for_org", None)
+        created_resp = client.create_cluster_action_request(
+            args.cluster_id,
+            action=args.disruptive_action,
+            summary=args.summary,
+            reason=args.reason,
+            owner_org_id=req_owner,
+            machine_ids=list(args.machine_ids or []),
+            operation_id=args.operation_id,
+            requested_window_start=args.window_start,
+            requested_window_end=args.window_end,
+            expires_at=args.expires_at,
+        )
+        rec = created_resp.get("actionRequest") if isinstance(created_resp, dict) else None
+        if not args.wait or not isinstance(rec, dict) or not rec.get("requestId"):
+            if isinstance(rec, dict) and rec.get("status") == "PENDING":
+                return {**created_resp, "awaitingOwnerAgreement": True}
+            return created_resp
+        req_id = str(rec["requestId"])
+        deadline = time.monotonic() + max(1, int(args.timeout_seconds))
+        while time.monotonic() < deadline:
+            polled = client.get_cluster_action_request(args.cluster_id, req_id)
+            polled_rec = polled.get("actionRequest") if isinstance(polled, dict) else None
+            st = str(polled_rec.get("status") or "") if isinstance(polled_rec, dict) else ""
+            if st == "APPROVED":
+                return polled
+            if st in {"REFUSED", "EXPIRED", "CONSUMED"}:
+                return {**polled, "status": "server_dry_run_failed"}
+            (sleep_fn or time.sleep)(2.0)
+        return {**created_resp, "awaitingOwnerAgreement": True}
+    if args.request_action == "approve":
+        return client.decide_cluster_action_request(
+            args.cluster_id,
+            args.request_id,
+            decision="approve",
+            decision_note=args.decision_note,
+        )
+    return client.decide_cluster_action_request(
+        args.cluster_id,
+        args.request_id,
+        decision="refuse",
+        decision_note=args.decision_note,
+    )
+
+
+def _handle_clusters_maintenance_windows_online(
+    args: argparse.Namespace,
+    client: ForwardClient,
+) -> dict[str, Any]:
+    if args.mw_action == "list":
+        return client.list_cluster_maintenance_windows(
+            args.cluster_id,
+            include_inactive=bool(args.include_inactive),
+        )
+    if args.mw_action == "create":
+        return client.create_cluster_maintenance_window(
+            args.cluster_id,
+            approved_org_id=args.approved_org_id,
+            allowed_actions=list(args.allowed_actions),
+            allowed_machine_ids=list(args.allowed_machine_ids or []),
+            starts_at=args.starts_at,
+            ends_at=args.ends_at,
+            reason=args.reason,
+        )
+    return client.revoke_cluster_maintenance_window(args.cluster_id, args.window_id)
+
+
+def _handle_clusters_company_ops_online(
+    args: argparse.Namespace,
+    client: ForwardClient,
+    *,
+    sleep_fn: Callable[[float], None] | None,
+) -> dict[str, Any]:
+    if args.action == "shared":
+        return client.list_shared_clusters(assigned_to_me=bool(args.assigned_to_me))
+    if args.action == "connection-info":
+        conn_owner = getattr(args, "connection_owner_org_id", None) or getattr(args, "act_for_org", None)
+        return client.get_cluster_connection_info(args.cluster_id, owner_org_id=conn_owner)
+    if args.action == "action-authority":
+        return client.get_cluster_action_authority()
+    if args.action == "requests":
+        return _handle_clusters_requests_online(args, client, sleep_fn=sleep_fn)
+    return _handle_clusters_maintenance_windows_online(args, client)
+
+
+def _apply_cluster_acting_for(args: argparse.Namespace, client: ForwardClient) -> None:
+    act_for = getattr(args, "act_for_org", None)
+    act_req_id = getattr(args, "action_request_id", None)
+    if act_for or act_req_id:
+        client.set_acting_for(act_for, action_request_id=act_req_id)
+        if act_for and not getattr(args, "quiet", False):
+            caller_org = getattr(client, "_org_id", None) or "current-org"
+            print(f"Acting for {act_for} (your organization: {caller_org})", file=sys.stderr)
+
+
 def _handle_clusters_access_online(
     args: argparse.Namespace,
     client: ForwardClient,
@@ -3007,6 +3224,7 @@ def _handle_clusters_access_online(
                 expires_at=args.expires_at,
                 allowed_namespaces=list(args.allowed_namespaces or []),
                 shell_data_access_acknowledged=bool(args.acknowledge_shell_data_access),
+                allow_service_accounts=bool(getattr(args, "allow_service_accounts", False)),
             )
         if args.company_action == "revoke":
             return client.revoke_cluster_company_approval(
@@ -3021,6 +3239,7 @@ def _handle_clusters_access_online(
                 user_id=args.user_id,
                 user_email=args.user_email,
                 display_name=args.display_name,
+                principal_type=str(getattr(args, "principal_type", "user") or "user"),
             )
         return client.remove_cluster_approval_member(
             args.cluster_id,
@@ -3928,6 +4147,7 @@ def _run_parsed_args(
                 return _redact_sensitive_payload(client.delete_vault_file(args.vault_id, args.file_id))
 
         if args.command == "clusters":
+            _apply_cluster_acting_for(args, client)
             if args.action == "list":
                 return client.list_clusters()
             if args.action == "get":
@@ -4155,10 +4375,8 @@ def _run_parsed_args(
                 return _handle_clusters_addons_online(args, client, idem_key=idem_key, sleep_fn=sleep_fn)
             if args.action == "access":
                 return _handle_clusters_access_online(args, client, idem_key=idem_key)
-            if args.action == "shared":
-                return client.list_shared_clusters(assigned_to_me=bool(args.assigned_to_me))
-            if args.action == "connection-info":
-                return client.get_cluster_connection_info(args.cluster_id)
+            if args.action in {"shared", "connection-info", "action-authority", "requests", "maintenance-windows"}:
+                return _handle_clusters_company_ops_online(args, client, sleep_fn=sleep_fn)
             if args.action == "hardware-faults":
                 return client.list_hardware_faults(
                     args.cluster_id,
@@ -5136,6 +5354,8 @@ def main(
             fields = [f.strip() for f in raw_fields.split(",") if f.strip()] if isinstance(raw_fields, str) else None
             print(format_output(result, output_format=fmt, fields=fields))
     if isinstance(result, dict):
+        if result.get("awaitingOwnerAgreement") is True:
+            return int(CLIExitCode.AWAITING_OWNER_AGREEMENT)
         if result.get("status") in {
             "blocked_by_preflight",
             "server_dry_run_failed",
