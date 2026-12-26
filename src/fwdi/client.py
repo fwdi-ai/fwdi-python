@@ -1019,6 +1019,102 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    def scheduler_quote(
+        self,
+        *,
+        sku_id: str,
+        workload_kind: str = "sandboxes",
+        units_requested: int = 1,
+        gpus_per_unit: int | None = None,
+        vcpus_per_unit: int | None = None,
+        zone: str = "global",
+        regions: list[str] | tuple[str, ...] | None = None,
+        zone_pin: str | None = None,
+        cloud: str = "any",
+        objective: str = "lowest_cost_to_finish",
+        estimated_runtime_hours: float = 1.0,
+        completion_deadline_hours: float | None = None,
+        max_attempts: int = 3,
+        max_hourly_price_usd: str | float | None = None,
+        max_rtt_ms: float | None = None,
+        allow_spot: bool = True,
+        sovereign_p0b: bool = False,
+        explain: bool = True,
+    ) -> dict[str, Any]:
+        """Request a multi-cloud placement quote (`POST /v1/scheduler/quote`) without reserving capacity."""
+        placement: dict[str, Any] = {
+            "zone": zone,
+            "cloud": cloud,
+        }
+        if regions:
+            placement["regions"] = list(regions)
+        if zone_pin:
+            placement["zone_pin"] = zone_pin
+        payload: dict[str, Any] = {
+            "sku_id": sku_id,
+            "workload_kind": workload_kind,
+            "units_requested": units_requested,
+            "objective": objective,
+            "estimated_runtime_hours": estimated_runtime_hours,
+            "max_attempts": max_attempts,
+            "allow_spot": allow_spot,
+            "sovereign_p0b": sovereign_p0b,
+            "explain": explain,
+            "placement": placement,
+        }
+        if gpus_per_unit is not None:
+            payload["gpus_per_unit"] = gpus_per_unit
+        if vcpus_per_unit is not None:
+            payload["vcpus_per_unit"] = vcpus_per_unit
+        if completion_deadline_hours is not None:
+            payload["completion_deadline_hours"] = completion_deadline_hours
+        if max_hourly_price_usd is not None:
+            payload["max_hourly_price_usd"] = str(max_hourly_price_usd)
+        if max_rtt_ms is not None:
+            payload["max_rtt_ms"] = max_rtt_ms
+        r = self._grid_client.post("/v1/scheduler/quote", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    def compute_availability(
+        self,
+        *,
+        sku_id: str,
+        zone: str = "global",
+        regions: list[str] | tuple[str, ...] | None = None,
+        cloud: str = "any",
+        objective: str = "lowest_cost_to_finish",
+        workload_kind: str = "sandboxes",
+        units_requested: int = 1,
+        gpus_per_unit: int | None = None,
+        vcpus_per_unit: int | None = None,
+        allow_spot: bool = True,
+        sovereign_p0b: bool = False,
+        max_rtt_ms: float | None = None,
+    ) -> dict[str, Any]:
+        """Inspect multi-cloud compute availability (`GET /v1/compute/availability`) without reserving capacity."""
+        params: dict[str, Any] = {
+            "sku_id": sku_id,
+            "placement_zone": zone,
+            "cloud": cloud,
+            "objective": objective,
+            "workload_kind": workload_kind,
+            "units_requested": units_requested,
+            "allow_spot": allow_spot,
+            "sovereign_p0b": sovereign_p0b,
+        }
+        if regions:
+            params["regions"] = ",".join(regions)
+        if gpus_per_unit is not None:
+            params["gpus_per_unit"] = gpus_per_unit
+        if vcpus_per_unit is not None:
+            params["vcpus_per_unit"] = vcpus_per_unit
+        if max_rtt_ms is not None:
+            params["max_rtt_ms"] = max_rtt_ms
+        r = self._grid_client.get("/v1/compute/availability", params=params)
+        r.raise_for_status()
+        return r.json()
+
     def list_cluster_validation_runs(self, cluster_id: str) -> dict[str, Any]:
         r = self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs")
         r.raise_for_status()
@@ -6498,6 +6594,102 @@ class AsyncForwardClient:
 
     async def quote_cluster(self, spec: dict[str, Any]) -> dict[str, Any]:
         r = await self._grid_client.post("/v1/clusters/quote", json=spec)
+        r.raise_for_status()
+        return r.json()
+
+    async def scheduler_quote(
+        self,
+        *,
+        sku_id: str,
+        workload_kind: str = "sandboxes",
+        units_requested: int = 1,
+        gpus_per_unit: int | None = None,
+        vcpus_per_unit: int | None = None,
+        zone: str = "global",
+        regions: list[str] | tuple[str, ...] | None = None,
+        zone_pin: str | None = None,
+        cloud: str = "any",
+        objective: str = "lowest_cost_to_finish",
+        estimated_runtime_hours: float = 1.0,
+        completion_deadline_hours: float | None = None,
+        max_attempts: int = 3,
+        max_hourly_price_usd: str | float | None = None,
+        max_rtt_ms: float | None = None,
+        allow_spot: bool = True,
+        sovereign_p0b: bool = False,
+        explain: bool = True,
+    ) -> dict[str, Any]:
+        """Request a multi-cloud placement quote (`POST /v1/scheduler/quote`) without reserving capacity."""
+        placement: dict[str, Any] = {
+            "zone": zone,
+            "cloud": cloud,
+        }
+        if regions:
+            placement["regions"] = list(regions)
+        if zone_pin:
+            placement["zone_pin"] = zone_pin
+        payload: dict[str, Any] = {
+            "sku_id": sku_id,
+            "workload_kind": workload_kind,
+            "units_requested": units_requested,
+            "objective": objective,
+            "estimated_runtime_hours": estimated_runtime_hours,
+            "max_attempts": max_attempts,
+            "allow_spot": allow_spot,
+            "sovereign_p0b": sovereign_p0b,
+            "explain": explain,
+            "placement": placement,
+        }
+        if gpus_per_unit is not None:
+            payload["gpus_per_unit"] = gpus_per_unit
+        if vcpus_per_unit is not None:
+            payload["vcpus_per_unit"] = vcpus_per_unit
+        if completion_deadline_hours is not None:
+            payload["completion_deadline_hours"] = completion_deadline_hours
+        if max_hourly_price_usd is not None:
+            payload["max_hourly_price_usd"] = str(max_hourly_price_usd)
+        if max_rtt_ms is not None:
+            payload["max_rtt_ms"] = max_rtt_ms
+        r = await self._grid_client.post("/v1/scheduler/quote", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def compute_availability(
+        self,
+        *,
+        sku_id: str,
+        zone: str = "global",
+        regions: list[str] | tuple[str, ...] | None = None,
+        cloud: str = "any",
+        objective: str = "lowest_cost_to_finish",
+        workload_kind: str = "sandboxes",
+        units_requested: int = 1,
+        gpus_per_unit: int | None = None,
+        vcpus_per_unit: int | None = None,
+        allow_spot: bool = True,
+        sovereign_p0b: bool = False,
+        max_rtt_ms: float | None = None,
+    ) -> dict[str, Any]:
+        """Inspect multi-cloud compute availability (`GET /v1/compute/availability`) without reserving capacity."""
+        params: dict[str, Any] = {
+            "sku_id": sku_id,
+            "placement_zone": zone,
+            "cloud": cloud,
+            "objective": objective,
+            "workload_kind": workload_kind,
+            "units_requested": units_requested,
+            "allow_spot": allow_spot,
+            "sovereign_p0b": sovereign_p0b,
+        }
+        if regions:
+            params["regions"] = ",".join(regions)
+        if gpus_per_unit is not None:
+            params["gpus_per_unit"] = gpus_per_unit
+        if vcpus_per_unit is not None:
+            params["vcpus_per_unit"] = vcpus_per_unit
+        if max_rtt_ms is not None:
+            params["max_rtt_ms"] = max_rtt_ms
+        r = await self._grid_client.get("/v1/compute/availability", params=params)
         r.raise_for_status()
         return r.json()
 
