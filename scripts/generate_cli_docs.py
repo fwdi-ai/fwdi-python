@@ -21,7 +21,11 @@ _EXIT_CODE_DESCRIPTIONS: dict[CLIExitCode, str] = {
     CLIExitCode.NOT_FOUND: "Requested resource not found or outside tenant scope (HTTP 404).",
     CLIExitCode.CONFLICT: "State conflict, precondition mismatch, or idempotency collision (HTTP 409 / 412).",
     CLIExitCode.RATE_LIMITED: "Rate limit exceeded; retry after Retry-After seconds (HTTP 429).",
-    CLIExitCode.TRANSIENT: "Transient network or upstream 5xx error; safe to retry with backoff.",
+    CLIExitCode.TRANSIENT: (
+        "Network failure or upstream error (HTTP 5xx). Safe to retry with backoff if the command only reads. "
+        "Anything else may have taken effect, so check first. This matters most for `exec`, because its command "
+        "may have run."
+    ),
     CLIExitCode.TIMEOUT: "Client polling or request timeout exceeded.",
     CLIExitCode.AWAITING_OWNER_AGREEMENT: (
         "Disruptive cross-organization cluster action requires the cluster owner's explicit agreement "
@@ -55,6 +59,25 @@ _PILLAR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("local", "policy", "audit", "secops", "usage", "settings", "webhooks", "onboarding", "support", "qualify"),
     ),
 )
+
+# What a page says about a single command, below the table of its flags.
+_COMMAND_NOTES: dict[str, str] = {
+    "fwdi compute list": """\
+An allocation with `unconfirmedSince` belongs to a launch that is still running or has failed. It costs nothing; after a failed launch any late pods are removed automatically and the allocation ends as `terminated` with `unconfirmedSince: null`. See [When a launch fails](/guides/compute/on-demand-and-elastic-yield#when-a-launch-fails).""",  # noqa: E501
+    "fwdi compute exec": """\
+The CLI exits with `0` if the command ran. Read `exitCode` in its output for the result of the command itself. Otherwise the error on `stderr` tells you whether you may repeat the command:
+
+| Exit code | `httpStatus` | Meaning | May you repeat the command? |
+| :--- | :--- | :--- | :--- |
+| `2` | `422` | The request isn't valid, the allocation isn't ready, or the command reached `--timeout`. After a timeout it may still be running. | Only after you checked what it did |
+| `6` | `409` | The command may have started, and nobody knows how it ended. | Only after you checked what it did |
+| `7` | `429` | Too many of your commands are running. This one didn't start. | Yes, when one of them has ended |
+| `8` | `503` | The command didn't start. | Yes, in a moment |
+| `8` | Another value, or missing | The service failed or the connection broke. The command may have run. | Only after you checked what it did |
+| `9` | Missing | The CLI stopped waiting after 10 minutes. The command may still be running. Keep `--timeout` below `600`. | Only after you checked what it did |
+
+See [What the answer of `exec` tells you](/guides/compute/on-demand-and-elastic-yield#what-the-answer-of-exec-tells-you).""",  # noqa: E501
+}
 
 _TEST_GATED_CLUSTER_NOTES: tuple[str, ...] = (
     "`fwdi clusters storage lustre-resize`",
@@ -367,6 +390,8 @@ def _render_group_page(
         if leaf["args"]:
             lines.extend(_render_args_table(leaf["args"]))
             lines.append("")
+        if note := _COMMAND_NOTES.get(cmd_str):
+            lines.extend([note, ""])
 
     return "\n".join(lines)
 
