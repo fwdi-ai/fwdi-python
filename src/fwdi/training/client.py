@@ -112,6 +112,22 @@ def _raise_for_http_error(response: httpx.Response, *, secrets: tuple[str, ...])
     if code_num in {403, 422}:
         raise ForwardPolicyError(detail, status_code=code_num, code="policy_violation", secrets=secrets)
     if code_num == 404:
+        req_path = str(response.request.url.path) if response.request is not None else ""
+        if detail.strip().lower() == "not found" and req_path in {
+            "/v1/training/capabilities",
+            "/v1/training/sessions",
+            "/v1/training/clients",
+            "/v1/tinker/capabilities",
+            "/v1/tinker/clients",
+        }:
+            raise ForwardSessionNotFoundError(
+                "Interactive training primitives are only available on regional endpoints with a registered "
+                f"training backend (received HTTP 404 Not Found on {req_path}). "
+                "Target a training-enabled regional endpoint or use batch training jobs (`POST /v1/training/jobs`).",
+                status_code=code_num,
+                code="regional_endpoint_unavailable",
+                secrets=secrets,
+            )
         raise ForwardSessionNotFoundError(detail, status_code=code_num, code="not_found", secrets=secrets)
     if code_num == 409:
         raise ForwardConflictError(detail, status_code=code_num, code="conflict", secrets=secrets)

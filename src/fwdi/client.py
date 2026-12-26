@@ -478,12 +478,22 @@ class ForwardClient:
         return r.json()
 
     def get_agent_run_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any]:
-        r = self._client.get(f"/v1/agent/runs/by-idempotency/{idempotency_key}")
+        encoded = urllib.parse.quote(idempotency_key, safe="")
+        r = self._agent_request(
+            "GET",
+            f"/v1/agent/runs/by-idempotency/{encoded}",
+            bff_path=f"/v1/agents/runs/by-idempotency/{encoded}",
+        )
         r.raise_for_status()
         return r.json()
 
     def cancel_agent_run(self, run_id: str) -> dict[str, Any]:
-        r = self._client.post(f"/v1/agent/runs/{run_id}/cancel")
+        encoded = urllib.parse.quote(run_id, safe="")
+        r = self._agent_request(
+            "POST",
+            f"/v1/agent/runs/{encoded}/cancel",
+            bff_path=f"/v1/agents/runs/{encoded}/cancel",
+        )
         r.raise_for_status()
         return r.json()
 
@@ -6170,12 +6180,22 @@ class AsyncForwardClient:
         return r.json()
 
     async def get_agent_run_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any]:
-        r = await self._client.get(f"/v1/agent/runs/by-idempotency/{idempotency_key}")
+        encoded = urllib.parse.quote(idempotency_key, safe="")
+        r = await self._agent_request(
+            "GET",
+            f"/v1/agent/runs/by-idempotency/{encoded}",
+            bff_path=f"/v1/agents/runs/by-idempotency/{encoded}",
+        )
         r.raise_for_status()
         return r.json()
 
     async def cancel_agent_run(self, run_id: str) -> dict[str, Any]:
-        r = await self._client.post(f"/v1/agent/runs/{run_id}/cancel")
+        encoded = urllib.parse.quote(run_id, safe="")
+        r = await self._agent_request(
+            "POST",
+            f"/v1/agent/runs/{encoded}/cancel",
+            bff_path=f"/v1/agents/runs/{encoded}/cancel",
+        )
         r.raise_for_status()
         return r.json()
 
