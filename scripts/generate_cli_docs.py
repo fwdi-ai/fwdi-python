@@ -63,7 +63,7 @@ _PILLAR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 # What a page says about a single command, below the table of its flags.
 _COMMAND_NOTES: dict[str, str] = {
     "fwdi compute list": """\
-An allocation with `unconfirmedSince` belongs to a launch that is still running or has failed. It costs nothing, and after a failed launch it disappears by itself. See [When a launch fails](/guides/compute/on-demand-and-elastic-yield#when-a-launch-fails).""",  # noqa: E501
+An allocation with `unconfirmedSince` belongs to a launch that is still running or has failed. It costs nothing; after a failed launch any late pods are removed automatically and the allocation ends as `terminated` with `unconfirmedSince: null`. See [When a launch fails](/guides/compute/on-demand-and-elastic-yield#when-a-launch-fails).""",  # noqa: E501
     "fwdi compute exec": """\
 The CLI exits with `0` if the command ran. Read `exitCode` in its output for the result of the command itself. Otherwise the error on `stderr` tells you whether you may repeat the command:
 

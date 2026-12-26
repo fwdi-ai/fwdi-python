@@ -69,8 +69,15 @@ def test_generate_cli_docs_emits_per_group_mdx_with_rust_badges_and_drift_check(
 
     compute_mdx = (out_dir / "compute.mdx").read_text(encoding="utf-8")
     assert "An allocation with `unconfirmedSince` belongs to a launch" in compute_mdx
+    assert "ends as `terminated` with `unconfirmedSince: null`" in compute_mdx
     assert "May you repeat the command?" in compute_mdx
     assert "Keep `--timeout` below `600`." in compute_mdx
+
+    # Guard against orphaned _COMMAND_NOTES keys if a CLI subcommand is renamed or removed.
+    all_generated_mdx = "\n".join(p.read_text(encoding="utf-8") for p in sorted(out_dir.glob("*.mdx")))
+    for cmd_key, note_body in _CLI_GEN["_COMMAND_NOTES"].items():
+        assert f"### `{cmd_key}`" in all_generated_mdx, f"Orphaned _COMMAND_NOTES key: {cmd_key}"
+        assert note_body.splitlines()[0] in all_generated_mdx
 
     auth_mdx = (out_dir / "auth.mdx").read_text(encoding="utf-8")
     assert "`Python` `Rust`" in auth_mdx

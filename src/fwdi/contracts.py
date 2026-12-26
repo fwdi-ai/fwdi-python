@@ -228,7 +228,8 @@ def classify_exception(exc: BaseException) -> StructuredCliError:
             )
         if status >= 500:
             remediation = (
-                "If 503 cold-start or unavailable before execution, retry with bounded backoff honoring Retry-After."
+                "If 503 cold-start or unavailable before execution, retry with bounded backoff "
+                "(honoring Retry-After if present); otherwise check whether the action took effect first."
                 if status == 503
                 else (
                     "Safe to retry with bounded backoff only if the command reads data; "
@@ -254,7 +255,10 @@ def classify_exception(exc: BaseException) -> StructuredCliError:
             code="TIMEOUT",
             message=str(exc),
             exit_code=CLIExitCode.TIMEOUT,
-            remediation="Increase --timeout or inspect async job status via the resource status command.",
+            remediation=(
+                "Inspect resource status before retrying; the operation may still be running "
+                "(client HTTP timeout is 600s, so keep server-side --timeout below 600)."
+            ),
         )
     if isinstance(exc, httpx.TransportError):
         return StructuredCliError(
