@@ -311,17 +311,17 @@ class ForwardClient:
         return r.json()
 
     def submit_sft_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._client.post("/v1/admin/training/sft", json=spec)
+        r = self._grid_client.post("/v1/training/sft", json=spec)
         r.raise_for_status()
         return r.json()
 
     def submit_rl_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._client.post("/v1/admin/training/rl", json=spec)
+        r = self._grid_client.post("/v1/training/rl", json=spec)
         r.raise_for_status()
         return r.json()
 
     def submit_agentic_rl_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._client.post("/v1/admin/training/agentic-rl", json=spec)
+        r = self._grid_client.post("/v1/training/agentic-rl", json=spec)
         r.raise_for_status()
         return r.json()
 
@@ -4348,17 +4348,17 @@ class AsyncForwardClient:
     # --- Model Factory Training, Plans, Datasets & Native Sessions (ENG-9281 async parity) ---
 
     async def submit_sft_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = await self._client.post("/v1/admin/training/sft", json=spec)
+        r = await self._grid_client.post("/v1/training/sft", json=spec)
         r.raise_for_status()
         return r.json()
 
     async def submit_rl_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = await self._client.post("/v1/admin/training/rl", json=spec)
+        r = await self._grid_client.post("/v1/training/rl", json=spec)
         r.raise_for_status()
         return r.json()
 
     async def submit_agentic_rl_job(self, spec: dict[str, Any]) -> dict[str, Any]:
-        r = await self._client.post("/v1/admin/training/agentic-rl", json=spec)
+        r = await self._grid_client.post("/v1/training/agentic-rl", json=spec)
         r.raise_for_status()
         return r.json()
 
@@ -4711,7 +4711,7 @@ class AsyncForwardClient:
         return r.json()
 
     async def get_entitlements_summary(self) -> dict[str, Any]:
-        r = await self._grid_client.get("/v1/entitlements/me")
+        r = await self._grid_client.get("/v1/access-control/entitlements/summary")
         r.raise_for_status()
         return r.json()
 

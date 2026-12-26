@@ -125,4 +125,4 @@ def test_async_forward_client_model_factory_round_trips() -> None:
     assert "/v1/training/jobs/job_1:deploy" in paths
     assert "/v1/volumes" in paths
     assert "/v1/evaluations" in paths
-    assert "/v1/entitlements/me" in paths
+    assert "/v1/access-control/entitlements/summary" in paths
