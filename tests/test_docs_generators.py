@@ -64,6 +64,13 @@ def test_generate_cli_docs_emits_per_group_mdx_with_rust_badges_and_drift_check(
     for code in CLIExitCode:
         assert f"`{int(code)}`" in overview
         assert f"CLIExitCode.{code.name}" in overview
+    assert "Safe to retry with backoff if the command only reads." in overview
+    assert "matters most for `exec`" in overview
+
+    compute_mdx = (out_dir / "compute.mdx").read_text(encoding="utf-8")
+    assert "An allocation with `unconfirmedSince` belongs to a launch" in compute_mdx
+    assert "May you repeat the command?" in compute_mdx
+    assert "Keep `--timeout` below `600`." in compute_mdx
 
     auth_mdx = (out_dir / "auth.mdx").read_text(encoding="utf-8")
     assert "`Python` `Rust`" in auth_mdx

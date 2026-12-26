@@ -227,13 +227,21 @@ def classify_exception(exc: BaseException) -> StructuredCliError:
                 remediation="Retry with exponential backoff honoring retryAfterSeconds.",
             )
         if status >= 500:
+            remediation = (
+                "If 503 cold-start or unavailable before execution, retry with bounded backoff honoring Retry-After."
+                if status == 503
+                else (
+                    "Safe to retry with bounded backoff only if the command reads data; "
+                    "otherwise check whether the action took effect first."
+                )
+            )
             return StructuredCliError(
                 code="UPSTREAM_TRANSIENT",
                 message=msg,
                 exit_code=CLIExitCode.TRANSIENT,
                 http_status=status,
                 retry_after_seconds=retry_after,
-                remediation="Retry with bounded backoff; if 503 cold-start, honor Retry-After.",
+                remediation=remediation,
             )
         return StructuredCliError(
             code="HTTP_ERROR",

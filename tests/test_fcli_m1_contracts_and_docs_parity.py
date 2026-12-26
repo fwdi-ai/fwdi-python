@@ -251,6 +251,14 @@ def test_fcli03_output_formats_exit_codes_secret_redaction_and_idempotency(
         if http_code in {429, 503}:
             assert err_dict["errorDetail"]["retryAfterSeconds"] == 12.0
 
+    # Non-503 5xx errors warn before retrying mutating commands (e.g. compute exec)
+    req_500 = httpx.Request("POST", "https://bff.fwdi.ai/v1/clusters/on-demand/alloc_1/exec")
+    resp_500 = httpx.Response(500, request=req_500, json={"detail": "internal error"})
+    err_500 = classify_exception(httpx.HTTPStatusError("err", request=req_500, response=resp_500))
+    assert err_500.exit_code == CLIExitCode.TRANSIENT
+    assert err_500.remediation is not None
+    assert "check whether the action took effect" in err_500.remediation
+
     # End-to-end main() exit code & Idempotency-Key propagation
     seen_headers: list[dict[str, str]] = []
 
