@@ -32,22 +32,6 @@ def _build_secops_mock_transport(captured: list[tuple[str, str, dict[str, str], 
             return httpx.Response(200, json={"ingested": len((body or {}).get("events", [])), "mode": "lake_ingest"})
         if path == "/v1/secops/ingest/ai-fleet":
             return httpx.Response(200, json={"ingested": len((body or {}).get("events", [])), "atlas_alerts": 1})
-        if path == "/v1/secops/lake/query":
-            return httpx.Response(
-                200, json={"rows": [{"class_uid": 6003, "src_ip": "198.51.100.25"}], "query_fee_usd": "0.00"}
-            )
-        if path == "/v1/secops/lake/export":
-            return httpx.Response(200, json={"format": "jsonl", "export_fee_usd": "0.00", "count": 1})
-        if path == "/v1/secops/lake/crypto-shred":
-            return httpx.Response(
-                200, json={"shredded": True, "organization_id": (body or {}).get("confirm_organization_id")}
-            )
-        if path == "/v1/secops/ai-fleet/quarantine":
-            return httpx.Response(
-                200, json={"status": "quarantined", "deployment_id": (body or {}).get("deployment_id")}
-            )
-        if path == "/v1/secops/ai-fleet/unquarantine":
-            return httpx.Response(200, json={"status": "active", "deployment_id": (body or {}).get("deployment_id")})
         if path == "/v1/secops/rl/qualify":
             return httpx.Response(
                 200, json={"qualification": {"qualified_for_promotion": True, "fp_reduction_pct": "12.30"}}
@@ -111,17 +95,6 @@ def test_sync_secops_sdk_covers_all_phase2_and_phase3_endpoints() -> None:
     assert captured[-1][2]["idempotency-key"] == "idem_secops_01"
 
     assert client.secops.ingest_ai_fleet([{"stream_kind": "mcp_fga", "tool_name": "search"}])["atlas_alerts"] == 1
-    assert client.secops.query_lake("SELECT class_uid FROM secops_ocsf_events LIMIT 5")["query_fee_usd"] == "0.00"
-    assert client.secops.export_lake()["export_fee_usd"] == "0.00"
-    assert (
-        client.secops.crypto_shred_tenant(confirm_organization_id="org_partner_01", reason="offboard")["shredded"]
-        is True
-    )
-    assert (
-        client.secops.quarantine_agent("agdep_01", reason="atlas_probe", roe_attestation_id="roe_01")["status"]
-        == "quarantined"
-    )
-    assert client.secops.unquarantine_agent("agdep_01", reason="verified_safe")["status"] == "active"
     assert (
         client.secops.qualify_soc_rl({"raw_traces": [{"id": "t1"}]})["qualification"]["qualified_for_promotion"] is True
     )
@@ -161,7 +134,9 @@ def test_sync_secops_sdk_covers_all_phase2_and_phase3_endpoints() -> None:
     assert pub["visibility"] == "partner_private"
 
     with pytest.raises(ValueError, match="non-empty"):
-        client.secops.query_lake("   ")
+        client.secops.mssp_overview("   ")
+    for removed in ("query_lake", "export_lake", "crypto_shred_tenant", "quarantine_agent", "unquarantine_agent"):
+        assert not hasattr(client.secops, removed)
 
 
 @pytest.mark.asyncio
@@ -179,9 +154,6 @@ async def test_async_secops_sdk_parity() -> None:
         assert isinstance(client.secops, AsyncSecOpsClient)
         assert (await client.secops.ingest_ocsf([{"class_uid": 6003}]))["ingested"] == 1
         assert (await client.secops.ingest_ai_fleet([{"stream_kind": "mcp_fga"}]))["atlas_alerts"] == 1
-        assert (await client.secops.query_lake("SELECT 1"))["query_fee_usd"] == "0.00"
-        assert (await client.secops.quarantine_agent("agdep_01", reason="probe"))["status"] == "quarantined"
-        assert (await client.secops.unquarantine_agent("agdep_01", reason="clear"))["status"] == "active"
         assert (await client.secops.qualify_soc_rl({"raw_traces": []}))["qualification"][
             "qualified_for_promotion"
         ] is True
@@ -226,12 +198,7 @@ def test_fwdi_secops_cli_commands_end_to_end(tmp_path: Path) -> None:
         return res
 
     assert _run("secops", "ingest", "--file", str(events_file))["ingested"] == 1
-    assert (
-        _run("secops", "query", "--sql", "SELECT class_uid FROM secops_ocsf_events LIMIT 5")["query_fee_usd"] == "0.00"
-    )
     assert _run("secops", "ai-fleet", "ingest", "--file", str(events_file))["atlas_alerts"] == 1
-    assert _run("secops", "ai-fleet", "quarantine", "agdep_01", "--reason", "probe")["status"] == "quarantined"
-    assert _run("secops", "ai-fleet", "unquarantine", "agdep_01", "--reason", "safe")["status"] == "active"
     assert _run("secops", "rl", "qualify", "--file", str(rl_file))["qualification"]["qualified_for_promotion"] is True
     assert (
         _run("secops", "purple-team", "validate", "--protected-tag", "tier0:domain_controller")["dora_tlpt_ready"]

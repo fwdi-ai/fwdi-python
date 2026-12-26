@@ -1,9 +1,7 @@
 """Forward SecOps (`pack:secops`) Python SDK sub-clients and `fwdi secops` CLI subgroup.
 
 Covers:
-- OCSF 1.1.0 SIEM-Lite data plane (`ingest_ocsf`, `ingest_ai_fleet`, `query_lake`, `export_lake`,
-  `crypto_shred_tenant`)
-- AI Fleet containment & rollback (`quarantine_agent`, `unquarantine_agent`)
+- OCSF 1.1.0 SIEM-Lite data plane ingestion (`ingest_ocsf`, `ingest_ai_fleet`)
 - Sovereign Security LoRA RL Flywheel qualification (`qualify_soc_rl`)
 - Continuous `pack:secops` x `pack:finsec` DORA TLPT / BACEN 4893 Purple-Team validation
   (`validate_purple_team`)
@@ -107,93 +105,6 @@ class SecOpsClient:
                 idempotency_key=idempotency_key,
                 pack_grant_envelope=pack_grant_envelope,
             ),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    def query_lake(
-        self,
-        sql: str,
-        *,
-        limit: int = 100,
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        r = self._grid.post(
-            "/v1/secops/lake/query",
-            json={"sql": _require_non_empty("sql", sql), "limit": int(limit)},
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    def export_lake(
-        self,
-        *,
-        export_format: str = "jsonl",
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        r = self._grid.post(
-            "/v1/secops/lake/export",
-            json={"format": export_format},
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    def crypto_shred_tenant(
-        self,
-        *,
-        confirm_organization_id: str,
-        reason: str,
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        r = self._grid.post(
-            "/v1/secops/lake/crypto-shred",
-            json={
-                "confirm_organization_id": _require_non_empty("confirm_organization_id", confirm_organization_id),
-                "reason": _require_non_empty("reason", reason),
-            },
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    def quarantine_agent(
-        self,
-        deployment_id: str,
-        *,
-        reason: str,
-        roe_attestation_id: str | None = None,
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "deployment_id": _require_non_empty("deployment_id", deployment_id),
-            "reason": _require_non_empty("reason", reason),
-        }
-        if roe_attestation_id:
-            payload["roe_attestation_id"] = roe_attestation_id.strip()
-        r = self._grid.post(
-            "/v1/secops/ai-fleet/quarantine",
-            json=payload,
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    def unquarantine_agent(
-        self,
-        deployment_id: str,
-        *,
-        reason: str,
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        r = self._grid.post(
-            "/v1/secops/ai-fleet/unquarantine",
-            json={
-                "deployment_id": _require_non_empty("deployment_id", deployment_id),
-                "reason": _require_non_empty("reason", reason),
-            },
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
         )
         r.raise_for_status()
         return r.json()
@@ -431,61 +342,6 @@ class AsyncSecOpsClient:
         r.raise_for_status()
         return r.json()
 
-    async def query_lake(
-        self,
-        sql: str,
-        *,
-        limit: int = 100,
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        r = await self._grid.post(
-            "/v1/secops/lake/query",
-            json={"sql": _require_non_empty("sql", sql), "limit": int(limit)},
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    async def quarantine_agent(
-        self,
-        deployment_id: str,
-        *,
-        reason: str,
-        roe_attestation_id: str | None = None,
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "deployment_id": _require_non_empty("deployment_id", deployment_id),
-            "reason": _require_non_empty("reason", reason),
-        }
-        if roe_attestation_id:
-            payload["roe_attestation_id"] = roe_attestation_id.strip()
-        r = await self._grid.post(
-            "/v1/secops/ai-fleet/quarantine",
-            json=payload,
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
-        )
-        r.raise_for_status()
-        return r.json()
-
-    async def unquarantine_agent(
-        self,
-        deployment_id: str,
-        *,
-        reason: str,
-        pack_grant_envelope: str | None = None,
-    ) -> dict[str, Any]:
-        r = await self._grid.post(
-            "/v1/secops/ai-fleet/unquarantine",
-            json={
-                "deployment_id": _require_non_empty("deployment_id", deployment_id),
-                "reason": _require_non_empty("reason", reason),
-            },
-            headers=_build_secops_headers(pack_grant_envelope=pack_grant_envelope),
-        )
-        r.raise_for_status()
-        return r.json()
-
     async def qualify_soc_rl(
         self,
         payload: Mapping[str, Any],
@@ -623,23 +479,10 @@ def register_secops_parsers(sub: Any) -> None:
     )
     p_ing.add_argument("--source-tier", default="cloud_audit")
 
-    p_q = sec_sub.add_parser(
-        "query", help="Execute a read-only SQL query against the isolated OCSF lake ($0 query fee)"
-    )
-    p_q.add_argument("--sql", required=True, help="Read-only SELECT query")
-    p_q.add_argument("--limit", type=int, default=100)
-
-    p_ai = sec_sub.add_parser("ai-fleet", help="Ingest AI-Fleet telemetry or quarantine/unquarantine deployments")
+    p_ai = sec_sub.add_parser("ai-fleet", help="Ingest AI-Fleet telemetry batches")
     ai_sub = p_ai.add_subparsers(dest="ai_fleet_action", required=True)
     p_ai_ing = ai_sub.add_parser("ingest", help="Ingest AI-Fleet MCP/OpenDetector/Envoy/ACU telemetry batch")
     p_ai_ing.add_argument("--file", dest="events_file", required=True)
-    p_ai_quar = ai_sub.add_parser("quarantine", help="Quarantine an AI agent deployment under signed RoE")
-    p_ai_quar.add_argument("deployment_id")
-    p_ai_quar.add_argument("--reason", required=True)
-    p_ai_quar.add_argument("--roe-attestation-id", default=None)
-    p_ai_unq = ai_sub.add_parser("unquarantine", help="Restore a quarantined AI agent deployment")
-    p_ai_unq.add_argument("deployment_id")
-    p_ai_unq.add_argument("--reason", required=True)
 
     p_rl = sec_sub.add_parser("rl", help="Sovereign Security LoRA RL Flywheel qualification")
     rl_sub = p_rl.add_subparsers(dest="rl_action", required=True)
@@ -709,29 +552,12 @@ def handle_secops_command(args: Any, *, client: Any, idem_key: str | None = None
             pack_grant_envelope=env_hdr,
         )
 
-    if action == "query":
-        return secops.query_lake(args.sql, limit=args.limit, pack_grant_envelope=env_hdr)
-
-    if action == "ai-fleet":
-        if args.ai_fleet_action == "ingest":
-            loaded = _load_payload_arg(args.events_file)
-            events = loaded.get("events", []) if isinstance(loaded, dict) else loaded
-            if not isinstance(events, list):
-                raise ValueError("AI-Fleet ingest payload must be a list of events or object containing 'events'.")
-            return secops.ingest_ai_fleet(events, idempotency_key=idem_key, pack_grant_envelope=env_hdr)
-        if args.ai_fleet_action == "quarantine":
-            return secops.quarantine_agent(
-                args.deployment_id,
-                reason=args.reason,
-                roe_attestation_id=args.roe_attestation_id,
-                pack_grant_envelope=env_hdr,
-            )
-        if args.ai_fleet_action == "unquarantine":
-            return secops.unquarantine_agent(
-                args.deployment_id,
-                reason=args.reason,
-                pack_grant_envelope=env_hdr,
-            )
+    if action == "ai-fleet" and args.ai_fleet_action == "ingest":
+        loaded = _load_payload_arg(args.events_file)
+        events = loaded.get("events", []) if isinstance(loaded, dict) else loaded
+        if not isinstance(events, list):
+            raise ValueError("AI-Fleet ingest payload must be a list of events or object containing 'events'.")
+        return secops.ingest_ai_fleet(events, idempotency_key=idem_key, pack_grant_envelope=env_hdr)
 
     if action == "rl" and args.rl_action == "qualify":
         loaded = _load_payload_arg(args.rl_file)
