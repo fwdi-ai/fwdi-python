@@ -308,6 +308,8 @@ class _LocalForwardState:
 
         # Phase 2: Model Factory Auto-Training, Artifacts & Compute Validation/Upgrades per tenant
         self.dataset_imports: dict[str, dict[str, dict[str, Any]]] = {}
+        self.rl_rollout_receipts: dict[str, dict[str, dict[str, Any]]] = {}
+        self.rl_policy_versions: dict[str, dict[str, int]] = {}
         self.dataset_generations: dict[str, dict[str, dict[str, Any]]] = {}
         self.dataset_policies: dict[str, dict[str, dict[str, Any]]] = {}
         self.generation_runs: dict[str, dict[str, dict[str, Any]]] = {}
@@ -2579,6 +2581,116 @@ def _dispatch(
                     return 404, {"detail": "delegation_not_found"}
                 found_del["status"] = "revoked"
                 return 200, {"delegation": found_del}
+
+    # --- Own-Trainer RL Rollouts-as-a-Service (`ENG-10787`) ---
+    if path == "/v1/rl/rollouts/pool" and method == "GET":
+        model_q = (query.get("model", [""])[0] or "").strip() or "nemotron-3.5-bolt-e4b"
+        pool_q = (query.get("poolId", [""])[0] or "").strip() or "local-emulator-pool"
+        active_pv = state.rl_policy_versions.get(org_id, {}).get(model_q, 0)
+        return 200, {
+            "configured": True,
+            "poolId": pool_q,
+            "model": model_q,
+            "activePolicyVersion": active_pv,
+            "revisionId": f"rev_v{active_pv}",
+            "engine": "vllm",
+        }
+    if path == "/v1/rl/rollouts" and method == "POST":
+        tasks_in = body.get("tasks") or []
+        if not isinstance(tasks_in, list) or not tasks_in:
+            return 422, {"detail": "tasks must be a non-empty list"}
+        for item in tasks_in:
+            raw_meta = item.get("metadata") if isinstance(item, dict) else None
+            task_meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+            vref = str(task_meta.get("verifier_env_ref") or "").strip()
+            if not vref:
+                return 422, {
+                    "detail": (
+                        f"missing_real_verifier: task {item.get('taskId') or item.get('task_id')!r} "
+                        "requires a registered metadata.verifier_env_ref"
+                    )
+                }
+        model_id = str(body.get("model") or "nemotron-3.5-bolt-e4b")
+        pv = int(body.get("policyVersion", body.get("policy_version", 0)))
+        rev_id = str(body.get("policyRevisionId") or body.get("policy_revision_id") or f"rev_v{pv}")
+        run_id = str(body.get("runId") or body.get("run_id") or "run_local")
+        sbx_rt = str(body.get("sandboxRuntime") or body.get("sandbox_runtime") or "gke_gvisor")
+        batch_id = f"rlb_{uuid.uuid4().hex[:12]}"
+        episodes: list[dict[str, Any]] = []
+        for idx, item in enumerate(tasks_in):
+            tid = str(item.get("taskId") or item.get("task_id") or f"task_{idx}")
+            gid = str(item.get("groupId") or item.get("group_id") or "g0")
+            sib = int(item.get("siblingIndex", item.get("sibling_index", idx)))
+            reward_val = 1.0 if (sib % 2 == 0) else 0.0
+            episodes.append(
+                {
+                    "episodeId": f"ep_{batch_id}_{idx}",
+                    "taskId": tid,
+                    "groupId": gid,
+                    "siblingIndex": sib,
+                    "policyRevisionId": rev_id,
+                    "policyVersion": pv,
+                    "stalenessLag": 0,
+                    "status": "completed",
+                    "reward": reward_val,
+                    "promptTokens": 32,
+                    "completionTokens": 16,
+                    "sandboxRuntime": sbx_rt,
+                    "sandboxReceipts": [
+                        {
+                            "sandboxId": f"sbx_{uuid.uuid4().hex[:8]}",
+                            "runtimeClass": sbx_rt,
+                            "networkBlocked": True,
+                            "exitCode": 0,
+                        }
+                    ],
+                }
+            )
+        receipt = {
+            "batchId": batch_id,
+            "runId": run_id,
+            "tenantId": org_id,
+            "model": model_id,
+            "policyRevisionId": rev_id,
+            "policyVersion": pv,
+            "status": "completed",
+            "accounting": {
+                "requested": len(tasks_in),
+                "completed": len(episodes),
+                "failed": 0,
+                "droppedStale": 0,
+                "stalenessViolations": 0,
+            },
+            "episodes": episodes,
+            "createdAt": _now_iso(),
+        }
+        state.rl_rollout_receipts.setdefault(org_id, {})[batch_id] = receipt
+        return 200, receipt
+    if path.startswith("/v1/rl/rollouts/") and path.endswith("/receipt") and method == "GET":
+        parts = path.strip("/").split("/")
+        if len(parts) == 5:
+            bid = parts[3]
+            found_rcpt = state.rl_rollout_receipts.get(org_id, {}).get(bid)
+            if found_rcpt is None:
+                return 404, {"detail": "Rollout batch receipt not found"}
+            return 200, found_rcpt
+    if path.startswith("/v1/rl/policy-revisions/") and path.endswith("/sync") and method == "POST":
+        parts = path.strip("/").split("/")
+        if len(parts) == 5:
+            rid = parts[3]
+            model_id = str(body.get("model") or "nemotron-3.5-bolt-e4b")
+            pv = int(body.get("policyVersion", body.get("policy_version", 1)))
+            state.rl_policy_versions.setdefault(org_id, {})[model_id] = pv
+            return 200, {
+                "revisionId": rid,
+                "tenantId": org_id,
+                "runId": str(body.get("runId") or body.get("run_id") or "run_local"),
+                "model": model_id,
+                "policyVersion": pv,
+                "status": "active",
+                "rolledBack": False,
+                "replicaAcks": [{"replica": "local-emulator-pool", "status": "ok"}],
+            }
 
     # --- Phase 2: Model Factory Auto-Training, Artifacts & Traces Export ---
     if path == "/v1/traces:export-rollouts" and method == "POST":

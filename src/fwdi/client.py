@@ -3437,6 +3437,44 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Own-Trainer RL Rollouts-as-a-Service (`api.fwdi.ai`, ENG-10787) ---
+
+    def execute_rl_rollouts(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Execute a policy-pinned RL rollout batch (`POST /v1/rl/rollouts`) for an external trainer."""
+        r = self._client.post("/v1/rl/rollouts", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_rl_rollout_receipt(self, batch_id: str) -> dict[str, Any]:
+        """Retrieve an immutable RL rollout batch receipt (`GET /v1/rl/rollouts/{batch_id}/receipt`)."""
+        safe_batch = _encode_partner_node_id(batch_id)
+        r = self._client.get(f"/v1/rl/rollouts/{safe_batch}/receipt")
+        r.raise_for_status()
+        return r.json()
+
+    def get_rl_rollout_pool(
+        self,
+        *,
+        model: str | None = None,
+        pool_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Query the configured RL rollout pool status and active policy version (`GET /v1/rl/rollouts/pool`)."""
+        params: dict[str, str] = {}
+        if model:
+            params["model"] = model
+        if pool_id:
+            params["poolId"] = pool_id
+        r = self._client.get("/v1/rl/rollouts/pool", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def sync_rl_policy_revision(self, revision_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Sync a trained policy revision to the rollout pool (`POST /v1/rl/policy-revisions/{revision_id}/sync`)."""
+        safe_rev = _encode_partner_node_id(revision_id)
+        r = self._client.post(f"/v1/rl/policy-revisions/{safe_rev}/sync", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
     # --- Phase 2: Compute Cluster Validation & Lifecycle Mutations (`FCLI-21b`) ---
 
     def create_cluster(
@@ -5510,6 +5548,42 @@ class AsyncForwardClient:
 
     async def export_traces_to_rollouts(self, spec: Mapping[str, Any]) -> dict[str, Any]:
         r = await self._grid_client.post("/v1/traces:export-rollouts", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def execute_rl_rollouts(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Execute a policy-pinned RL rollout batch (`POST /v1/rl/rollouts`) for an external trainer."""
+        r = await self._client.post("/v1/rl/rollouts", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_rl_rollout_receipt(self, batch_id: str) -> dict[str, Any]:
+        """Retrieve an immutable RL rollout batch receipt (`GET /v1/rl/rollouts/{batch_id}/receipt`)."""
+        safe_batch = _encode_partner_node_id(batch_id)
+        r = await self._client.get(f"/v1/rl/rollouts/{safe_batch}/receipt")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_rl_rollout_pool(
+        self,
+        *,
+        model: str | None = None,
+        pool_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Query the configured RL rollout pool status and active policy version (`GET /v1/rl/rollouts/pool`)."""
+        params: dict[str, str] = {}
+        if model:
+            params["model"] = model
+        if pool_id:
+            params["poolId"] = pool_id
+        r = await self._client.get("/v1/rl/rollouts/pool", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    async def sync_rl_policy_revision(self, revision_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Sync a trained policy revision to the rollout pool (`POST /v1/rl/policy-revisions/{revision_id}/sync`)."""
+        safe_rev = _encode_partner_node_id(revision_id)
+        r = await self._client.post(f"/v1/rl/policy-revisions/{safe_rev}/sync", json=dict(spec))
         r.raise_for_status()
         return r.json()
 
