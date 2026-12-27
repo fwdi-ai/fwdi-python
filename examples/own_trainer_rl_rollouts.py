@@ -6,7 +6,7 @@ air-gapped gVisor sandboxes, and real registered `fwdi_verifiers` scoring to For
 Run locally against Forward's in-process emulator (zero credentials required):
     python examples/own_trainer_rl_rollouts.py --local
 
-Run live against Forward TEST (`https://api.test.fwdi.ai`):
+Run live against Forward TEST (`https://api.test.fwdi.ai`) or production (`https://api.fwdi.ai`):
     FWDI_API_KEY="fwk_..." FWDI_BASE_URL="https://api.test.fwdi.ai" \\
         python examples/own_trainer_rl_rollouts.py --model nemotron-3.5-bolt-e4b
 """
@@ -29,13 +29,10 @@ def compute_grpo_group_advantages(episodes: list[dict[str, Any]]) -> dict[str, l
     for ep in episodes:
         if ep.get("status") != "completed":
             continue
-        rewards_by_group[str(ep.get("groupId") or "g0")].append(float(ep.get("reward", 0.0)))
+        rewards_by_group[str(ep.get("groupId") or "g0")].append(float(ep.get("reward") or 0.0))
 
     advantages: dict[str, list[float]] = {}
     for group_id, rewards in rewards_by_group.items():
-        if not rewards:
-            advantages[group_id] = []
-            continue
         mean = sum(rewards) / len(rewards)
         var = sum((r - mean) ** 2 for r in rewards) / len(rewards)
         std = math.sqrt(var)
@@ -101,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Outside-trainer GRPO rollout example using Forward SDK")
     parser.add_argument("--local", action="store_true", help="Run against in-process LocalForwardServer emulator")
     parser.add_argument("--model", default=os.getenv("FWDI_RL_MODEL", "nemotron-3.5-bolt-e4b"))
+    parser.add_argument("--run-id", default="outside_trainer_grpo_demo")
     parser.add_argument("--verifier", default="forward/legal-citation-verifier@1.0.0")
     args = parser.parse_args(argv)
 
@@ -112,20 +110,25 @@ def main(argv: list[str] | None = None) -> int:
                 base_url=srv.base_url,
                 grid_base_url=srv.base_url,
                 api_key=srv.org_a_owner_key,
+                client_id="",
                 org_id=srv.org_a_id,
             )
             try:
-                summary = run_outside_trainer_step(client, model=args.model, verifier_env_ref=args.verifier)
+                summary = run_outside_trainer_step(
+                    client, model=args.model, run_id=args.run_id, verifier_env_ref=args.verifier
+                )
             finally:
                 client.close()
     else:
         api_key = os.environ.get("FWDI_API_KEY", "").strip()
-        base_url = os.environ.get("FWDI_BASE_URL", "https://api.test.fwdi.ai").strip()
+        base_url = os.environ.get("FWDI_BASE_URL", "").strip() or None
         if not api_key:
             raise SystemExit("Set FWDI_API_KEY (or pass --local to run against the local emulator).")
-        client = ForwardClient(base_url=base_url, api_key=api_key)
+        client = ForwardClient(base_url=base_url, api_key=api_key, client_id="")
         try:
-            summary = run_outside_trainer_step(client, model=args.model, verifier_env_ref=args.verifier)
+            summary = run_outside_trainer_step(
+                client, model=args.model, run_id=args.run_id, verifier_env_ref=args.verifier
+            )
         finally:
             client.close()
 

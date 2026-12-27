@@ -47,6 +47,16 @@ from fwdi.cluster_ops import (
 _SAFE_PARTNER_NODE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:@+~-]{0,255}$")
 
 
+def _encode_rl_path_id(value: str, *, field_name: str) -> str:
+    """Validate an RL path identifier (`batch_id` / `revision_id`) fail-closed against traversal."""
+    code = f"INVALID_{field_name.upper()}"
+    if not isinstance(value, str) or not value or not value.strip() or value != value.strip():
+        raise ValueError(f"{code}: {field_name} must be a non-empty string without surrounding whitespace.")
+    if ".." in value or not _SAFE_PARTNER_NODE_ID_RE.fullmatch(value):
+        raise ValueError(f"{code}: unsafe or invalid {field_name} {value!r}.")
+    return urllib.parse.quote(value, safe="")
+
+
 def _encode_partner_node_id(node_id: str) -> str:
     """Validate a partner node identifier fail-closed and return its URL-encoded path segment."""
     if not isinstance(node_id, str):
@@ -3447,7 +3457,7 @@ class ForwardClient:
 
     def get_rl_rollout_receipt(self, batch_id: str) -> dict[str, Any]:
         """Retrieve an immutable RL rollout batch receipt (`GET /v1/rl/rollouts/{batch_id}/receipt`)."""
-        safe_batch = _encode_partner_node_id(batch_id)
+        safe_batch = _encode_rl_path_id(batch_id, field_name="batch_id")
         r = self._client.get(f"/v1/rl/rollouts/{safe_batch}/receipt")
         r.raise_for_status()
         return r.json()
@@ -3470,7 +3480,7 @@ class ForwardClient:
 
     def sync_rl_policy_revision(self, revision_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
         """Sync a trained policy revision to the rollout pool (`POST /v1/rl/policy-revisions/{revision_id}/sync`)."""
-        safe_rev = _encode_partner_node_id(revision_id)
+        safe_rev = _encode_rl_path_id(revision_id, field_name="revision_id")
         r = self._client.post(f"/v1/rl/policy-revisions/{safe_rev}/sync", json=dict(spec))
         r.raise_for_status()
         return r.json()
@@ -5559,7 +5569,7 @@ class AsyncForwardClient:
 
     async def get_rl_rollout_receipt(self, batch_id: str) -> dict[str, Any]:
         """Retrieve an immutable RL rollout batch receipt (`GET /v1/rl/rollouts/{batch_id}/receipt`)."""
-        safe_batch = _encode_partner_node_id(batch_id)
+        safe_batch = _encode_rl_path_id(batch_id, field_name="batch_id")
         r = await self._client.get(f"/v1/rl/rollouts/{safe_batch}/receipt")
         r.raise_for_status()
         return r.json()
@@ -5582,7 +5592,7 @@ class AsyncForwardClient:
 
     async def sync_rl_policy_revision(self, revision_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
         """Sync a trained policy revision to the rollout pool (`POST /v1/rl/policy-revisions/{revision_id}/sync`)."""
-        safe_rev = _encode_partner_node_id(revision_id)
+        safe_rev = _encode_rl_path_id(revision_id, field_name="revision_id")
         r = await self._client.post(f"/v1/rl/policy-revisions/{safe_rev}/sync", json=dict(spec))
         r.raise_for_status()
         return r.json()

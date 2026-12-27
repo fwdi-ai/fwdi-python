@@ -309,7 +309,7 @@ class _LocalForwardState:
         # Phase 2: Model Factory Auto-Training, Artifacts & Compute Validation/Upgrades per tenant
         self.dataset_imports: dict[str, dict[str, dict[str, Any]]] = {}
         self.rl_rollout_receipts: dict[str, dict[str, dict[str, Any]]] = {}
-        self.rl_policy_versions: dict[str, dict[str, int]] = {}
+        self.rl_policy_state: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.dataset_generations: dict[str, dict[str, dict[str, Any]]] = {}
         self.dataset_policies: dict[str, dict[str, dict[str, Any]]] = {}
         self.generation_runs: dict[str, dict[str, dict[str, Any]]] = {}
@@ -2585,22 +2585,41 @@ def _dispatch(
     # --- Own-Trainer RL Rollouts-as-a-Service (`ENG-10787`) ---
     if path == "/v1/rl/rollouts/pool" and method == "GET":
         model_q = (query.get("model", [""])[0] or "").strip() or "nemotron-3.5-bolt-e4b"
-        pool_q = (query.get("poolId", [""])[0] or "").strip() or "local-emulator-pool"
-        active_pv = state.rl_policy_versions.get(org_id, {}).get(model_q, 0)
+        pool_q = (query.get("poolId", [""])[0] or query.get("pool_id", [""])[0] or "").strip() or "local-emulator-pool"
+        rl_pool_entry = state.rl_policy_state.get((org_id, pool_q, model_q))
+        active_pv = int(rl_pool_entry["policyVersion"]) if rl_pool_entry else 0
+        rev_id = str(rl_pool_entry["revisionId"]) if rl_pool_entry else f"rev_v{active_pv}"
+        rl_pool_engine = str(rl_pool_entry["engine"]) if rl_pool_entry else "vllm"
         return 200, {
             "configured": True,
             "poolId": pool_q,
             "model": model_q,
             "activePolicyVersion": active_pv,
-            "revisionId": f"rev_v{active_pv}",
-            "engine": "vllm",
+            "revisionId": rev_id,
+            "engine": rl_pool_engine,
         }
     if path == "/v1/rl/rollouts" and method == "POST":
-        tasks_in = body.get("tasks") or []
+        body_tenant = str(body.get("tenantId") or body.get("tenant_id") or "").strip()
+        if body_tenant and body_tenant != org_id:
+            return 403, {"detail": "tenant_id in request body does not match authenticated tenant"}
+        tasks_in = body.get("tasks")
         if not isinstance(tasks_in, list) or not tasks_in:
             return 422, {"detail": "tasks must be a non-empty list"}
-        for item in tasks_in:
-            raw_meta = item.get("metadata") if isinstance(item, dict) else None
+        raw_pv = body.get("policyVersion", body.get("policy_version", 0))
+        if isinstance(raw_pv, bool) or not isinstance(raw_pv, int) or raw_pv < 0:
+            return 422, {"detail": "policyVersion must be a non-negative integer"}
+        pv = int(raw_pv)
+        raw_lag = body.get("maxStalenessLag", body.get("max_staleness_lag", 1))
+        if isinstance(raw_lag, bool) or not isinstance(raw_lag, int) or raw_lag < 0:
+            return 422, {"detail": "maxStalenessLag must be a non-negative integer"}
+        max_lag = int(raw_lag)
+        block_net = body.get("blockNetwork", body.get("block_network", True))
+        if block_net is False:
+            return 422, {"detail": "blockNetwork=True is required for RL tool sandboxes"}
+        for idx_chk, item in enumerate(tasks_in):
+            if not isinstance(item, dict):
+                return 422, {"detail": f"tasks[{idx_chk}] must be a JSON object"}
+            raw_meta = item.get("metadata")
             task_meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
             vref = str(task_meta.get("verifier_env_ref") or "").strip()
             if not vref:
@@ -2610,8 +2629,17 @@ def _dispatch(
                         "requires a registered metadata.verifier_env_ref"
                     )
                 }
+            raw_sib = item.get("siblingIndex", item.get("sibling_index", idx_chk))
+            if isinstance(raw_sib, bool) or not isinstance(raw_sib, int) or raw_sib < 0:
+                return 422, {"detail": f"tasks[{idx_chk}].siblingIndex must be a non-negative integer"}
         model_id = str(body.get("model") or "nemotron-3.5-bolt-e4b")
-        pv = int(body.get("policyVersion", body.get("policy_version", 0)))
+        pool_key = (
+            str(body.get("poolId") or body.get("pool_id") or "local-emulator-pool").strip() or "local-emulator-pool"
+        )
+        active_entry = state.rl_policy_state.get((org_id, pool_key, model_id))
+        active_pool_pv = int(active_entry["policyVersion"]) if active_entry else pv
+        if pv > active_pool_pv or (active_pool_pv - pv) > max_lag:
+            return 409, {"detail": f"Pinned policy_version={pv} violates bounded staleness (active={active_pool_pv})"}
         rev_id = str(body.get("policyRevisionId") or body.get("policy_revision_id") or f"rev_v{pv}")
         run_id = str(body.get("runId") or body.get("run_id") or "run_local")
         sbx_rt = str(body.get("sandboxRuntime") or body.get("sandbox_runtime") or "gke_gvisor")
@@ -2630,9 +2658,10 @@ def _dispatch(
                     "siblingIndex": sib,
                     "policyRevisionId": rev_id,
                     "policyVersion": pv,
-                    "stalenessLag": 0,
+                    "stalenessLag": max(0, active_pool_pv - pv),
                     "status": "completed",
                     "reward": reward_val,
+                    "outputText": f"Simulated verified rollout output for {tid} (sibling={sib}).",
                     "promptTokens": 32,
                     "completionTokens": 16,
                     "sandboxRuntime": sbx_rt,
@@ -2646,51 +2675,88 @@ def _dispatch(
                     ],
                 }
             )
-        receipt = {
+        receipt: dict[str, Any] = {
             "batchId": batch_id,
             "runId": run_id,
             "tenantId": org_id,
             "model": model_id,
             "policyRevisionId": rev_id,
             "policyVersion": pv,
+            "maxStalenessLag": max_lag,
             "status": "completed",
+            "parquetPartitionUris": [f"file:///tmp/fwdi-local-rl/{org_id}/{batch_id}/part-000.parquet"],
             "accounting": {
                 "requested": len(tasks_in),
                 "completed": len(episodes),
                 "failed": 0,
                 "droppedStale": 0,
                 "stalenessViolations": 0,
+                "billablePromptTokens": 32 * len(episodes),
+                "billableCompletionTokens": 16 * len(episodes),
             },
             "episodes": episodes,
             "createdAt": _now_iso(),
         }
+        receipt["receiptSha256"] = hashlib.sha256(
+            json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
         state.rl_rollout_receipts.setdefault(org_id, {})[batch_id] = receipt
-        return 200, receipt
+        return 200, copy.deepcopy(receipt)
     if path.startswith("/v1/rl/rollouts/") and path.endswith("/receipt") and method == "GET":
         parts = path.strip("/").split("/")
-        if len(parts) == 5:
+        if len(parts) == 5 and parts[3]:
             bid = parts[3]
             found_rcpt = state.rl_rollout_receipts.get(org_id, {}).get(bid)
             if found_rcpt is None:
                 return 404, {"detail": "Rollout batch receipt not found"}
-            return 200, found_rcpt
+            return 200, copy.deepcopy(found_rcpt)
+        return 422, {"detail": "Valid batch_id path parameter is required"}
     if path.startswith("/v1/rl/policy-revisions/") and path.endswith("/sync") and method == "POST":
         parts = path.strip("/").split("/")
-        if len(parts) == 5:
-            rid = parts[3]
-            model_id = str(body.get("model") or "nemotron-3.5-bolt-e4b")
-            pv = int(body.get("policyVersion", body.get("policy_version", 1)))
-            state.rl_policy_versions.setdefault(org_id, {})[model_id] = pv
-            return 200, {
-                "revisionId": rid,
-                "tenantId": org_id,
-                "runId": str(body.get("runId") or body.get("run_id") or "run_local"),
-                "model": model_id,
-                "policyVersion": pv,
-                "status": "active",
-                "rolledBack": False,
-                "replicaAcks": [{"replica": "local-emulator-pool", "status": "ok"}],
-            }
+        if len(parts) != 5 or not parts[3]:
+            return 422, {"detail": "Valid revision_id path parameter is required"}
+        body_tenant = str(body.get("tenantId") or body.get("tenant_id") or "").strip()
+        if body_tenant and body_tenant != org_id:
+            return 403, {"detail": "tenant_id in request body does not match authenticated tenant"}
+        rid = parts[3]
+        weights_uri = str(body.get("weightsUri") or body.get("weights_uri") or "").strip()
+        if not weights_uri:
+            return 422, {"detail": "weightsUri is required for policy revision sync"}
+        raw_pv = body.get("policyVersion", body.get("policy_version"))
+        if isinstance(raw_pv, bool) or not isinstance(raw_pv, int) or raw_pv < 0:
+            return 422, {"detail": "policyVersion must be a non-negative integer"}
+        pv = int(raw_pv)
+        model_id = str(body.get("model") or "nemotron-3.5-bolt-e4b")
+        pool_key = (
+            str(body.get("poolId") or body.get("pool_id") or "local-emulator-pool").strip() or "local-emulator-pool"
+        )
+        engine = str(body.get("rolloutEngine") or body.get("rollout_engine") or "vllm").strip().lower()
+        if engine not in {"vllm", "sglang"}:
+            return 422, {"detail": "rolloutEngine must be 'vllm' or 'sglang'"}
+        transport = str(body.get("transport") or "object_store").strip() or "object_store"
+        state.rl_policy_state[(org_id, pool_key, model_id)] = {
+            "revisionId": rid,
+            "policyVersion": pv,
+            "engine": engine,
+        }
+        rev_sha = hashlib.sha256(f"{org_id}:{rid}:{weights_uri}:{pv}".encode()).hexdigest()
+        sync_resp: dict[str, Any] = {
+            "revisionId": rid,
+            "tenantId": org_id,
+            "runId": str(body.get("runId") or body.get("run_id") or "run_local"),
+            "model": model_id,
+            "policyVersion": pv,
+            "revisionSha256": rev_sha,
+            "transport": transport,
+            "status": "active",
+            "rolledBack": False,
+            "replicaAcks": [{"replica": pool_key, "status": "ok"}],
+            "syncedAt": _now_iso(),
+        }
+        sync_resp["receiptSha256"] = hashlib.sha256(
+            json.dumps(sync_resp, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        return 200, sync_resp
 
     # --- Phase 2: Model Factory Auto-Training, Artifacts & Traces Export ---
     if path == "/v1/traces:export-rollouts" and method == "POST":
