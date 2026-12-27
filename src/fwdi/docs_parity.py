@@ -133,10 +133,30 @@ def extract_cli_commands_from_shell_script(text: str) -> list[tuple[int, str]]:
 
 
 _FLOAT_FLAGS: frozenset[str] = frozenset(
-    {"--min-score", "--max-acu", "--floor-rate", "--floor-price", "--max-reward", "--poll-interval", "--timeout"}
+    {
+        "--min-score",
+        "--max-acu",
+        "--floor-rate",
+        "--floor-price",
+        "--max-price",
+        "--max-reward",
+        "--poll-interval",
+        "--timeout",
+    }
 )
 _INT_FLAGS: frozenset[str] = frozenset(
-    {"--seeds", "--gpus", "--gpu-slices", "--gpu-index-mask", "--lending-limit", "--limit", "--vcpus", "--port"}
+    {
+        "--seeds",
+        "--gpus",
+        "--gpu-count",
+        "--gpu-slices",
+        "--gpu-index-mask",
+        "--lending-limit",
+        "--limit",
+        "--vcpus",
+        "--port",
+        "--ttl",
+    }
 )
 
 

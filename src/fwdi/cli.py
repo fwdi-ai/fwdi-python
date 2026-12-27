@@ -58,6 +58,14 @@ from fwdi.cluster_ops import (
     start_cluster_tunnel,
     stop_cluster_tunnel,
 )
+from fwdi.compute_pods import (
+    format_ssh_command_from_endpoint,
+    handle_compute_pods_command,
+    register_compute_pods_parsers,
+    resolve_caller_cidr,
+    resolve_ssh_public_key,
+    validate_cidr_allowlist,
+)
 from fwdi.contracts import (
     CLIExitCode,
     OutputFormat,
@@ -1987,9 +1995,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_sbx_exec.add_argument("sandbox_id")
     p_sbx_exec.add_argument("cmd", nargs="+", help="Command to execute (optionally after --)")
     p_sbx_exec.add_argument("--workdir", default="/workspace")
-    p_sbx_ssh = sbx_sub.add_parser("ssh", help="Retrieve SSH connection details or run a remote command on a sandbox")
+    p_sbx_ssh = sbx_sub.add_parser(
+        "ssh",
+        help="Mint a short-lived SSH token, retrieve SSH connection details, or run a remote command on a sandbox",
+    )
     p_sbx_ssh.add_argument("sandbox_id")
     p_sbx_ssh.add_argument("--cmd", default=None, help="Optional command to execute over the sandbox control channel")
+    p_sbx_ssh.add_argument(
+        "--allow-cidr",
+        dest="allow_cidrs",
+        action="append",
+        default=[],
+        help="Allowed client CIDR for SSH access (repeatable, for example `203.0.113.7/32`)",
+    )
+    p_sbx_ssh.add_argument(
+        "--allow-my-ip",
+        action="store_true",
+        default=False,
+        help="Resolve caller's IP as a `/32` CIDR (or `/128` for IPv6) for the SSH allowlist",
+    )
+    p_sbx_ssh.add_argument(
+        "--my-ip",
+        default=None,
+        help="Explicit caller IP converted to `/32` CIDR for SSH allowlist (implies `--allow-my-ip`)",
+    )
+    p_sbx_ssh.add_argument("--ssh-key", default=None, help="Optional SSH public key string or `.pub` file path")
+    p_sbx_ssh.add_argument("--ttl", type=int, default=300, help="Short-lived SSH certificate TTL in seconds")
+    p_sbx_ssh.add_argument(
+        "--print-command",
+        action="store_true",
+        default=False,
+        help="Return ready-to-run `ssh` command without opening an interactive session",
+    )
     for op in ("pause", "resume", "checkpoint", "terminate"):
         p_op = sbx_sub.add_parser(op, help=f"{op.capitalize()} a sandbox")
         p_op.add_argument("sandbox_id")
@@ -2464,8 +2501,86 @@ def build_parser() -> argparse.ArgumentParser:
         clu_val_sub=clu_val_sub,
     )
     register_secops_parsers(sub)
+    register_compute_pods_parsers(sub, cmp_sub=cmp_sub)
 
     return parser
+
+
+def _handle_sandbox_ssh_command(args: argparse.Namespace, *, client: ForwardClient) -> dict[str, Any]:
+    if args.cmd:
+        return client.exec_sandbox(args.sandbox_id, args.cmd)
+    if args.allow_cidrs or args.allow_my_ip or args.my_ip or args.ssh_key:
+        combined_cidrs = list(args.allow_cidrs)
+        if args.allow_my_ip or args.my_ip:
+            combined_cidrs.append(resolve_caller_cidr(explicit_ip=args.my_ip))
+        validated_cidrs = (
+            validate_cidr_allowlist(combined_cidrs, field_name="allowedCidrs", allow_empty=False)
+            if combined_cidrs
+            else None
+        )
+        pub_key = resolve_ssh_public_key(args.ssh_key, fallback_default=False)
+        tok = client.create_sandbox_ssh_token(
+            args.sandbox_id,
+            allowed_cidrs=validated_cidrs,
+            public_key=pub_key,
+            ttl_seconds=args.ttl,
+        )
+        tok_endpoint = tok.get("sshEndpoint") or tok.get("endpoint")
+        ssh_cmd = tok.get("sshCommand") or format_ssh_command_from_endpoint(
+            tok_endpoint,
+            host=tok.get("host"),
+            port=tok.get("port"),
+            username=tok.get("username"),
+        )
+        out_tok: dict[str, Any] = {
+            **tok,
+            "sandboxId": args.sandbox_id,
+            "sshEndpoint": tok_endpoint,
+        }
+        if ssh_cmd:
+            out_tok["sshCommand"] = ssh_cmd
+        if args.print_command:
+            out_tok["printCommand"] = True
+        return out_tok
+    sbx = client.get_sandbox(args.sandbox_id)
+    ssh_endpoint = sbx.get("sshEndpoint") or sbx.get("ssh_endpoint")
+    sbx_ssh_cmd: str | None = sbx.get("sshCommand") or format_ssh_command_from_endpoint(
+        ssh_endpoint,
+        host=sbx.get("sshHost"),
+        port=sbx.get("sshPort"),
+        username=sbx.get("sshUsername"),
+    )
+    if args.print_command and not sbx_ssh_cmd:
+        if sbx.get("sshAllowedCidrs"):
+            tok = client.create_sandbox_ssh_token(args.sandbox_id, ttl_seconds=args.ttl)
+            tok_endpoint = tok.get("sshEndpoint") or tok.get("endpoint")
+            sbx_ssh_cmd = tok.get("sshCommand") or format_ssh_command_from_endpoint(
+                tok_endpoint,
+                host=tok.get("host"),
+                port=tok.get("port"),
+                username=tok.get("username"),
+            )
+            return {
+                **tok,
+                "sandboxId": args.sandbox_id,
+                "sshEndpoint": tok_endpoint,
+                "sshCommand": sbx_ssh_cmd,
+                "printCommand": True,
+            }
+        raise ValueError(
+            "SSH_ALLOWLIST_REQUIRED: pass --allow-cidr <CIDR> or --allow-my-ip to mint a "
+            "short-lived SSH token for this sandbox."
+        )
+    out_sbx: dict[str, Any] = {
+        "sandboxId": args.sandbox_id,
+        "sshEndpoint": ssh_endpoint,
+        "sandbox": sbx,
+    }
+    if sbx_ssh_cmd:
+        out_sbx["sshCommand"] = sbx_ssh_cmd
+    if args.print_command:
+        out_sbx["printCommand"] = True
+    return out_sbx
 
 
 def _handle_support_command(
@@ -4019,6 +4134,10 @@ def _run_parsed_args(
         if secops_res is not None:
             return secops_res
 
+        pods_res = handle_compute_pods_command(args, client=client, idem_key=idem_key)
+        if pods_res is not None:
+            return pods_res
+
         if args.command == "agent":
             if args.action == "catalog":
                 return client.get_agent_catalog()
@@ -4683,14 +4802,7 @@ def _run_parsed_args(
                 cmd_str = cmd_tokens[0] if len(cmd_tokens) == 1 else shlex.join(cmd_tokens)
                 return client.exec_sandbox(args.sandbox_id, cmd_str, workdir=args.workdir)
             if args.action == "ssh":
-                if args.cmd:
-                    return client.exec_sandbox(args.sandbox_id, args.cmd)
-                sbx = client.get_sandbox(args.sandbox_id)
-                return {
-                    "sandboxId": args.sandbox_id,
-                    "sshEndpoint": sbx.get("sshEndpoint") or sbx.get("ssh_endpoint"),
-                    "sandbox": sbx,
-                }
+                return _handle_sandbox_ssh_command(args, client=client)
             if args.action == "pause":
                 return client.pause_sandbox(args.sandbox_id)
             if args.action == "resume":

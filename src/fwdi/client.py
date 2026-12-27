@@ -10,9 +10,12 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
+
+if TYPE_CHECKING:
+    from fwdi.compute_pods import AsyncComputePodsClient, ComputePodsClient
 
 from fwdi import _connection
 from fwdi._reimaginer_ops import (
@@ -291,6 +294,13 @@ class ForwardClient:
         from fwdi.secops import SecOpsClient
 
         return SecOpsClient(self._grid_client)
+
+    @property
+    def compute_pods(self) -> ComputePodsClient:
+        """Return a ``fwdi.compute_pods.ComputePodsClient`` sharing this client's Grid control-plane connection."""
+        from fwdi.compute_pods import ComputePodsClient
+
+        return ComputePodsClient(self._grid_client)
 
     def health(self) -> dict[str, str]:
         r = self._client.get("/health")
@@ -727,6 +737,27 @@ class ForwardClient:
             f"/v1/sandboxes/{sandbox_id}/tunnels",
             json=body,
         )
+        r.raise_for_status()
+        return r.json()
+
+    def create_sandbox_ssh_token(
+        self,
+        sandbox_id: str,
+        *,
+        allowed_cidrs: Sequence[str] | None = None,
+        public_key: str | None = None,
+        ttl_seconds: int = 300,
+    ) -> dict[str, Any]:
+        """Mint a short-lived SSH certificate and endpoint (`POST /v1/sandboxes/{sandbox_id}/ssh-token`)."""
+        from fwdi.compute_pods import _build_ssh_token_payload, validate_pod_resource_id
+
+        sid = validate_pod_resource_id(sandbox_id, field_name="sandbox_id")
+        payload = _build_ssh_token_payload(
+            allowed_cidrs=allowed_cidrs,
+            public_key=public_key,
+            ttl_seconds=ttl_seconds,
+        )
+        r = self._grid_client.post(f"/v1/sandboxes/{sid}/ssh-token", json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -4214,6 +4245,13 @@ class AsyncForwardClient:
 
         return AsyncSecOpsClient(self._grid_client)
 
+    @property
+    def compute_pods(self) -> AsyncComputePodsClient:
+        """Return an ``AsyncComputePodsClient`` sharing this client's Grid control-plane connection."""
+        from fwdi.compute_pods import AsyncComputePodsClient
+
+        return AsyncComputePodsClient(self._grid_client)
+
     async def health(self) -> dict[str, str]:
         r = await self._client.get("/health")
         r.raise_for_status()
@@ -6465,6 +6503,27 @@ class AsyncForwardClient:
         r.raise_for_status()
         return r.json()
 
+    async def create_sandbox_ssh_token(
+        self,
+        sandbox_id: str,
+        *,
+        allowed_cidrs: Sequence[str] | None = None,
+        public_key: str | None = None,
+        ttl_seconds: int = 300,
+    ) -> dict[str, Any]:
+        """Mint a short-lived SSH certificate and endpoint (`POST /v1/sandboxes/{sandbox_id}/ssh-token`)."""
+        from fwdi.compute_pods import _build_ssh_token_payload, validate_pod_resource_id
+
+        sid = validate_pod_resource_id(sandbox_id, field_name="sandbox_id")
+        payload = _build_ssh_token_payload(
+            allowed_cidrs=allowed_cidrs,
+            public_key=public_key,
+            ttl_seconds=ttl_seconds,
+        )
+        r = await self._grid_client.post(f"/v1/sandboxes/{sid}/ssh-token", json=payload)
+        r.raise_for_status()
+        return r.json()
+
     async def list_on_demand_skus(self) -> dict[str, Any]:
         r = await self._grid_client.get("/v1/clusters/on-demand/skus")
         r.raise_for_status()
@@ -7940,3 +7999,7 @@ class AsyncForwardClient:
 
     async def __aexit__(self, *args: object) -> None:
         await self.aclose()
+
+
+FwdiClient = ForwardClient
+AsyncFwdiClient = AsyncForwardClient
