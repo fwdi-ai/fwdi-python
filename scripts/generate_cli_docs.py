@@ -52,7 +52,7 @@ _PILLAR_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Compute, Sandboxes & Dedicated Clusters",
-        ("clusters", "compute", "sandbox", "tunnel", "yield", "marketplace", "grants", "reseller"),
+        ("clusters", "compute", "pods", "sandbox", "tunnel", "yield", "marketplace", "grants", "reseller"),
     ),
     (
         "Local Emulator, Governance & Operations",

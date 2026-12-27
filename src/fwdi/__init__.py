@@ -2,7 +2,7 @@
 
 from fwdi.cli import __version__, run_cli
 from fwdi.cli import main as cli_main
-from fwdi.client import AsyncForwardClient, ForwardClient
+from fwdi.client import AsyncForwardClient, AsyncFwdiClient, ForwardClient, FwdiClient
 from fwdi.cluster_ops import (
     VALID_ADAPTATION_PROFILES,
     VALID_REMEDIATION_MODES,
@@ -15,6 +15,24 @@ from fwdi.cluster_ops import (
     resolve_exec_credential,
     run_live_cluster_doctor_checks,
     run_managed_helm_install,
+)
+from fwdi.compute_pods import (
+    AsyncComputePodsClient,
+    ComputePod,
+    ComputePodAvailabilityOffer,
+    ComputePodAvailabilityResponse,
+    ComputePodExecResult,
+    ComputePodListResponse,
+    ComputePodPort,
+    ComputePodPortsResponse,
+    ComputePodsClient,
+    ComputePodSecretRef,
+    ComputePodSshToken,
+    ComputePodVolumeMount,
+    CreateComputePodRequest,
+    format_ip_as_cidr,
+    resolve_caller_cidr,
+    validate_cidr_allowlist,
 )
 from fwdi.contracts import CLIExitCode, OutputFormat, StructuredCliError, format_output, mask_secret
 from fwdi.docs_parity import (
@@ -97,7 +115,9 @@ __all__ = [
     "ALLOWED_NAMESPACE_ROLES",
     "APIFuture",
     "AsyncAPIFuture",
+    "AsyncComputePodsClient",
     "AsyncForwardClient",
+    "AsyncFwdiClient",
     "AsyncSamplingClient",
     "AsyncSecOpsClient",
     "AsyncServiceAccountTokenProvider",
@@ -106,6 +126,18 @@ __all__ = [
     "AsyncTrainingClient",
     "CLIExitCode",
     "CUSTOMER_WORKFLOW_INVENTORY",
+    "ComputePod",
+    "ComputePodAvailabilityOffer",
+    "ComputePodAvailabilityResponse",
+    "ComputePodExecResult",
+    "ComputePodListResponse",
+    "ComputePodPort",
+    "ComputePodPortsResponse",
+    "ComputePodSecretRef",
+    "ComputePodSshToken",
+    "ComputePodVolumeMount",
+    "ComputePodsClient",
+    "CreateComputePodRequest",
     "async_paginate_cursor",
     "async_request_with_contract_retry",
     "async_wait_for_lifecycle",
@@ -116,6 +148,7 @@ __all__ = [
     "wait_for_lifecycle",
     "ForwardApiError",
     "ForwardClient",
+    "FwdiClient",
     "ServiceAccountTokenProvider",
     "ServiceAccountsClient",
     "HelmAdaptationChange",
@@ -155,6 +188,7 @@ __all__ = [
     "extract_cli_commands_from_markdown",
     "extract_cli_commands_from_shell_script",
     "extract_cli_commands_from_vue",
+    "format_ip_as_cidr",
     "format_output",
     "list_cluster_namespace_delegations",
     "list_local_run_receipts",
@@ -167,6 +201,7 @@ __all__ = [
     "mask_secret",
     "parse_usage_export",
     "render_scorecard_markdown",
+    "resolve_caller_cidr",
     "resolve_exec_credential",
     "revoke_cluster_namespace_delegation",
     "rotate_workspace_key",
@@ -180,6 +215,7 @@ __all__ = [
     "run_managed_helm_install",
     "sanitize_support_text",
     "suggest_helm_values_diff",
+    "validate_cidr_allowlist",
     "validate_local_dataset",
     "verify_docs_parity",
 ]

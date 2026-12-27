@@ -70,7 +70,7 @@ You can also inspect whether an enabled model runs first-party on **Forward Host
 | `forward env` / `eval run --hosted` | Model Factory | Author, install, and push `fwdi-verifiers` packages; run Hosted Evaluations and release gates | [Environments & Verifiers](/docs/environments-and-verifiers) |
 | `forward traces` | Model Factory & Agents | Inspect redacted `Trace -> Episode -> Run` records and export hard cases into Eval or RL tasksets | [Forward Traces](/docs/traces) |
 | `forward volumes` / `train` | Model Factory | Provision persistent volumes, launch Hosted RL/SFT/DPO/CPT runs, and deploy checkpoints or Multi-LoRA | [Training](/docs/training) |
-| `forward compute` / `yield` | Compute | Launch 1 to 256 on-demand GPUs/TPUs, manage `P0a` idle lending, diff eligibility, or certify `Forward Verified` supply | [Elastic Yield & Compute](/docs/elastic-yield) |
+| `forward compute` / `pods` / `yield` | Compute | Launch GPU/CPU Compute Pods (Spot & On-Demand), on-demand multi-XPU allocations, or manage `P0a` idle lending and `Forward Verified` supply | [Elastic Yield & Compute](/docs/elastic-yield) |
 | `forward clusters` | Compute | Connect via WorkOS/Google OIDC, run live diagnostics, preflight/install Helm charts, inspect SLA/maintenance, and delegate namespace access | [Get started](/docs/get-started) |
 | `forward keys` / `usage` / `policy` / `audit` / `support` | Workspace | Rotate scoped API keys, export decimal-exact UTC usage, diff governance/routing policies, export audit logs, and preview redacted support bundles | [Get started](/docs/get-started) |
 | `forward marketplace` / `grants` / `reseller` / `qualify` | Exchange & Governance | Discover listings, preview/confirm authorized server leases, manage AWS IAM grants, operate Mode 2B reseller delegations, and verify release qualification | [Elastic Yield & Compute](/docs/elastic-yield) |
@@ -82,6 +82,7 @@ Launch a tier-free hardware-isolated Linux microVM, open an ephemeral SSH sessio
 ```bash
 forward sandbox create python:3.12-slim --cpu 2 --mem 4G --disk 20G --tag agent
 forward sandbox ssh sbx_9f2a
+forward sandbox ssh sbx_9f2a --allow-cidr 203.0.113.7/32 --print-command
 forward sandbox snapshot sbx_9f2a --name step-14
 forward sandbox fork sbx_9f2a --with-memory --count 8 --prefix rollout
 forward sandbox network create eval-net --rule "tag:agent->tag:db@5432"
@@ -131,6 +132,18 @@ Training access is enabled by invitation and confirmed per account. See [Trainin
 Inspect live multi-XPU availability, launch on-demand pods with attached volumes, or inspect Elastic Yield opt-in lending and `Forward Verified` certification status:
 
 ```bash
+# Forward Compute Pods (GPU & CPU Spot / On-Demand containers, distinct from Sandboxes)
+fwdi pods availability --kind gpu --capacity spot --available-only
+fwdi pods create --name vllm-spot-01 --image vllm/vllm-openai:v0.8.4 --kind gpu --sku l4 --gpu-count 1 --capacity spot --interruption-policy terminate --max-price 0.60 --port 8000:http:org --port 5432:tcp:203.0.113.7/32 --volume vol_01:/data --ssh --ssh-allow-cidr 203.0.113.7/32
+fwdi pods create --name worker-cpu-01 --image python:3.12-slim --kind cpu --vcpus 4 --memory-gib 16 --arch arm64 --capacity spot --env WORKERS=4 --command "python -m http.server 8000" --port 8000:http:org
+fwdi pods list --kind gpu
+fwdi pods get cpod_01
+fwdi pods exec cpod_01 -- nvidia-smi
+fwdi pods ssh cpod_01 --allow-cidr 203.0.113.7/32 --print-command
+fwdi pods ports cpod_01
+fwdi pods delete cpod_01
+fwdi compute pods list
+
 forward compute list --gpu H200_141GB
 forward compute launch --name h200-run-01 --gpu H200_141GB --count 8 --ssh
 
