@@ -1,5 +1,6 @@
 """Official Python SDK and unified CLI (`fwdi` / `forward`) for Forward Intelligence."""
 
+from fwdi._generated import CONTRACT_SHA256, CONTRACT_VERSION, OPERATIONS
 from fwdi.cli import __version__, run_cli
 from fwdi.cli import main as cli_main
 from fwdi.client import AsyncForwardClient, AsyncFwdiClient, ForwardClient, FwdiClient
@@ -76,13 +77,17 @@ from fwdi.service_accounts import (
     ForwardApiError,
     ServiceAccountsClient,
     ServiceAccountTokenProvider,
+    adownload_stream,
+    astream_sse,
     async_paginate_cursor,
     async_request_with_contract_retry,
     async_wait_for_lifecycle,
     default_auth_url,
+    download_stream,
     paginate_cursor,
     parse_api_error,
     request_with_contract_retry,
+    stream_sse,
     wait_for_lifecycle,
 )
 from fwdi.testing import LocalForwardServer
@@ -115,6 +120,13 @@ from fwdi.workspace_ops import (
 __all__ = [
     "ALLOWED_NAMESPACE_ROLES",
     "APIFuture",
+    "CONTRACT_SHA256",
+    "CONTRACT_VERSION",
+    "OPERATIONS",
+    "adownload_stream",
+    "astream_sse",
+    "download_stream",
+    "stream_sse",
     "AsyncAPIFuture",
     "AsyncComputePodsClient",
     "AsyncForwardClient",

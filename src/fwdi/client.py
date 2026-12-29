@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from fwdi.compute_pods import AsyncComputePodsClient, ComputePodsClient
 
 from fwdi import _connection
+from fwdi._generated import GeneratedAsyncOperationsMixin, GeneratedSyncOperationsMixin
 from fwdi._reimaginer_ops import (
     build_dual_sod_sign_off_payload,
     build_shadow_calibration_payload,
@@ -173,7 +174,7 @@ class _AudienceBearerAuth(httpx.Auth):
             yield request
 
 
-class ForwardClient:
+class ForwardClient(GeneratedSyncOperationsMixin):
     """Synchronous client for Forward Inference (`api.fwdi.ai`) and Control Plane (`bff.fwdi.ai`)."""
 
     def __init__(
@@ -4350,7 +4351,7 @@ class ForwardClient:
         self.close()
 
 
-class AsyncForwardClient:
+class AsyncForwardClient(GeneratedAsyncOperationsMixin):
     """Asynchronous client for Forward Intelligence (`https://api.fwdi.ai` and `https://bff.fwdi.ai`)."""
 
     def __init__(
