@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -311,11 +312,19 @@ def request_with_contract_retry(
         existing_key = next((v for k, v in req_headers.items() if k.lower() == "idempotency-key"), None)
         if not existing_key:
             req_headers["Idempotency-Key"] = idempotency_key or f"fwdi-{uuid.uuid4().hex}"
+    if json_body is None and m in {"POST", "PUT", "PATCH"}:
+        if not any(k.lower() == "content-length" for k in req_headers):
+            req_headers["Content-Length"] = "0"
 
     attempts = 0
     while True:
         attempts += 1
-        resp = client.request(m, path, json=json_body, params=params, headers=req_headers)
+        req_kwargs: dict[str, Any] = {"params": params, "headers": req_headers}
+        if json_body is not None:
+            req_kwargs["json"] = json_body
+        elif m in {"POST", "PUT", "PATCH"}:
+            req_kwargs["content"] = b""
+        resp = client.request(m, path, **req_kwargs)
         if resp.status_code < 400:
             return resp
         err = parse_api_error(resp)
@@ -367,11 +376,13 @@ def wait_for_lifecycle(
     path: str,
     *,
     terminal_states: Sequence[str] = ("running", "succeeded", "completed", "failed", "cancelled", "deleted"),
+    awaiting_human_states: Sequence[str] = ("awaiting_approval", "interrupted", "waiting_for_approval"),
     max_polls: int = 60,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[dict[str, Any], int]:
-    """Poll a lifecycle resource honoring `X-Poll-After` until it reaches a terminal state (`FCLI-29k`/`29n`)."""
+    """Poll a lifecycle resource honoring `X-Poll-After` until it reaches a terminal or awaiting-human state."""
     terminal = {s.lower() for s in terminal_states}
+    awaiting_human = {s.lower() for s in awaiting_human_states}
     polls = 0
     last_body: dict[str, Any] = {}
     while polls < max_polls:
@@ -380,7 +391,7 @@ def wait_for_lifecycle(
         body = resp.json()
         last_body = dict(body) if isinstance(body, Mapping) else {}
         status_val = str(last_body.get("status") or last_body.get("observedState") or "").strip().lower()
-        if status_val in terminal:
+        if status_val in terminal or status_val in awaiting_human:
             return last_body, polls
         raw_poll = resp.headers.get("X-Poll-After")
         delay = 1.0
@@ -770,11 +781,19 @@ async def async_request_with_contract_retry(
         existing_key = next((v for k, v in req_headers.items() if k.lower() == "idempotency-key"), None)
         if not existing_key:
             req_headers["Idempotency-Key"] = idempotency_key or f"fwdi-{uuid.uuid4().hex}"
+    if json_body is None and m in {"POST", "PUT", "PATCH"}:
+        if not any(k.lower() == "content-length" for k in req_headers):
+            req_headers["Content-Length"] = "0"
 
     attempts = 0
     while True:
         attempts += 1
-        resp = await client.request(m, path, json=json_body, params=params, headers=req_headers)
+        req_kwargs: dict[str, Any] = {"params": params, "headers": req_headers}
+        if json_body is not None:
+            req_kwargs["json"] = json_body
+        elif m in {"POST", "PUT", "PATCH"}:
+            req_kwargs["content"] = b""
+        resp = await client.request(m, path, **req_kwargs)
         if resp.status_code < 400:
             return resp
         err = parse_api_error(resp)
@@ -826,11 +845,13 @@ async def async_wait_for_lifecycle(
     path: str,
     *,
     terminal_states: Sequence[str] = ("running", "succeeded", "completed", "failed", "cancelled", "deleted"),
+    awaiting_human_states: Sequence[str] = ("awaiting_approval", "interrupted", "waiting_for_approval"),
     max_polls: int = 60,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> tuple[dict[str, Any], int]:
-    """Asynchronously poll a lifecycle resource honoring `X-Poll-After` until it reaches a terminal state."""
+    """Asynchronously poll a lifecycle resource honoring `X-Poll-After` until terminal or awaiting-human state."""
     terminal = {s.lower() for s in terminal_states}
+    awaiting_human = {s.lower() for s in awaiting_human_states}
     polls = 0
     last_body: dict[str, Any] = {}
     while polls < max_polls:
@@ -839,7 +860,7 @@ async def async_wait_for_lifecycle(
         body = resp.json()
         last_body = dict(body) if isinstance(body, Mapping) else {}
         status_val = str(last_body.get("status") or last_body.get("observedState") or "").strip().lower()
-        if status_val in terminal:
+        if status_val in terminal or status_val in awaiting_human:
             return last_body, polls
         raw_poll = resp.headers.get("X-Poll-After")
         delay = 1.0
@@ -1073,6 +1094,105 @@ class AsyncServiceAccountsClient:
         await self._http.aclose()
 
 
+def stream_sse(
+    client: httpx.Client,
+    method: str,
+    path: str,
+    *,
+    json_body: Any = None,
+    params: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> Any:
+    """Stream Server-Sent Events (`text/event-stream`) yielding parsed JSON frames and raising on mid-stream errors."""
+    req_headers = {"Accept": "text/event-stream", **dict(headers or {})}
+    with client.stream(method.upper(), path, json=json_body, params=params, headers=req_headers) as resp:
+        if resp.status_code >= 400:
+            resp.read()
+            raise parse_api_error(resp)
+        for raw_line in resp.iter_lines():
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload:
+                continue
+            if payload == "[DONE]":
+                break
+            parsed = json.loads(payload)
+            if isinstance(parsed, Mapping) and parsed.get("error"):
+                err_obj = parsed["error"]
+                msg = err_obj if isinstance(err_obj, str) else str(err_obj.get("message", "Mid-stream error"))
+                raise ForwardApiError(status_code=500, code="STREAM_ERROR", message=msg, retryable=False)
+            yield parsed
+
+
+async def astream_sse(
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    *,
+    json_body: Any = None,
+    params: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> Any:
+    """Asynchronously stream Server-Sent Events (`text/event-stream`) yielding parsed JSON frames."""
+    req_headers = {"Accept": "text/event-stream", **dict(headers or {})}
+    async with client.stream(method.upper(), path, json=json_body, params=params, headers=req_headers) as resp:
+        if resp.status_code >= 400:
+            await resp.aread()
+            raise parse_api_error(resp)
+        async for raw_line in resp.aiter_lines():
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload:
+                continue
+            if payload == "[DONE]":
+                break
+            parsed = json.loads(payload)
+            if isinstance(parsed, Mapping) and parsed.get("error"):
+                err_obj = parsed["error"]
+                msg = err_obj if isinstance(err_obj, str) else str(err_obj.get("message", "Mid-stream error"))
+                raise ForwardApiError(status_code=500, code="STREAM_ERROR", message=msg, retryable=False)
+            yield parsed
+
+
+def download_stream(
+    client: httpx.Client,
+    path: str,
+    *,
+    params: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+    chunk_size: int = 65536,
+) -> Any:
+    """Stream binary download chunks without buffering the entire file in memory."""
+    req_headers = {"Accept": "*/*", **dict(headers or {})}
+    with client.stream("GET", path, params=params, headers=req_headers) as resp:
+        if resp.status_code >= 400:
+            resp.read()
+            raise parse_api_error(resp)
+        yield from resp.iter_bytes(chunk_size=chunk_size)
+
+
+async def adownload_stream(
+    client: httpx.AsyncClient,
+    path: str,
+    *,
+    params: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+    chunk_size: int = 65536,
+) -> Any:
+    """Asynchronously stream binary download chunks without buffering the entire file in memory."""
+    req_headers = {"Accept": "*/*", **dict(headers or {})}
+    async with client.stream("GET", path, params=params, headers=req_headers) as resp:
+        if resp.status_code >= 400:
+            await resp.aread()
+            raise parse_api_error(resp)
+        async for chunk in resp.aiter_bytes(chunk_size=chunk_size):
+            yield chunk
+
+
 __all__ = [
     "DEFAULT_AUTH_URL",
     "DEFAULT_TEST_AUTH_URL",
@@ -1081,12 +1201,16 @@ __all__ = [
     "ForwardApiError",
     "ServiceAccountTokenProvider",
     "ServiceAccountsClient",
+    "adownload_stream",
+    "astream_sse",
     "async_fetch_github_actions_oidc_token",
     "async_paginate_cursor",
     "async_request_with_contract_retry",
     "async_wait_for_lifecycle",
     "default_auth_url",
+    "download_stream",
     "fetch_github_actions_oidc_token",
+    "stream_sse",
     "paginate_cursor",
     "parse_api_error",
     "read_kubernetes_sa_token",

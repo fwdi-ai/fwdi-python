@@ -847,11 +847,27 @@ class ComputePodSshToken(BaseModel):
         validation_alias=AliasChoices("sandbox_id", "sandboxId"),
         serialization_alias="sandboxId",
     )
-    host: str
-    port: int = 22
-    username: str = "root"
+    host: str = Field(
+        ...,
+        validation_alias=AliasChoices("host", "sshHost", "ssh_host"),
+        serialization_alias="host",
+    )
+    port: int = Field(
+        default=22,
+        validation_alias=AliasChoices("port", "sshPort", "ssh_port"),
+        serialization_alias="port",
+    )
+    username: str = Field(
+        default="root",
+        validation_alias=AliasChoices("username", "sshUser", "ssh_user"),
+        serialization_alias="username",
+    )
     endpoint: str | None = None
-    certificate: str | None = None
+    certificate: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("certificate", "certificatePem", "certificate_pem"),
+        serialization_alias="certificate",
+    )
     token: str | None = None
     allowed_cidrs: list[str] = Field(
         default_factory=list,
@@ -929,6 +945,31 @@ class ComputePodPortsResponse(BaseModel):
         default_factory=list,
         validation_alias=AliasChoices("ssh_allowed_cidrs", "sshAllowedCidrs"),
         serialization_alias="sshAllowedCidrs",
+    )
+
+
+class ComputePodLogsResponse(BaseModel):
+    """Bounded container logs response for `GET /v1/compute/pods/{pod_id}/logs`."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    pod_id: str = Field(
+        ...,
+        validation_alias=AliasChoices("pod_id", "podId"),
+        serialization_alias="podId",
+    )
+    container: str = "workload"
+    tail_lines: int = Field(
+        default=200,
+        validation_alias=AliasChoices("tail_lines", "tailLines"),
+        serialization_alias="tailLines",
+    )
+    logs: str = ""
+    truncated: bool = False
+    fetched_at: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("fetched_at", "fetchedAt"),
+        serialization_alias="fetchedAt",
     )
 
 
@@ -1395,6 +1436,63 @@ class ComputePodsClient:
         r.raise_for_status()
         return ComputePodPortsResponse.model_validate(r.json())
 
+    def logs(
+        self,
+        pod_id: str,
+        *,
+        tail_lines: int = 200,
+        since_seconds: int | None = None,
+        timestamps: bool = False,
+        container: str = "workload",
+    ) -> ComputePodLogsResponse:
+        """Fetch bounded container logs for a Compute Pod (`GET /v1/compute/pods/{pod_id}/logs`)."""
+        pid = validate_pod_resource_id(pod_id, field_name="pod_id")
+        params: dict[str, Any] = {
+            "tailLines": max(1, min(5000, int(tail_lines))),
+            "timestamps": bool(timestamps),
+            "container": container,
+        }
+        if since_seconds is not None:
+            params["sinceSeconds"] = max(1, int(since_seconds))
+        r = self._grid.get(f"/v1/compute/pods/{pid}/logs", params=params)
+        r.raise_for_status()
+        return ComputePodLogsResponse.model_validate(r.json())
+
+    def list_tunnels(self, pod_id: str) -> dict[str, Any]:
+        """List active HTTPS/TCP tunnels for a Compute Pod (`GET /v1/compute/pods/{pod_id}/tunnels`)."""
+        pid = validate_pod_resource_id(pod_id, field_name="pod_id")
+        r = self._grid.get(f"/v1/compute/pods/{pid}/tunnels")
+        r.raise_for_status()
+        return dict(r.json())
+
+    def create_tunnel(
+        self,
+        pod_id: str,
+        *,
+        container_port: int,
+        protocol: Literal["http", "https", "tcp"] = "http",
+        require_auth: bool = True,
+        allowed_cidrs: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Expose an HTTPS or CIDR-allowlisted TCP tunnel on a running Compute Pod."""
+        pid = validate_pod_resource_id(pod_id, field_name="pod_id")
+        proto = str(protocol).strip().lower()
+        normalized_cidrs = validate_cidr_allowlist(
+            allowed_cidrs,
+            field_name="allowedCidrs",
+            allow_empty=(proto != "tcp"),
+        )
+        payload: dict[str, Any] = {
+            "containerPort": int(container_port),
+            "protocol": proto,
+            "requireAuth": bool(require_auth),
+        }
+        if normalized_cidrs:
+            payload["allowedCidrs"] = normalized_cidrs
+        r = self._grid.post(f"/v1/compute/pods/{pid}/tunnels", json=payload)
+        r.raise_for_status()
+        return dict(r.json())
+
 
 class AsyncComputePodsClient:
     """Asynchronous Forward Compute Pods (`POST /v1/compute/pods`, `GET /v1/compute/availability`) client."""
@@ -1576,6 +1674,63 @@ class AsyncComputePodsClient:
             return _ports_from_pod(await self.get(pod_id))
         r.raise_for_status()
         return ComputePodPortsResponse.model_validate(r.json())
+
+    async def logs(
+        self,
+        pod_id: str,
+        *,
+        tail_lines: int = 200,
+        since_seconds: int | None = None,
+        timestamps: bool = False,
+        container: str = "workload",
+    ) -> ComputePodLogsResponse:
+        """Fetch bounded container logs for a Compute Pod (`GET /v1/compute/pods/{pod_id}/logs`)."""
+        pid = validate_pod_resource_id(pod_id, field_name="pod_id")
+        params: dict[str, Any] = {
+            "tailLines": max(1, min(5000, int(tail_lines))),
+            "timestamps": bool(timestamps),
+            "container": container,
+        }
+        if since_seconds is not None:
+            params["sinceSeconds"] = max(1, int(since_seconds))
+        r = await self._grid.get(f"/v1/compute/pods/{pid}/logs", params=params)
+        r.raise_for_status()
+        return ComputePodLogsResponse.model_validate(r.json())
+
+    async def list_tunnels(self, pod_id: str) -> dict[str, Any]:
+        """List active HTTPS/TCP tunnels for a Compute Pod (`GET /v1/compute/pods/{pod_id}/tunnels`)."""
+        pid = validate_pod_resource_id(pod_id, field_name="pod_id")
+        r = await self._grid.get(f"/v1/compute/pods/{pid}/tunnels")
+        r.raise_for_status()
+        return dict(r.json())
+
+    async def create_tunnel(
+        self,
+        pod_id: str,
+        *,
+        container_port: int,
+        protocol: Literal["http", "https", "tcp"] = "http",
+        require_auth: bool = True,
+        allowed_cidrs: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Expose an HTTPS or CIDR-allowlisted TCP tunnel on a running Compute Pod."""
+        pid = validate_pod_resource_id(pod_id, field_name="pod_id")
+        proto = str(protocol).strip().lower()
+        normalized_cidrs = validate_cidr_allowlist(
+            allowed_cidrs,
+            field_name="allowedCidrs",
+            allow_empty=(proto != "tcp"),
+        )
+        payload: dict[str, Any] = {
+            "containerPort": int(container_port),
+            "protocol": proto,
+            "requireAuth": bool(require_auth),
+        }
+        if normalized_cidrs:
+            payload["allowedCidrs"] = normalized_cidrs
+        r = await self._grid.post(f"/v1/compute/pods/{pid}/tunnels", json=payload)
+        r.raise_for_status()
+        return dict(r.json())
 
 
 def _register_pods_subcommands(pods_sub: Any) -> None:
