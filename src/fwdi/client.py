@@ -3678,9 +3678,7 @@ class ForwardClient:
     def get_cluster_health_check_node_output(
         self, cluster_id: str, check_run_id: str, node_alias: str
     ) -> dict[str, Any]:
-        r = self._grid_client.get(
-            f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/nodes/{node_alias}/output"
-        )
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/nodes/{node_alias}/output")
         r.raise_for_status()
         return r.json()
 
@@ -3689,9 +3687,7 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def export_cluster_health_check(
-        self, cluster_id: str, check_run_id: str, *, export_format: str = "json"
-    ) -> bytes:
+    def export_cluster_health_check(self, cluster_id: str, check_run_id: str, *, export_format: str = "json") -> bytes:
         r = self._grid_client.get(
             f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/export",
             params={"format": export_format},
@@ -3709,9 +3705,7 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
-    def create_benchmark_run(
-        self, payload: Mapping[str, Any], *, idempotency_key: str | None = None
-    ) -> dict[str, Any]:
+    def create_benchmark_run(self, payload: Mapping[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         r = self._grid_client.post("/v1/benchmarks/runs", json=dict(payload), headers=headers)
         r.raise_for_status()
