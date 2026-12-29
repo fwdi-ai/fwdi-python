@@ -53,12 +53,16 @@ def test_sync_client_validation_attestation_health_checks_and_benchmarks() -> No
     client.get_benchmark_run("br_1")
     client.get_benchmark_run_attestation("br_1")
     client.verify_benchmark_run_attestation("br_1", {"payloadType": "dsse", "payload": "e30=", "signatures": []})
+    client.list_reservations(status="active", region="us-central1", accelerator_type="B200", limit=10)
+    client.get_reservation("cr_1")
+    client.check_reservation_capacity("cr_1", gpu_count=8, accelerator_type="B200", region="us-central1")
 
     paths = [p for _, p, _ in seen]
     assert "/v1/clusters/clu_1/validation-runs/vr_1/attestation" in paths
     assert "/v1/clusters/clu_1/attestation" in paths
     assert "/v1/clusters/clu_1/health-checks" in paths
     assert "/v1/benchmarks/runs/br_1/attestation/verify" in paths
+    assert "/v1/reservations/cr_1/check" in paths
 
 
 @pytest.mark.asyncio

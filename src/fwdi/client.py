@@ -3744,6 +3744,52 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    def list_reservations(
+        self,
+        *,
+        status: str | None = None,
+        region: str | None = None,
+        accelerator_type: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if status:
+            params["status"] = status
+        if region:
+            params["region"] = region
+        if accelerator_type:
+            params["accelerator_type"] = accelerator_type
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = self._grid_client.get("/v1/reservations", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def get_reservation(self, reservation_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/reservations/{reservation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def check_reservation_capacity(
+        self,
+        reservation_id: str,
+        *,
+        gpu_count: int,
+        accelerator_type: str | None = None,
+        region: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"gpuCount": gpu_count}
+        if accelerator_type:
+            payload["acceleratorType"] = accelerator_type
+        if region:
+            payload["region"] = region
+        r = self._grid_client.post(f"/v1/reservations/{reservation_id}/check", json=payload)
+        r.raise_for_status()
+        return r.json()
+
     # --- Dedicated AI Cluster Day-2 Maintenance & Implementation Pack (FCLI-25 / ENG-9760) ---
 
     def set_cluster_ssh_keys(
@@ -6007,6 +6053,52 @@ class AsyncForwardClient:
 
     async def verify_benchmark_run_attestation(self, run_id: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
         r = await self._grid_client.post(f"/v1/benchmarks/runs/{run_id}/attestation/verify", json=dict(envelope))
+        r.raise_for_status()
+        return r.json()
+
+    async def list_reservations(
+        self,
+        *,
+        status: str | None = None,
+        region: str | None = None,
+        accelerator_type: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if status:
+            params["status"] = status
+        if region:
+            params["region"] = region
+        if accelerator_type:
+            params["accelerator_type"] = accelerator_type
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = await self._grid_client.get("/v1/reservations", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_reservation(self, reservation_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/reservations/{reservation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def check_reservation_capacity(
+        self,
+        reservation_id: str,
+        *,
+        gpu_count: int,
+        accelerator_type: str | None = None,
+        region: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"gpuCount": gpu_count}
+        if accelerator_type:
+            payload["acceleratorType"] = accelerator_type
+        if region:
+            payload["region"] = region
+        r = await self._grid_client.post(f"/v1/reservations/{reservation_id}/check", json=payload)
         r.raise_for_status()
         return r.json()
 
