@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,8 +74,8 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python 3.13
-        run: uv python install 3.13
+      - name: Set up Python 3.15
+        run: uv python install 3.15
 
       - name: Build fwdi and fwdi-cli distributions
         run: |
