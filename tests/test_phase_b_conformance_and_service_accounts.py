@@ -15,8 +15,10 @@ from fwdi.contracts import redact_text
 from fwdi.service_accounts import (
     ForwardApiError,
     ServiceAccountTokenProvider,
+    download_stream,
     paginate_cursor,
     request_with_contract_retry,
+    stream_sse,
     wait_for_lifecycle,
 )
 
@@ -43,6 +45,49 @@ def test_phase_b_shared_conformance_suite_all_vectors() -> None:
                 redacted = redact_text(raw)
                 for forbidden in expected["mustNotContainSubstrings"]:
                     assert forbidden not in redacted, f"Vector {vid} leaked {forbidden!r} in {redacted!r}"
+            continue
+
+        if category == "streaming":
+            req_spec = vec["request"]
+            sse_payload = "".join(vec["sseChunks"]).encode("utf-8")
+
+            def _sse_handler(request: httpx.Request, *, _payload=sse_payload) -> httpx.Response:
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_payload)
+
+            sse_client = httpx.Client(base_url="https://api.fwdi.ai", transport=httpx.MockTransport(_sse_handler))
+            try:
+                events = list(
+                    stream_sse(sse_client, req_spec["method"], req_spec["path"], json_body=req_spec.get("body"))
+                )
+                assert len(events) == expected["chunkCount"], vid
+                text = "".join(
+                    ((ev.get("choices") or [{}])[0].get("delta") or {}).get("content") or "" for ev in events
+                )
+                assert text == expected["concatenatedText"], vid
+            finally:
+                sse_client.close()
+            continue
+
+        if category == "download":
+            import base64
+            import hashlib
+
+            req_spec = vec["request"]
+            raw_bytes = base64.b64decode(vec["binaryPayloadBase64"])
+            dl_ctype = str(vec.get("contentType", "application/octet-stream"))
+
+            def _dl_handler(request: httpx.Request, *, _raw=raw_bytes, _ct=dl_ctype) -> httpx.Response:
+                return httpx.Response(
+                    200, headers={"content-type": _ct, "content-length": str(len(_raw))}, content=_raw
+                )
+
+            dl_client = httpx.Client(base_url="https://api.fwdi.ai", transport=httpx.MockTransport(_dl_handler))
+            try:
+                collected = b"".join(download_stream(dl_client, req_spec["path"], chunk_size=7))
+                assert len(collected) == expected["byteLength"], vid
+                assert hashlib.sha256(collected).hexdigest() == expected["sha256"], vid
+            finally:
+                dl_client.close()
             continue
 
         responses = list(vec["responses"])
@@ -75,10 +120,16 @@ def test_phase_b_shared_conformance_suite_all_vectors() -> None:
                 continue
 
             if category == "lifecycle":
+                lc_cfg = req_spec.get("lifecycle") or {}
+                lc_kwargs: dict[str, Any] = {"sleep_fn": sleeps.append}
+                if lc_cfg.get("terminalStates"):
+                    lc_kwargs["terminal_states"] = tuple(lc_cfg["terminalStates"])
+                if lc_cfg.get("awaitingHumanStates"):
+                    lc_kwargs["awaiting_human_states"] = tuple(lc_cfg["awaitingHumanStates"])
                 final, polls = wait_for_lifecycle(
                     client,
                     req_spec["path"],
-                    sleep_fn=sleeps.append,
+                    **lc_kwargs,
                 )
                 assert final["status"] == expected["terminalStatus"]
                 assert polls == expected["polls"]
@@ -100,6 +151,8 @@ def test_phase_b_shared_conformance_suite_all_vectors() -> None:
                 if expected.get("identicalIdempotencyKeyAcrossAttempts"):
                     keys = [r.headers.get("Idempotency-Key") for r in seen_requests]
                     assert all(keys) and len(set(keys)) == 1, vid
+                if expected.get("requiresContentLengthZero"):
+                    assert seen_requests[0].headers.get("content-length") == "0", vid
                 if "honoredRetryAfterMinSeconds" in expected:
                     assert sleeps and sleeps[0] >= expected["honoredRetryAfterMinSeconds"], vid
                 if "resultId" in expected:
