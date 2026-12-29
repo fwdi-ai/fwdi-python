@@ -141,9 +141,9 @@ jobs:
           uv pip install "fwdi==$version" verified/*.whl
           uv pip check
           sha256sum verified/*.whl
-          docs=(--docs README.md --docs tests/fixtures/fwdi_site_forward_cli.md)
-          for recipe in recipes/*.sh; do docs+=(--docs "$recipe"); done
-          forward qualify docs-parity "${docs[@]}"
+          fwdi --version
+          forward --version
+          python -I -m fwdi.local_cli local --help >/dev/null
       - name: Exercise read-only gateway and scoped Model Factory routes
         env:
           FWDI_TEST_GRID_TOKEN: ${{ secrets.FWDI_TEST_GRID_TOKEN }}

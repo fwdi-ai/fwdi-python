@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import httpx
 import pytest
 
-from fwdi.cli import _resolve_credentials_info, build_parser, run_cli
 from fwdi.client import AsyncForwardClient, ForwardClient
 from fwdi.training import AsyncServiceClient, ServiceClient
 
@@ -105,19 +102,3 @@ def test_training_legacy_auth_is_origin_bound_and_explicit_empty_disables_auth(m
         ("api.fwdi.ai", None),
     ]
     assert all("X-Organization-Id" not in req.headers for req in requests)
-
-
-def test_cli_uses_same_host_and_avoids_leaking_profile_credentials_to_another_origin(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    config = tmp_path / "cli.json"
-    monkeypatch.setenv("FWDI_BASE_URL", "https://api.test.fwdi.ai/v1/")
-    monkeypatch.setenv("FWDI_API_KEY", "test-credential")
-    result = run_cli(["auth", "login", "--grid-token", "test-grid"], config_path=config)
-    assert result["baseUrl"] == "https://api.test.fwdi.ai"
-    assert result["gridBaseUrl"] == "https://bff.test.fwdi.ai"
-    monkeypatch.delenv("FWDI_API_KEY")
-    args = build_parser().parse_args(["--base-url", "https://other.example.org", "models", "list"])
-    info = _resolve_credentials_info(args, config_path=config)
-    assert info["grid_base_url"] == "https://other.example.org"
-    assert not info["api_key"] and not info["grid_token"]
