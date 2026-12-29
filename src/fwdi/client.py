@@ -5788,13 +5788,20 @@ class AsyncForwardClient:
         customer_reference: str,
         contract_reference: str | None = None,
         supersedes_run_id: str | None = None,
+        profile: str = "standard",
+        baseline_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"customer_reference": customer_reference}
+        payload: dict[str, Any] = {
+            "customer_reference": customer_reference,
+            "profile": profile,
+        }
         if contract_reference:
             payload["contract_reference"] = contract_reference
         if supersedes_run_id:
             payload["supersedes_run_id"] = supersedes_run_id
+        if baseline_id:
+            payload["baseline_id"] = baseline_id
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs", json=payload, headers=headers)
         r.raise_for_status()
