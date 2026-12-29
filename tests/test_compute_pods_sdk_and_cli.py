@@ -57,7 +57,19 @@ def test_compute_pods_sync_and_async_client_api_parity() -> None:
         if not name.startswith("_") and callable(getattr(AsyncComputePodsClient, name))
     }
     assert set(sync_methods) == set(async_methods)
-    assert set(sync_methods) == {"availability", "create", "delete", "exec", "get", "list", "ports", "ssh_token"}
+    assert set(sync_methods) == {
+        "availability",
+        "create",
+        "create_tunnel",
+        "delete",
+        "exec",
+        "get",
+        "list",
+        "list_tunnels",
+        "logs",
+        "ports",
+        "ssh_token",
+    }
 
     for name, sync_fn in sorted(sync_methods.items()):
         async_fn = async_methods[name]
