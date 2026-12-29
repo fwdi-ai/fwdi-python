@@ -2486,7 +2486,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_qlf_sc.add_argument("--docs-version", default=None)
     p_qlf_sc.add_argument("--markdown-out", default=None, help="Optional path to write Markdown release scorecard")
     p_qlf_dp = qlf_sub.add_parser(
-        "docs-parity", help="Verify 100% parser parity across Markdown docs and shell recipes"
+        "docs-parity", help="Verify 100%% parser parity across Markdown docs and shell recipes"
     )
     p_qlf_dp.add_argument(
         "--docs", dest="docs_paths", action="append", default=[], help="Markdown or .sh path (repeatable)"
