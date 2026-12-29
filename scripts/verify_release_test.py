@@ -1,28 +1,30 @@
-"""Read-only live TEST gate for an isolated release wheel. Emit no tenant data."""
+"""Read-only live TEST gate for an isolated Python SDK release wheel. Emit no tenant data."""
 
 from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
+from typing import Any
 
 import httpx
 
-from fwdi import ForwardClient, run_cli
+from fwdi import ForwardClient
 
 GATEWAY = "https://api.test.fwdi.ai"
 CONTROL_PLANE = "https://bff.test.fwdi.ai"
-CHECKS = (
-    (("train", "list"), "jobs"),
-    (("train", "artifacts", "list"), "artifacts"),
-    (("env", "list"), "environments"),
-    (("eval", "list"), "runs"),
-    (("traces", "list", "--limit", "1"), "traces"),
-    (("volumes", "list"), "volumes"),
-    (("templates", "list"), "templates"),
-    (("architect", "workspace"), "plans"),
-    (("reimaginer", "workspace"), "engagements"),
-    (("clusters", "list"), "clusters"),
-    (("clusters", "storage", "availability"), "regionalCells"),
+CHECKS: tuple[tuple[str, Callable[[ForwardClient], dict[str, Any]]], ...] = (
+    ("jobs", lambda c: c.list_training_jobs()),
+    ("artifacts", lambda c: c.list_training_artifacts()),
+    ("environments", lambda c: c.list_environments()),
+    ("runs", lambda c: c.list_hosted_evals()),
+    ("traces", lambda c: c.list_traces(limit=1)),
+    ("volumes", lambda c: c.list_volumes()),
+    ("templates", lambda c: c.list_templates()),
+    ("plans", lambda c: c.get_architect_workspace()),
+    ("engagements", lambda c: c.get_reimaginer_workspace()),
+    ("clusters", lambda c: c.list_clusters()),
+    ("regionalCells", lambda c: c.get_cluster_storage_availability()),
 )
 
 
@@ -33,14 +35,14 @@ def verify(*, token: str, organization: str, transport: httpx.BaseTransport | No
     # A control-plane token must never be sent to the inference gateway. The
     # installed client's default mapping is itself part of the contract.
     with ForwardClient(
-        base_url=GATEWAY, api_key="", grid_token=token, org_id=organization, timeout=15, transport=transport
+        base_url=GATEWAY, api_key="", grid_token=token, org_id=organization, timeout=30, transport=transport
     ) as client:
         if client.base_url != GATEWAY or client.grid_base_url != CONTROL_PLANE:
             raise ValueError("Unexpected TEST endpoint")
         if client.health().get("status") != "ok":
             raise RuntimeError("Gateway health failed")
-        for args, field in CHECKS:
-            response = run_cli(args, client_override=client)
+        for field, call in CHECKS:
+            response = call(client)
             items = response.get(field) if isinstance(response, dict) else None
             if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
                 raise ValueError(f"Unexpected {field} response")

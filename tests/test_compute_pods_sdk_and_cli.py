@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import json
-from pathlib import Path
 
 import httpx
 import pytest
@@ -13,7 +11,6 @@ from fwdi import (
     AsyncComputePodsClient,
     AsyncForwardClient,
     AsyncFwdiClient,
-    CLIExitCode,
     ComputePod,
     ComputePodAvailabilityResponse,
     ComputePodExecResult,
@@ -26,10 +23,8 @@ from fwdi import (
     ForwardClient,
     FwdiClient,
     LocalForwardServer,
-    cli_main,
     format_ip_as_cidr,
     resolve_caller_cidr,
-    run_cli,
     validate_cidr_allowlist,
 )
 from fwdi.compute_pods import (
@@ -490,220 +485,3 @@ async def test_ports_falls_back_to_pod_detail_when_ports_route_returns_404() -> 
         a_ports = await a_client.compute_pods.ports("cpod_fallback_01")
         assert a_ports.pod_id == "cpod_fallback_01"
         assert a_ports.ssh_allowed_cidrs == ["203.0.113.7/32"]
-
-
-def test_cli_pods_and_compute_pods_alias_and_sandbox_ssh(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Test `fwdi pods`, `fwdi compute pods` alias, `--allow-my-ip`, fail-closed CLI errors, and `fwdi sandbox ssh`."""
-    monkeypatch.setenv("FWDI_MY_IP", "203.0.113.42")
-    pub_key_file = tmp_path / "test_ed25519.pub"
-    pub_key_file.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICliTestKey cli@example.com\n", encoding="utf-8")
-
-    with LocalForwardServer() as srv:
-        client = ForwardClient(
-            base_url=srv.base_url,
-            api_key=srv.org_a_owner_key,
-            grid_base_url=srv.base_url,
-            grid_token=srv.org_a_owner_key,
-            org_id=srv.org_a_id,
-        )
-        try:
-            # 1. Availability via `fwdi pods` and `fwdi compute pods` alias
-            avail = run_cli(
-                ["pods", "availability", "--kind", "gpu", "--capacity", "spot", "--available-only"],
-                client_override=client,
-            )
-            assert len(avail["offers"]) >= 2
-
-            avail_alias = run_cli(
-                ["compute", "pods", "availability", "--kind", "cpu", "--residency", "eu_gdpr"],
-                client_override=client,
-            )
-            assert avail_alias["offers"][0]["skuId"] == "cpu_arm64"
-
-            # 2. Fail-closed CLI validation when SSH or TCP port lacks allowlist
-            rc_missing_ssh = cli_main(
-                ["pods", "create", "--image", "ubuntu:24.04", "--ssh"],
-                client_override=client,
-            )
-            assert rc_missing_ssh == int(CLIExitCode.USAGE)
-            err_ssh = json.loads(capsys.readouterr().err)
-            assert "sshAllowedCidrs" in err_ssh["error"]
-
-            rc_missing_tcp = cli_main(
-                ["pods", "create", "--image", "postgres:16", "--port", "5432:tcp"],
-                client_override=client,
-            )
-            assert rc_missing_tcp == int(CLIExitCode.USAGE)
-            err_tcp = json.loads(capsys.readouterr().err)
-            assert "allowedCidrs" in err_tcp["error"]
-
-            # 3. Create GPU Spot pod with --allow-my-ip populating BOTH SSH and TCP allowlists
-            created = run_cli(
-                [
-                    "pods",
-                    "create",
-                    "--name",
-                    "cli-gpu-pod",
-                    "--image",
-                    "vllm/vllm-openai:v0.8.4",
-                    "--image-pull-secret",
-                    "regsec_cli",
-                    "--kind",
-                    "gpu",
-                    "--sku",
-                    "l4",
-                    "--gpu-count",
-                    "1",
-                    "--vcpus",
-                    "4",
-                    "--memory-gib",
-                    "16G",
-                    "--capacity",
-                    "spot",
-                    "--max-price",
-                    "0.60",
-                    "--env",
-                    "MODEL=qwen",
-                    "--secret-ref",
-                    "HF_TOKEN=hf-secret",
-                    "--port",
-                    "8000:http:org",
-                    "--port",
-                    "5432:tcp",
-                    "--volume",
-                    "vol_data:/data:ro",
-                    "--ssh",
-                    "--ssh-key",
-                    str(pub_key_file),
-                    "--allow-my-ip",
-                ],
-                client_override=client,
-            )
-            pod_id = created["id"]
-            assert created["interruptionPolicy"] == "terminate"
-            assert created["imagePullSecretRef"] == "regsec_cli"
-            assert created["sshAllowedCidrs"] == ["203.0.113.42/32"]
-            assert created["ports"][1]["allowedCidrs"] == ["203.0.113.42/32"]
-            assert created["ports"][1]["host"] == "203.0.113.10"
-            assert created["volumeMounts"] == [{"volumeId": "vol_data", "mountPath": "/data", "readOnly": True}]
-            assert "command" not in created
-
-            # 4. Create CPU pod via `fwdi compute pods create` alias with --command and --interruption-policy
-            cpu_created = run_cli(
-                [
-                    "compute",
-                    "pods",
-                    "create",
-                    "--name",
-                    "cli-cpu-pod",
-                    "--image",
-                    "python:3.12-slim",
-                    "--kind",
-                    "cpu",
-                    "--vcpus",
-                    "2",
-                    "--memory-gib",
-                    "8",
-                    "--arch",
-                    "amd64",
-                    "--capacity",
-                    "flex_start",
-                    "--interruption-policy",
-                    "requeue",
-                    "--command",
-                    "python -m http.server 8080",
-                    "--port",
-                    "8080:http:public",
-                ],
-                client_override=client,
-            )
-            assert cpu_created["computeKind"] == "cpu"
-            assert cpu_created["capacityType"] == "flex_start"
-            assert cpu_created["interruptionPolicy"] == "requeue"
-            assert cpu_created["command"] == ["python", "-m", "http.server", "8080"]
-
-            # 5. list, get, ports, exec, ssh, delete via both `pods` and `compute pods`
-            listed = run_cli(["compute", "pods", "list"], client_override=client)
-            assert listed["count"] == 2
-
-            got = run_cli(["pods", "get", pod_id], client_override=client)
-            assert got["id"] == pod_id
-
-            ports = run_cli(["pods", "ports", pod_id], client_override=client)
-            assert ports["podId"] == pod_id and len(ports["ports"]) == 2
-
-            exec_out = run_cli(["pods", "exec", pod_id, "--", "nvidia-smi", "-L"], client_override=client)
-            assert exec_out["exitCode"] == 0 and "nvidia-smi -L" in exec_out["stdout"]
-
-            ssh_out = run_cli(
-                ["pods", "ssh", pod_id, "--allow-my-ip", "--print-command"],
-                client_override=client,
-            )
-            assert ssh_out["printCommand"] is True
-            assert ssh_out["allowedCidrs"] == ["203.0.113.42/32"]
-            assert ssh_out["sshCommand"].startswith("ssh -p ")
-
-            del_out = run_cli(["compute", "pods", "delete", pod_id], client_override=client)
-            assert del_out["status"] == "terminated"
-
-            # 6. `fwdi sandbox ssh <id>` with --allow-cidr / --allow-my-ip / --print-command
-            sbx = client.create_sandbox({"name": "cli-sbx-ssh"})
-            sbx_id = sbx["id"]
-
-            sbx_ssh_cidr = run_cli(
-                ["sandbox", "ssh", sbx_id, "--allow-cidr", "198.51.100.8/32", "--print-command"],
-                client_override=client,
-            )
-            assert sbx_ssh_cidr["sandboxId"] == sbx_id
-            assert sbx_ssh_cidr["allowedCidrs"] == ["198.51.100.8/32"]
-            assert sbx_ssh_cidr["printCommand"] is True
-            assert sbx_ssh_cidr["sshCommand"].startswith("ssh -p ")
-
-            sbx_ssh_myip = run_cli(
-                ["sandbox", "ssh", sbx_id, "--allow-my-ip", "--print-command"],
-                client_override=client,
-            )
-            assert sbx_ssh_myip["allowedCidrs"] == ["203.0.113.42/32"]
-            assert sbx_ssh_myip["printCommand"] is True
-
-            # Sandbox without allowlist fails closed on --print-command when no endpoint exists yet
-            sbx_bare = client.create_sandbox({"name": "cli-sbx-bare"})
-            with pytest.raises(ValueError, match="SSH_ALLOWLIST_REQUIRED"):
-                run_cli(["sandbox", "ssh", sbx_bare["id"], "--print-command"], client_override=client)
-        finally:
-            client.close()
-
-
-def test_existing_compute_and_sandbox_commands_remain_backwards_compatible() -> None:
-    """PD-2 guard: adding `fwdi compute pods` and `fwdi sandbox ssh` flags does not break legacy commands."""
-    seen: list[tuple[str, str]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append((request.method, request.url.path))
-        if request.url.path == "/v1/clusters/on-demand/skus":
-            return httpx.Response(200, json={"skus": [{"id": "h200"}]})
-        if request.url.path == "/v1/clusters/on-demand":
-            return httpx.Response(200, json={"allocations": []})
-        if request.url.path == "/v1/sandboxes/sbx_legacy":
-            return httpx.Response(
-                200,
-                json={"id": "sbx_legacy", "status": "running", "sshEndpoint": "ssh://root@ssh.example.fwdi.ai:2222"},
-            )
-        return httpx.Response(200, json={"ok": True})
-
-    client = ForwardClient(api_key="fwdi_test", transport=httpx.MockTransport(handler))
-    try:
-        assert run_cli(["compute", "skus"], client_override=client)["skus"] == [{"id": "h200"}]
-        assert run_cli(["compute", "list"], client_override=client)["allocations"] == []
-        sbx_ssh = run_cli(["sandbox", "ssh", "sbx_legacy"], client_override=client)
-        assert sbx_ssh["sshEndpoint"] == "ssh://root@ssh.example.fwdi.ai:2222"
-        assert sbx_ssh["sshCommand"] == "ssh -p 2222 root@ssh.example.fwdi.ai"
-    finally:
-        client.close()
-    assert ("GET", "/v1/clusters/on-demand/skus") in seen
-    assert ("GET", "/v1/clusters/on-demand") in seen
-    assert ("GET", "/v1/sandboxes/sbx_legacy") in seen

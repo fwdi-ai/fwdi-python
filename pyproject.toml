@@ -1,7 +1,7 @@
 [project]
 name = "fwdi"
-version = "0.10.0"
-description = "Official Python SDK and unified CLI (fwdi / forward) for Forward Intelligence"
+version = "0.11.0"
+description = "Official Python SDK for Forward Intelligence (plus `fwdi local` emulator and Rust CLI launcher shim)"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

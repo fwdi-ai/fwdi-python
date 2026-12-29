@@ -1,7 +1,7 @@
 [project]
 name = "fwdi-cli"
-version = "0.10.0"
-description = "Official CLI meta-package for Forward Intelligence (installs `fwdi` and exposes `fwdi` / `forward`)"
+version = "0.11.0"
+description = "Rust CLI launcher shim and Python SDK meta-package for Forward Intelligence (install native Rust CLI via `brew install fwdi-ai/tap/fwdi` or `cargo install fwdi-cli`)"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -22,7 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
-    "fwdi>=0.10.0",
+    "fwdi>=0.11.0",
 ]
 
 [project.urls]
