@@ -29,7 +29,7 @@ import json
 import threading
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,6 +42,7 @@ from fwdi._reimaginer_ops import (
     build_dual_sod_sign_off_payload,
     build_shadow_calibration_payload,
 )
+from fwdi.compute_pods import CreateComputePodRequest, validate_cidr_allowlist
 from fwdi.helm_preflight import MANAGED_ADDON_SUMMARY
 from fwdi.local_emulator import evaluate_local_guardrails, evaluate_local_roe
 
@@ -50,6 +51,175 @@ _MANAGED_ADDONS_BY_ID: dict[str, dict[str, Any]] = {str(item["addonId"]): item f
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _future_iso(seconds: int) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
+
+
+_LOCAL_TCP_EDGE_IP = "203.0.113.10"  # RFC 5737 TEST-NET-3 documentation IP
+
+
+def _local_compute_availability_offers() -> list[dict[str, Any]]:
+    expires_at = _future_iso(300)
+    return [
+        {
+            "offerId": "aws:us-east-2:b200:spot",
+            "cloud": "aws",
+            "region": "us-east-2",
+            "residency": "us_only",
+            "computeKind": "gpu",
+            "skuId": "b200",
+            "vramGb": 180,
+            "capacityType": "spot",
+            "pricingMode": "dynamic_spot",
+            "hourlyRateUsd": 5.50,
+            "onDemandRateUsd": 8.54,
+            "savingsPct": 36,
+            "priceQuoteToken": "spq_v1.local_aws_use2_b200_spot",
+            "quoteExpiresAt": expires_at,
+            "availabilityState": "available",
+            "minCountPerLaunch": 1,
+            "maxCountPerLaunch": 8,
+            "preemptionRisk": "low",
+            "preemptionRate15m": 0.018,
+            "supportsSsh": True,
+            "supportsHttpTunnels": True,
+            "supportsTcpPorts": True,
+        },
+        {
+            "offerId": "gcp:us-central1:l4:spot",
+            "cloud": "gcp",
+            "region": "us-central1",
+            "residency": "us_only",
+            "computeKind": "gpu",
+            "skuId": "l4",
+            "vramGb": 24,
+            "capacityType": "spot",
+            "pricingMode": "dynamic_spot",
+            "hourlyRateUsd": 0.48,
+            "onDemandRateUsd": 0.85,
+            "savingsPct": 44,
+            "priceQuoteToken": "spq_v1.local_gcp_usc1_l4_spot",
+            "quoteExpiresAt": expires_at,
+            "availabilityState": "available",
+            "minCountPerLaunch": 1,
+            "maxCountPerLaunch": 4,
+            "preemptionRisk": "low",
+            "preemptionRate15m": 0.022,
+            "supportsSsh": True,
+            "supportsHttpTunnels": True,
+            "supportsTcpPorts": True,
+        },
+        {
+            "offerId": "gcp:us-central1:l4:on_demand",
+            "cloud": "gcp",
+            "region": "us-central1",
+            "residency": "us_only",
+            "computeKind": "gpu",
+            "skuId": "l4",
+            "vramGb": 24,
+            "capacityType": "on_demand",
+            "pricingMode": "fixed_rate_card",
+            "hourlyRateUsd": 0.85,
+            "onDemandRateUsd": 0.85,
+            "savingsPct": 0,
+            "availabilityState": "available",
+            "minCountPerLaunch": 1,
+            "maxCountPerLaunch": 4,
+            "preemptionRisk": "none",
+            "preemptionRate15m": 0.0,
+            "supportsSsh": True,
+            "supportsHttpTunnels": True,
+            "supportsTcpPorts": True,
+        },
+        {
+            "offerId": "aws:us-east-2:h100:spot",
+            "cloud": "aws",
+            "region": "us-east-2",
+            "residency": "us_only",
+            "computeKind": "gpu",
+            "skuId": "h100",
+            "vramGb": 80,
+            "capacityType": "spot",
+            "pricingMode": "dynamic_spot",
+            "hourlyRateUsd": 2.95,
+            "onDemandRateUsd": 4.50,
+            "savingsPct": 34,
+            "priceQuoteToken": "spq_v1.local_aws_use2_h100_spot",
+            "quoteExpiresAt": expires_at,
+            "availabilityState": "available",
+            "minCountPerLaunch": 8,
+            "maxCountPerLaunch": 8,
+            "preemptionRisk": "medium",
+            "preemptionRate15m": 0.041,
+            "supportsSsh": True,
+            "supportsHttpTunnels": True,
+            "supportsTcpPorts": True,
+        },
+        {
+            "offerId": "gcp:europe-west4:cpu_arm64:spot",
+            "cloud": "gcp",
+            "region": "europe-west4",
+            "residency": "eu_gdpr",
+            "computeKind": "cpu",
+            "skuId": "cpu_arm64",
+            "capacityType": "spot",
+            "pricingMode": "dynamic_spot",
+            "hourlyRatePerVcpuUsd": 0.014,
+            "hourlyRatePerGibUsd": 0.0022,
+            "onDemandRatePerVcpuUsd": 0.038,
+            "savingsPct": 63,
+            "priceQuoteToken": "spq_v1.local_gcp_ew4_cpu_arm64_spot",
+            "quoteExpiresAt": expires_at,
+            "availabilityState": "available",
+            "preemptionRisk": "low",
+            "preemptionRate15m": 0.011,
+            "supportsSsh": True,
+            "supportsHttpTunnels": True,
+            "supportsTcpPorts": True,
+        },
+        {
+            "offerId": "gcp:us-central1:cpu_x86_64:on_demand",
+            "cloud": "gcp",
+            "region": "us-central1",
+            "residency": "us_only",
+            "computeKind": "cpu",
+            "skuId": "cpu_x86_64",
+            "capacityType": "on_demand",
+            "pricingMode": "fixed_rate_card",
+            "hourlyRatePerVcpuUsd": 0.042,
+            "hourlyRatePerGibUsd": 0.0055,
+            "onDemandRatePerVcpuUsd": 0.042,
+            "savingsPct": 0,
+            "availabilityState": "available",
+            "preemptionRisk": "none",
+            "preemptionRate15m": 0.0,
+            "supportsSsh": True,
+            "supportsHttpTunnels": True,
+            "supportsTcpPorts": True,
+        },
+        {
+            "offerId": "aws:us-east-2:a100:spot",
+            "cloud": "aws",
+            "region": "us-east-2",
+            "residency": "us_only",
+            "computeKind": "gpu",
+            "skuId": "a100",
+            "vramGb": 80,
+            "capacityType": "spot",
+            "pricingMode": "dynamic_spot",
+            "hourlyRateUsd": 2.40,
+            "onDemandRateUsd": 3.10,
+            "savingsPct": 23,
+            "availabilityState": "unavailable_price_spike",
+            "preemptionRisk": "high",
+            "preemptionRate15m": 0.19,
+            "supportsSsh": True,
+            "supportsHttpTunnels": True,
+            "supportsTcpPorts": True,
+        },
+    ]
 
 
 def _canonical_hash(obj: Any) -> str:
@@ -87,6 +257,8 @@ class _LocalForwardState:
         self.files: dict[str, dict[str, dict[str, Any]]] = {}
         self.training_jobs: dict[str, dict[str, dict[str, Any]]] = {}
         self.sandboxes: dict[str, dict[str, dict[str, Any]]] = {}
+        self.compute_pods: dict[str, dict[str, dict[str, Any]]] = {}
+        self._next_edge_port: int = 30022
         self.clusters: dict[str, dict[str, dict[str, Any]]] = {
             "org_local_a": {
                 "clu_local_a_01": {
@@ -136,6 +308,8 @@ class _LocalForwardState:
 
         # Phase 2: Model Factory Auto-Training, Artifacts & Compute Validation/Upgrades per tenant
         self.dataset_imports: dict[str, dict[str, dict[str, Any]]] = {}
+        self.rl_rollout_receipts: dict[str, dict[str, dict[str, Any]]] = {}
+        self.rl_policy_state: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.dataset_generations: dict[str, dict[str, dict[str, Any]]] = {}
         self.dataset_policies: dict[str, dict[str, dict[str, Any]]] = {}
         self.generation_runs: dict[str, dict[str, dict[str, Any]]] = {}
@@ -261,6 +435,11 @@ class _LocalForwardState:
         replayed = copy.deepcopy(prev_body)
         replayed["idempotentReplay"] = True
         return prev_status, replayed
+
+    def allocate_edge_port(self) -> int:
+        port = self._next_edge_port
+        self._next_edge_port += 1
+        return port
 
     def store_idempotency(
         self,
@@ -1033,6 +1212,362 @@ def _dispatch_cluster_day2(
                 "kind": "EventList",
                 "events": items,
                 "count": len(items),
+            }
+    return None
+
+
+def _dispatch_compute_pods(
+    state: _LocalForwardState,
+    *,
+    org_id: str,
+    path: str,
+    method: str,
+    query: dict[str, list[str]],
+    body: dict[str, Any],
+    idem_key: str | None = None,
+) -> tuple[int, Any] | None:
+    if path == "/v1/compute/availability" and method == "GET":
+        offers = _local_compute_availability_offers()
+        q_kind = ((query.get("computeKind") or [""])[0] or "").strip().lower()
+        q_cap = ((query.get("capacityType") or [""])[0] or "").strip().lower()
+        q_cloud = ((query.get("cloud") or [""])[0] or "").strip().lower()
+        q_res = ((query.get("residency") or [""])[0] or "").strip().lower()
+        q_sku = ((query.get("sku") or query.get("sku_id") or [""])[0] or "").strip().lower()
+        q_avail_only = ((query.get("availableOnly") or [""])[0] or "").strip().lower() in {"true", "1", "yes"}
+        if q_kind and q_kind != "all":
+            offers = [o for o in offers if str(o.get("computeKind", "")).lower() == q_kind]
+        if q_cap and q_cap != "all":
+            offers = [o for o in offers if str(o.get("capacityType", "")).lower() == q_cap]
+        if q_cloud and q_cloud != "any":
+            offers = [o for o in offers if str(o.get("cloud", "")).lower() == q_cloud]
+        if q_res and q_res != "global":
+            offers = [o for o in offers if str(o.get("residency", "")).lower() == q_res]
+        if q_sku:
+            offers = [o for o in offers if str(o.get("skuId", "")).lower() == q_sku]
+        if q_avail_only:
+            offers = [o for o in offers if o.get("availabilityState") == "available"]
+        resp_avail: dict[str, Any] = {
+            "asOf": _now_iso(),
+            "quoteTtlSeconds": 300,
+            "offers": offers,
+        }
+        if "sku_id" in query or "placement_zone" in query:
+            resp_avail["sku_id"] = (query.get("sku_id") or [""])[0]
+            resp_avail["placement_zone"] = (query.get("placement_zone") or ["global"])[0]
+            resp_avail["reserves_hardware"] = False
+            resp_avail["available"] = any(o.get("availabilityState") == "available" for o in offers)
+        return 200, resp_avail
+
+    if path == "/v1/compute/pods":
+        pmap = state.compute_pods.setdefault(org_id, {})
+        if method == "GET":
+            items = list(pmap.values())
+            q_status = ((query.get("status") or [""])[0] or "").strip().lower()
+            q_kind = ((query.get("computeKind") or [""])[0] or "").strip().lower()
+            q_cap = ((query.get("capacityType") or [""])[0] or "").strip().lower()
+            q_cloud = ((query.get("cloud") or [""])[0] or "").strip().lower()
+            q_region = ((query.get("region") or [""])[0] or "").strip().lower()
+            q_limit_raw = (query.get("limit") or [""])[0]
+            if q_status:
+                items = [p for p in items if str(p.get("status", "")).lower() == q_status]
+            if q_kind:
+                items = [p for p in items if str(p.get("computeKind", "")).lower() == q_kind]
+            if q_cap:
+                items = [p for p in items if str(p.get("capacityType", "")).lower() == q_cap]
+            if q_cloud and q_cloud != "any":
+                items = [p for p in items if str(p.get("cloud", "")).lower() == q_cloud]
+            if q_region:
+                items = [p for p in items if str(p.get("region", "")).lower() == q_region]
+            if q_limit_raw:
+                try:
+                    items = items[: max(0, int(q_limit_raw))]
+                except ValueError:
+                    return 422, {"detail": {"code": "INVALID_LIMIT", "message": "limit must be an integer."}}
+            return 200, {"pods": copy.deepcopy(items), "count": len(items), "hasMore": False, "nextCursor": None}
+        if method == "POST":
+            hit = state.check_idempotency(org_id=org_id, method=method, path=path, idem_key=idem_key, payload=body)
+            if hit is not None:
+                return hit
+            try:
+                req = CreateComputePodRequest.model_validate(body)
+            except ValueError as exc:
+                return 422, {"detail": {"code": "VALIDATION_ERROR", "message": str(exc)}}
+            matched_rate = 0.48
+            if req.compute_kind == "cpu":
+                matched_rate = 0.05
+            else:
+                sku_lower = (req.sku_id or "l4").lower()
+                for off in _local_compute_availability_offers():
+                    if (
+                        str(off.get("skuId", "")).lower() == sku_lower
+                        and off.get("availabilityState") == "available"
+                        and (req.capacity_type == "auto_cheapest" or off.get("capacityType") == req.capacity_type)
+                    ):
+                        if off.get("hourlyRateUsd") is not None:
+                            matched_rate = float(off["hourlyRateUsd"])
+                            break
+            if (
+                req.max_hourly_price_usd is not None
+                and req.capacity_type in {"spot", "auto_cheapest"}
+                and req.max_hourly_price_usd < matched_rate
+            ):
+                return 409, {
+                    "detail": {
+                        "code": "SPOT_PRICE_EXCEEDED_MAX_BID",
+                        "message": (
+                            f"Live Spot quote ${matched_rate:.2f}/hr exceeds maxHourlyPriceUsd "
+                            f"${req.max_hourly_price_usd:.2f}/hr."
+                        ),
+                    }
+                }
+            pod_id = f"cpod_local_{uuid.uuid4().hex[:10]}"
+            resolved_cloud = req.cloud if req.cloud and req.cloud != "any" else "gcp"
+            resolved_region = req.region if req.region and req.region != "auto" else "us-central1"
+            resolved_residency = req.residency or "us_only"
+            enriched_ports: list[dict[str, Any]] = []
+            for p_cfg in req.ports or []:
+                p_dict = p_cfg.model_dump(by_alias=True, exclude_none=True)
+                if p_cfg.protocol == "http":
+                    p_dict["url"] = f"https://{pod_id}-{p_cfg.port}.tunnels.{resolved_region}.example.fwdi.ai"
+                    p_dict["status"] = "active"
+                else:
+                    ext_port = state.allocate_edge_port()
+                    p_dict["host"] = _LOCAL_TCP_EDGE_IP
+                    p_dict["externalPort"] = ext_port
+                    p_dict["endpoint"] = f"{_LOCAL_TCP_EDGE_IP}:{ext_port}"
+                    p_dict["status"] = "active"
+                enriched_ports.append(p_dict)
+
+            ssh_host: str | None = None
+            ssh_port: int | None = None
+            ssh_endpoint: str | None = None
+            if req.ssh_enabled:
+                ssh_host = f"ssh.{resolved_region}.example.fwdi.ai"
+                ssh_port = state.allocate_edge_port()
+                ssh_endpoint = f"ssh://root@{ssh_host}:{ssh_port}"
+
+            now_ts = _now_iso()
+            pod_rec: dict[str, Any] = {
+                "id": pod_id,
+                "name": req.name or pod_id,
+                "organizationId": org_id,
+                "status": "running",
+                "image": req.image,
+                "imagePullSecretRef": req.image_pull_secret_ref,
+                "computeKind": req.compute_kind,
+                "skuId": req.sku_id,
+                "gpuCount": req.gpu_count,
+                "vcpus": req.vcpus,
+                "memoryGib": req.memory_gib,
+                "arch": req.arch,
+                "ephemeralDiskGib": req.ephemeral_disk_gib,
+                "capacityType": req.capacity_type,
+                "interruptionPolicy": req.interruption_policy,
+                "maxHourlyPriceUsd": req.max_hourly_price_usd,
+                "lockedHourlyRateUsd": matched_rate,
+                "allowFallbackToOnDemand": req.allow_fallback_to_on_demand,
+                "cloud": resolved_cloud,
+                "residency": resolved_residency,
+                "region": resolved_region,
+                "command": req.command,
+                "args": req.args,
+                "env": req.env,
+                "secretRefs": [s.model_dump(by_alias=True) for s in (req.secret_refs or [])],
+                "ports": enriched_ports,
+                "volumeMounts": [v.model_dump(by_alias=True) for v in (req.volume_mounts or [])],
+                "sshEnabled": req.ssh_enabled,
+                "sshAllowedCidrs": list(req.ssh_allowed_cidrs or []),
+                "sshHost": ssh_host,
+                "sshPort": ssh_port,
+                "sshEndpoint": ssh_endpoint,
+                "createdAt": now_ts,
+                "updatedAt": now_ts,
+            }
+            pod_rec = {k: v for k, v in pod_rec.items() if v is not None}
+            pmap[pod_id] = pod_rec
+            state.store_idempotency(
+                org_id=org_id,
+                method=method,
+                path=path,
+                idem_key=idem_key,
+                payload=body,
+                status=201,
+                body=pod_rec,
+            )
+            return 201, copy.deepcopy(pod_rec)
+
+    if path.startswith("/v1/compute/pods/"):
+        parts = path[len("/v1/compute/pods/") :].split("/")
+        pid = parts[0]
+        found_pod = state.compute_pods.get(org_id, {}).get(pid)
+        if found_pod is None:
+            return 404, {"detail": {"code": "COMPUTE_POD_NOT_FOUND", "message": f"Compute pod '{pid}' not found."}}
+        if len(parts) == 1 and method == "GET":
+            return 200, copy.deepcopy(found_pod)
+        if len(parts) == 1 and method == "DELETE":
+            removed_pod = state.compute_pods[org_id].pop(pid)
+            removed_pod["status"] = "terminated"
+            removed_pod["terminatedAt"] = _now_iso()
+            removed_pod["deleted"] = True
+            return 200, copy.deepcopy(removed_pod)
+        if len(parts) == 2 and parts[1] == "ports" and method == "GET":
+            return 200, {
+                "podId": pid,
+                "ports": copy.deepcopy(found_pod.get("ports") or []),
+                "sshEnabled": bool(found_pod.get("sshEnabled", False)),
+                "sshHost": found_pod.get("sshHost"),
+                "sshPort": found_pod.get("sshPort"),
+                "sshEndpoint": found_pod.get("sshEndpoint"),
+                "sshAllowedCidrs": list(found_pod.get("sshAllowedCidrs") or []),
+            }
+        if len(parts) == 2 and parts[1] == "exec" and method == "POST":
+            raw_cmd = body.get("command")
+            if isinstance(raw_cmd, list):
+                cmd_display = " ".join(str(tok) for tok in raw_cmd)
+            else:
+                cmd_display = str(raw_cmd or "")
+            if not cmd_display.strip():
+                return 422, {"detail": {"code": "INVALID_COMMAND", "message": "command must be non-empty."}}
+            return 200, {
+                "podId": pid,
+                "exitCode": 0,
+                "stdout": f"[local-emulator-pod:{pid}] {cmd_display}\n",
+                "stderr": "",
+                "durationMs": 12,
+            }
+        if len(parts) == 2 and parts[1] == "ssh-token" and method == "POST":
+            req_cidrs = body.get("allowedCidrs")
+            if req_cidrs is not None:
+                try:
+                    effective_cidrs = validate_cidr_allowlist(req_cidrs, field_name="allowedCidrs", allow_empty=False)
+                except ValueError as exc:
+                    return 422, {"detail": {"code": "INVALID_CIDR", "message": str(exc)}}
+            else:
+                pod_cidrs = found_pod.get("sshAllowedCidrs")
+                if not pod_cidrs:
+                    return 422, {
+                        "detail": {
+                            "code": "SSH_ALLOWLIST_REQUIRED",
+                            "message": "A non-empty CIDR allowlist is required to mint a Compute Pod SSH token.",
+                        }
+                    }
+                effective_cidrs = list(pod_cidrs)
+            ttl_sec = int(body.get("ttlSeconds") or 300)
+            if ttl_sec < 1:
+                return 422, {"detail": {"code": "INVALID_TTL", "message": "ttlSeconds must be >= 1."}}
+            region_name = str(found_pod.get("region") or "us-central1")
+            ssh_host = str(found_pod.get("sshHost") or f"ssh.{region_name}.example.fwdi.ai")
+            ssh_port = int(found_pod.get("sshPort") or state.allocate_edge_port())
+            found_pod["sshEnabled"] = True
+            found_pod["sshHost"] = ssh_host
+            found_pod["sshPort"] = ssh_port
+            found_pod["sshEndpoint"] = f"ssh://root@{ssh_host}:{ssh_port}"
+            found_pod["sshAllowedCidrs"] = effective_cidrs
+            return 200, {
+                "podId": pid,
+                "host": ssh_host,
+                "port": ssh_port,
+                "username": "root",
+                "endpoint": f"ssh://root@{ssh_host}:{ssh_port}",
+                "certificate": f"ssh-ed25519-cert-v01@openssh.com AAAALocalPodCert_{pid}",
+                "token": f"sshtok_pod_local_{uuid.uuid4().hex[:12]}",
+                "allowedCidrs": effective_cidrs,
+                "ttlSeconds": ttl_sec,
+                "expiresAt": _future_iso(ttl_sec),
+                "sshCommand": f"ssh -p {ssh_port} root@{ssh_host}",
+            }
+    return None
+
+
+def _dispatch_sandboxes(
+    state: _LocalForwardState,
+    *,
+    org_id: str,
+    path: str,
+    method: str,
+    body: dict[str, Any],
+) -> tuple[int, Any] | None:
+    if path == "/v1/sandboxes":
+        smap = state.sandboxes.setdefault(org_id, {})
+        if method == "GET":
+            return 200, {"sandboxes": list(smap.values())}
+        if method == "POST":
+            sid = f"sbx_local_{uuid.uuid4().hex[:10]}"
+            sbx_cidrs: list[str] | None = None
+            if "sshAllowedCidrs" in body and body["sshAllowedCidrs"] is not None:
+                try:
+                    sbx_cidrs = validate_cidr_allowlist(
+                        body["sshAllowedCidrs"], field_name="sshAllowedCidrs", allow_empty=False
+                    )
+                except ValueError as exc:
+                    return 422, {"detail": {"code": "INVALID_CIDR", "message": str(exc)}}
+            sbx_new: dict[str, Any] = {
+                "id": sid,
+                "name": body.get("name") or sid,
+                "status": "running",
+                "organizationId": org_id,
+            }
+            if sbx_cidrs is not None:
+                sbx_new["sshAllowedCidrs"] = sbx_cidrs
+            smap[sid] = sbx_new
+            return 201, sbx_new
+    if path.startswith("/v1/sandboxes/"):
+        parts = path[len("/v1/sandboxes/") :].split("/")
+        sid = parts[0]
+        found_sbx = state.sandboxes.get(org_id, {}).get(sid)
+        if found_sbx is None:
+            return 404, {"detail": "sandbox_not_found"}
+        if len(parts) == 1 and method == "GET":
+            return 200, found_sbx
+        if len(parts) == 1 and method == "DELETE":
+            del state.sandboxes[org_id][sid]
+            return 200, {"id": sid, "deleted": True}
+        if len(parts) == 2 and parts[1] == "exec" and method == "POST":
+            return 200, {
+                "sandboxId": sid,
+                "exitCode": 0,
+                "stdout": f"[local-emulator-sandbox] {body.get('command', '')}\n",
+                "stderr": "",
+            }
+        if len(parts) == 2 and parts[1] == "ssh-token" and method == "POST":
+            req_cidrs = body.get("allowedCidrs")
+            if req_cidrs is not None:
+                try:
+                    effective_cidrs = validate_cidr_allowlist(req_cidrs, field_name="allowedCidrs", allow_empty=False)
+                except ValueError as exc:
+                    return 422, {"detail": {"code": "INVALID_CIDR", "message": str(exc)}}
+            else:
+                existing_cidrs = found_sbx.get("sshAllowedCidrs")
+                if not existing_cidrs:
+                    return 422, {
+                        "detail": {
+                            "code": "SSH_ALLOWLIST_REQUIRED",
+                            "message": "A non-empty CIDR allowlist is required to mint a sandbox SSH token.",
+                        }
+                    }
+                effective_cidrs = list(existing_cidrs)
+            ttl_sec = int(body.get("ttlSeconds") or 300)
+            if ttl_sec < 1:
+                return 422, {"detail": {"code": "INVALID_TTL", "message": "ttlSeconds must be >= 1."}}
+            ssh_host = str(found_sbx.get("sshHost") or "ssh.us-central1.example.fwdi.ai")
+            ssh_port = int(found_sbx.get("sshPort") or state.allocate_edge_port())
+            found_sbx["sshHost"] = ssh_host
+            found_sbx["sshPort"] = ssh_port
+            found_sbx["sshEndpoint"] = f"ssh://root@{ssh_host}:{ssh_port}"
+            found_sbx["sshAllowedCidrs"] = effective_cidrs
+            return 200, {
+                "sandboxId": sid,
+                "host": ssh_host,
+                "port": ssh_port,
+                "username": "root",
+                "endpoint": f"ssh://root@{ssh_host}:{ssh_port}",
+                "sshEndpoint": f"ssh://root@{ssh_host}:{ssh_port}",
+                "certificate": f"ssh-ed25519-cert-v01@openssh.com AAAALocalSandboxCert_{sid}",
+                "token": f"sshtok_sbx_local_{uuid.uuid4().hex[:12]}",
+                "allowedCidrs": effective_cidrs,
+                "ttlSeconds": ttl_sec,
+                "expiresAt": _future_iso(ttl_sec),
+                "sshCommand": f"ssh -p {ssh_port} root@{ssh_host}",
             }
     return None
 
@@ -2047,6 +2582,182 @@ def _dispatch(
                 found_del["status"] = "revoked"
                 return 200, {"delegation": found_del}
 
+    # --- Own-Trainer RL Rollouts-as-a-Service (`ENG-10787`) ---
+    if path == "/v1/rl/rollouts/pool" and method == "GET":
+        model_q = (query.get("model", [""])[0] or "").strip() or "nemotron-3.5-bolt-e4b"
+        pool_q = (query.get("poolId", [""])[0] or query.get("pool_id", [""])[0] or "").strip() or "local-emulator-pool"
+        rl_pool_entry = state.rl_policy_state.get((org_id, pool_q, model_q))
+        active_pv = int(rl_pool_entry["policyVersion"]) if rl_pool_entry else 0
+        rev_id = str(rl_pool_entry["revisionId"]) if rl_pool_entry else f"rev_v{active_pv}"
+        rl_pool_engine = str(rl_pool_entry["engine"]) if rl_pool_entry else "vllm"
+        return 200, {
+            "configured": True,
+            "poolId": pool_q,
+            "model": model_q,
+            "activePolicyVersion": active_pv,
+            "revisionId": rev_id,
+            "engine": rl_pool_engine,
+        }
+    if path == "/v1/rl/rollouts" and method == "POST":
+        body_tenant = str(body.get("tenantId") or body.get("tenant_id") or "").strip()
+        if body_tenant and body_tenant != org_id:
+            return 403, {"detail": "tenant_id in request body does not match authenticated tenant"}
+        tasks_in = body.get("tasks")
+        if not isinstance(tasks_in, list) or not tasks_in:
+            return 422, {"detail": "tasks must be a non-empty list"}
+        raw_pv = body.get("policyVersion", body.get("policy_version", 0))
+        if isinstance(raw_pv, bool) or not isinstance(raw_pv, int) or raw_pv < 0:
+            return 422, {"detail": "policyVersion must be a non-negative integer"}
+        pv = int(raw_pv)
+        raw_lag = body.get("maxStalenessLag", body.get("max_staleness_lag", 1))
+        if isinstance(raw_lag, bool) or not isinstance(raw_lag, int) or raw_lag < 0:
+            return 422, {"detail": "maxStalenessLag must be a non-negative integer"}
+        max_lag = int(raw_lag)
+        block_net = body.get("blockNetwork", body.get("block_network", True))
+        if block_net is False:
+            return 422, {"detail": "blockNetwork=True is required for RL tool sandboxes"}
+        for idx_chk, item in enumerate(tasks_in):
+            if not isinstance(item, dict):
+                return 422, {"detail": f"tasks[{idx_chk}] must be a JSON object"}
+            raw_meta = item.get("metadata")
+            task_meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+            vref = str(task_meta.get("verifier_env_ref") or "").strip()
+            if not vref:
+                return 422, {
+                    "detail": (
+                        f"missing_real_verifier: task {item.get('taskId') or item.get('task_id')!r} "
+                        "requires a registered metadata.verifier_env_ref"
+                    )
+                }
+            raw_sib = item.get("siblingIndex", item.get("sibling_index", idx_chk))
+            if isinstance(raw_sib, bool) or not isinstance(raw_sib, int) or raw_sib < 0:
+                return 422, {"detail": f"tasks[{idx_chk}].siblingIndex must be a non-negative integer"}
+        model_id = str(body.get("model") or "nemotron-3.5-bolt-e4b")
+        pool_key = (
+            str(body.get("poolId") or body.get("pool_id") or "local-emulator-pool").strip() or "local-emulator-pool"
+        )
+        active_entry = state.rl_policy_state.get((org_id, pool_key, model_id))
+        active_pool_pv = int(active_entry["policyVersion"]) if active_entry else pv
+        if pv > active_pool_pv or (active_pool_pv - pv) > max_lag:
+            return 409, {"detail": f"Pinned policy_version={pv} violates bounded staleness (active={active_pool_pv})"}
+        rev_id = str(body.get("policyRevisionId") or body.get("policy_revision_id") or f"rev_v{pv}")
+        run_id = str(body.get("runId") or body.get("run_id") or "run_local")
+        sbx_rt = str(body.get("sandboxRuntime") or body.get("sandbox_runtime") or "gke_gvisor")
+        batch_id = f"rlb_{uuid.uuid4().hex[:12]}"
+        episodes: list[dict[str, Any]] = []
+        for idx, item in enumerate(tasks_in):
+            tid = str(item.get("taskId") or item.get("task_id") or f"task_{idx}")
+            gid = str(item.get("groupId") or item.get("group_id") or "g0")
+            sib = int(item.get("siblingIndex", item.get("sibling_index", idx)))
+            reward_val = 1.0 if (sib % 2 == 0) else 0.0
+            episodes.append(
+                {
+                    "episodeId": f"ep_{batch_id}_{idx}",
+                    "taskId": tid,
+                    "groupId": gid,
+                    "siblingIndex": sib,
+                    "policyRevisionId": rev_id,
+                    "policyVersion": pv,
+                    "stalenessLag": max(0, active_pool_pv - pv),
+                    "status": "completed",
+                    "reward": reward_val,
+                    "outputText": f"Simulated verified rollout output for {tid} (sibling={sib}).",
+                    "promptTokens": 32,
+                    "completionTokens": 16,
+                    "sandboxRuntime": sbx_rt,
+                    "sandboxReceipts": [
+                        {
+                            "sandboxId": f"sbx_{uuid.uuid4().hex[:8]}",
+                            "runtimeClass": sbx_rt,
+                            "networkBlocked": True,
+                            "exitCode": 0,
+                        }
+                    ],
+                }
+            )
+        receipt: dict[str, Any] = {
+            "batchId": batch_id,
+            "runId": run_id,
+            "tenantId": org_id,
+            "model": model_id,
+            "policyRevisionId": rev_id,
+            "policyVersion": pv,
+            "maxStalenessLag": max_lag,
+            "status": "completed",
+            "parquetPartitionUris": [f"file:///tmp/fwdi-local-rl/{org_id}/{batch_id}/part-000.parquet"],
+            "accounting": {
+                "requested": len(tasks_in),
+                "completed": len(episodes),
+                "failed": 0,
+                "droppedStale": 0,
+                "stalenessViolations": 0,
+                "billablePromptTokens": 32 * len(episodes),
+                "billableCompletionTokens": 16 * len(episodes),
+            },
+            "episodes": episodes,
+            "createdAt": _now_iso(),
+        }
+        receipt["receiptSha256"] = hashlib.sha256(
+            json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        state.rl_rollout_receipts.setdefault(org_id, {})[batch_id] = receipt
+        return 200, copy.deepcopy(receipt)
+    if path.startswith("/v1/rl/rollouts/") and path.endswith("/receipt") and method == "GET":
+        parts = path.strip("/").split("/")
+        if len(parts) == 5 and parts[3]:
+            bid = parts[3]
+            found_rcpt = state.rl_rollout_receipts.get(org_id, {}).get(bid)
+            if found_rcpt is None:
+                return 404, {"detail": "Rollout batch receipt not found"}
+            return 200, copy.deepcopy(found_rcpt)
+        return 422, {"detail": "Valid batch_id path parameter is required"}
+    if path.startswith("/v1/rl/policy-revisions/") and path.endswith("/sync") and method == "POST":
+        parts = path.strip("/").split("/")
+        if len(parts) != 5 or not parts[3]:
+            return 422, {"detail": "Valid revision_id path parameter is required"}
+        body_tenant = str(body.get("tenantId") or body.get("tenant_id") or "").strip()
+        if body_tenant and body_tenant != org_id:
+            return 403, {"detail": "tenant_id in request body does not match authenticated tenant"}
+        rid = parts[3]
+        weights_uri = str(body.get("weightsUri") or body.get("weights_uri") or "").strip()
+        if not weights_uri:
+            return 422, {"detail": "weightsUri is required for policy revision sync"}
+        raw_pv = body.get("policyVersion", body.get("policy_version"))
+        if isinstance(raw_pv, bool) or not isinstance(raw_pv, int) or raw_pv < 0:
+            return 422, {"detail": "policyVersion must be a non-negative integer"}
+        pv = int(raw_pv)
+        model_id = str(body.get("model") or "nemotron-3.5-bolt-e4b")
+        pool_key = (
+            str(body.get("poolId") or body.get("pool_id") or "local-emulator-pool").strip() or "local-emulator-pool"
+        )
+        engine = str(body.get("rolloutEngine") or body.get("rollout_engine") or "vllm").strip().lower()
+        if engine not in {"vllm", "sglang"}:
+            return 422, {"detail": "rolloutEngine must be 'vllm' or 'sglang'"}
+        transport = str(body.get("transport") or "object_store").strip() or "object_store"
+        state.rl_policy_state[(org_id, pool_key, model_id)] = {
+            "revisionId": rid,
+            "policyVersion": pv,
+            "engine": engine,
+        }
+        rev_sha = hashlib.sha256(f"{org_id}:{rid}:{weights_uri}:{pv}".encode()).hexdigest()
+        sync_resp: dict[str, Any] = {
+            "revisionId": rid,
+            "tenantId": org_id,
+            "runId": str(body.get("runId") or body.get("run_id") or "run_local"),
+            "model": model_id,
+            "policyVersion": pv,
+            "revisionSha256": rev_sha,
+            "transport": transport,
+            "status": "active",
+            "rolledBack": False,
+            "replicaAcks": [{"replica": pool_key, "status": "ok"}],
+            "syncedAt": _now_iso(),
+        }
+        sync_resp["receiptSha256"] = hashlib.sha256(
+            json.dumps(sync_resp, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        return 200, sync_resp
+
     # --- Phase 2: Model Factory Auto-Training, Artifacts & Traces Export ---
     if path == "/v1/traces:export-rollouts" and method == "POST":
         return 200, {
@@ -2274,39 +2985,23 @@ def _dispatch(
     if path == "/v1/training/async-rl/step" and method == "POST":
         return 200, {"runId": body.get("runId") or "arl_local_01", "status": "scored", "meanReward": 0.88}
 
+    # --- Compute Pods & Live Availability (ENG-10100 / RFC 4.1 & 4.2) ---
+    pods_handled = _dispatch_compute_pods(
+        state,
+        org_id=org_id,
+        path=path,
+        method=method,
+        query=query,
+        body=body,
+        idem_key=idem_key,
+    )
+    if pods_handled is not None:
+        return pods_handled
+
     # --- Sandboxes ---
-    if path == "/v1/sandboxes":
-        smap = state.sandboxes.setdefault(org_id, {})
-        if method == "GET":
-            return 200, {"sandboxes": list(smap.values())}
-        if method == "POST":
-            sid = f"sbx_local_{uuid.uuid4().hex[:10]}"
-            sbx_new: dict[str, Any] = {
-                "id": sid,
-                "name": body.get("name") or sid,
-                "status": "running",
-                "organizationId": org_id,
-            }
-            smap[sid] = sbx_new
-            return 201, sbx_new
-    if path.startswith("/v1/sandboxes/"):
-        parts = path[len("/v1/sandboxes/") :].split("/")
-        sid = parts[0]
-        found_sbx = state.sandboxes.get(org_id, {}).get(sid)
-        if found_sbx is None:
-            return 404, {"detail": "sandbox_not_found"}
-        if len(parts) == 1 and method == "GET":
-            return 200, found_sbx
-        if len(parts) == 1 and method == "DELETE":
-            del state.sandboxes[org_id][sid]
-            return 200, {"id": sid, "deleted": True}
-        if len(parts) == 2 and parts[1] == "exec" and method == "POST":
-            return 200, {
-                "sandboxId": sid,
-                "exitCode": 0,
-                "stdout": f"[local-emulator-sandbox] {body.get('command', '')}\n",
-                "stderr": "",
-            }
+    sbx_handled = _dispatch_sandboxes(state, org_id=org_id, path=path, method=method, body=body)
+    if sbx_handled is not None:
+        return sbx_handled
 
     return 404, {"detail": f"Route not implemented in LocalForwardServer: {method} {path}"}
 

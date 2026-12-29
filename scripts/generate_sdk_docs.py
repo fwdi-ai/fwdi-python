@@ -201,6 +201,8 @@ def generate_sdk_docs(out_dir: Path, *, check: bool = False) -> dict[str, Any]:
         "",
         *_render_class_section("ForwardClient", fwdi.ForwardClient),
         *_render_class_section("AsyncForwardClient", fwdi.AsyncForwardClient),
+        *_render_class_section("ComputePodsClient", fwdi.ComputePodsClient),
+        *_render_class_section("AsyncComputePodsClient", fwdi.AsyncComputePodsClient),
     ]
     rendered["client.mdx"] = "\n".join(client_lines)
 

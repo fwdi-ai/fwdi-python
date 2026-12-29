@@ -26,6 +26,7 @@ Prefer a single native binary with zero Python runtime? Install the Rust CLI via
 fwdi auth login --key "$FWDI_API_KEY"
 fwdi models list
 fwdi inference test --model "$GRID_MODEL_ID" --prompt "Summarize clause 4.2."
+fwdi pods availability --kind gpu --capacity spot --available-only
 ```
 
 ### 2. Validate locally at `$0` cloud burn (`fwdi local`)

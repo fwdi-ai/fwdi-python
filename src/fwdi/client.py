@@ -10,9 +10,12 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
+
+if TYPE_CHECKING:
+    from fwdi.compute_pods import AsyncComputePodsClient, ComputePodsClient
 
 from fwdi import _connection
 from fwdi._reimaginer_ops import (
@@ -42,6 +45,16 @@ from fwdi.cluster_ops import (
 )
 
 _SAFE_PARTNER_NODE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:@+~-]{0,255}$")
+
+
+def _encode_rl_path_id(value: str, *, field_name: str) -> str:
+    """Validate an RL path identifier (`batch_id` / `revision_id`) fail-closed against traversal."""
+    code = f"INVALID_{field_name.upper()}"
+    if not isinstance(value, str) or not value or not value.strip() or value != value.strip():
+        raise ValueError(f"{code}: {field_name} must be a non-empty string without surrounding whitespace.")
+    if ".." in value or not _SAFE_PARTNER_NODE_ID_RE.fullmatch(value):
+        raise ValueError(f"{code}: unsafe or invalid {field_name} {value!r}.")
+    return urllib.parse.quote(value, safe="")
 
 
 def _encode_partner_node_id(node_id: str) -> str:
@@ -291,6 +304,13 @@ class ForwardClient:
         from fwdi.secops import SecOpsClient
 
         return SecOpsClient(self._grid_client)
+
+    @property
+    def compute_pods(self) -> ComputePodsClient:
+        """Return a ``fwdi.compute_pods.ComputePodsClient`` sharing this client's Grid control-plane connection."""
+        from fwdi.compute_pods import ComputePodsClient
+
+        return ComputePodsClient(self._grid_client)
 
     def health(self) -> dict[str, str]:
         r = self._client.get("/health")
@@ -727,6 +747,27 @@ class ForwardClient:
             f"/v1/sandboxes/{sandbox_id}/tunnels",
             json=body,
         )
+        r.raise_for_status()
+        return r.json()
+
+    def create_sandbox_ssh_token(
+        self,
+        sandbox_id: str,
+        *,
+        allowed_cidrs: Sequence[str] | None = None,
+        public_key: str | None = None,
+        ttl_seconds: int = 300,
+    ) -> dict[str, Any]:
+        """Mint a short-lived SSH certificate and endpoint (`POST /v1/sandboxes/{sandbox_id}/ssh-token`)."""
+        from fwdi.compute_pods import _build_ssh_token_payload, validate_pod_resource_id
+
+        sid = validate_pod_resource_id(sandbox_id, field_name="sandbox_id")
+        payload = _build_ssh_token_payload(
+            allowed_cidrs=allowed_cidrs,
+            public_key=public_key,
+            ttl_seconds=ttl_seconds,
+        )
+        r = self._grid_client.post(f"/v1/sandboxes/{sid}/ssh-token", json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -3406,6 +3447,44 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    # --- Own-Trainer RL Rollouts-as-a-Service (`api.fwdi.ai`, ENG-10787) ---
+
+    def execute_rl_rollouts(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Execute a policy-pinned RL rollout batch (`POST /v1/rl/rollouts`) for an external trainer."""
+        r = self._client.post("/v1/rl/rollouts", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    def get_rl_rollout_receipt(self, batch_id: str) -> dict[str, Any]:
+        """Retrieve an immutable RL rollout batch receipt (`GET /v1/rl/rollouts/{batch_id}/receipt`)."""
+        safe_batch = _encode_rl_path_id(batch_id, field_name="batch_id")
+        r = self._client.get(f"/v1/rl/rollouts/{safe_batch}/receipt")
+        r.raise_for_status()
+        return r.json()
+
+    def get_rl_rollout_pool(
+        self,
+        *,
+        model: str | None = None,
+        pool_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Query the configured RL rollout pool status and active policy version (`GET /v1/rl/rollouts/pool`)."""
+        params: dict[str, str] = {}
+        if model:
+            params["model"] = model
+        if pool_id:
+            params["poolId"] = pool_id
+        r = self._client.get("/v1/rl/rollouts/pool", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def sync_rl_policy_revision(self, revision_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Sync a trained policy revision to the rollout pool (`POST /v1/rl/policy-revisions/{revision_id}/sync`)."""
+        safe_rev = _encode_rl_path_id(revision_id, field_name="revision_id")
+        r = self._client.post(f"/v1/rl/policy-revisions/{safe_rev}/sync", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
     # --- Phase 2: Compute Cluster Validation & Lifecycle Mutations (`FCLI-21b`) ---
 
     def create_cluster(
@@ -3449,13 +3528,20 @@ class ForwardClient:
         customer_reference: str,
         contract_reference: str | None = None,
         supersedes_run_id: str | None = None,
+        profile: str = "standard",
+        baseline_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"customer_reference": customer_reference}
+        payload: dict[str, Any] = {
+            "customer_reference": customer_reference,
+            "profile": profile,
+        }
         if contract_reference:
             payload["contract_reference"] = contract_reference
         if supersedes_run_id:
             payload["supersedes_run_id"] = supersedes_run_id
+        if baseline_id:
+            payload["baseline_id"] = baseline_id
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         r = self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs", json=payload, headers=headers)
         r.raise_for_status()
@@ -3517,6 +3603,190 @@ class ForwardClient:
 
     def cancel_cluster_validation_run(self, cluster_id: str, run_id: str) -> dict[str, Any]:
         r = self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_validation_attestation(self, cluster_id: str, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/attestation")
+        r.raise_for_status()
+        return r.json()
+
+    def verify_cluster_validation_attestation(
+        self, cluster_id: str, run_id: str, envelope: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        r = self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/attestation/verify",
+            json=dict(envelope),
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_attestation(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/attestation")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_health_check_catalog(self, cluster_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks/catalog")
+        r.raise_for_status()
+        return r.json()
+
+    def list_cluster_health_checks(
+        self,
+        cluster_id: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def create_cluster_health_check(
+        self,
+        cluster_id: str,
+        *,
+        check_type: str,
+        profile: str = "standard",
+        node_aliases: Sequence[str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        force: bool = False,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "checkType": check_type,
+            "profile": profile,
+            "nodeAliases": list(node_aliases) if node_aliases else [],
+            "params": dict(params) if params else {},
+            "force": force,
+        }
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/health-checks", json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_health_check(self, cluster_id: str, check_run_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_cluster_health_check_node_output(
+        self, cluster_id: str, check_run_id: str, node_alias: str
+    ) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/nodes/{node_alias}/output")
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_cluster_health_check(self, cluster_id: str, check_run_id: str) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    def export_cluster_health_check(self, cluster_id: str, check_run_id: str, *, export_format: str = "json") -> bytes:
+        r = self._grid_client.get(
+            f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/export",
+            params={"format": export_format},
+        )
+        r.raise_for_status()
+        return bytes(r.content)
+
+    def list_benchmark_baselines(self) -> dict[str, Any]:
+        r = self._grid_client.get("/v1/benchmarks/baselines")
+        r.raise_for_status()
+        return r.json()
+
+    def verify_benchmark_report(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post("/v1/benchmarks/verify", json=dict(payload))
+        r.raise_for_status()
+        return r.json()
+
+    def create_benchmark_run(self, payload: Mapping[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = self._grid_client.post("/v1/benchmarks/runs", json=dict(payload), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def list_benchmark_runs(
+        self,
+        *,
+        cluster_id: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if cluster_id:
+            params["cluster_id"] = cluster_id
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = self._grid_client.get("/v1/benchmarks/runs", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def get_benchmark_run(self, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/benchmarks/runs/{run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def get_benchmark_run_attestation(self, run_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/benchmarks/runs/{run_id}/attestation")
+        r.raise_for_status()
+        return r.json()
+
+    def verify_benchmark_run_attestation(self, run_id: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
+        r = self._grid_client.post(f"/v1/benchmarks/runs/{run_id}/attestation/verify", json=dict(envelope))
+        r.raise_for_status()
+        return r.json()
+
+    def list_reservations(
+        self,
+        *,
+        status: str | None = None,
+        region: str | None = None,
+        accelerator_type: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if status:
+            params["status"] = status
+        if region:
+            params["region"] = region
+        if accelerator_type:
+            params["accelerator_type"] = accelerator_type
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = self._grid_client.get("/v1/reservations", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    def get_reservation(self, reservation_id: str) -> dict[str, Any]:
+        r = self._grid_client.get(f"/v1/reservations/{reservation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def check_reservation_capacity(
+        self,
+        reservation_id: str,
+        *,
+        gpu_count: int,
+        accelerator_type: str | None = None,
+        region: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"gpuCount": gpu_count}
+        if accelerator_type:
+            payload["acceleratorType"] = accelerator_type
+        if region:
+            payload["region"] = region
+        r = self._grid_client.post(f"/v1/reservations/{reservation_id}/check", json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -4213,6 +4483,13 @@ class AsyncForwardClient:
         from fwdi.secops import AsyncSecOpsClient
 
         return AsyncSecOpsClient(self._grid_client)
+
+    @property
+    def compute_pods(self) -> AsyncComputePodsClient:
+        """Return an ``AsyncComputePodsClient`` sharing this client's Grid control-plane connection."""
+        from fwdi.compute_pods import AsyncComputePodsClient
+
+        return AsyncComputePodsClient(self._grid_client)
 
     async def health(self) -> dict[str, str]:
         r = await self._client.get("/health")
@@ -5475,6 +5752,42 @@ class AsyncForwardClient:
         r.raise_for_status()
         return r.json()
 
+    async def execute_rl_rollouts(self, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Execute a policy-pinned RL rollout batch (`POST /v1/rl/rollouts`) for an external trainer."""
+        r = await self._client.post("/v1/rl/rollouts", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
+    async def get_rl_rollout_receipt(self, batch_id: str) -> dict[str, Any]:
+        """Retrieve an immutable RL rollout batch receipt (`GET /v1/rl/rollouts/{batch_id}/receipt`)."""
+        safe_batch = _encode_rl_path_id(batch_id, field_name="batch_id")
+        r = await self._client.get(f"/v1/rl/rollouts/{safe_batch}/receipt")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_rl_rollout_pool(
+        self,
+        *,
+        model: str | None = None,
+        pool_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Query the configured RL rollout pool status and active policy version (`GET /v1/rl/rollouts/pool`)."""
+        params: dict[str, str] = {}
+        if model:
+            params["model"] = model
+        if pool_id:
+            params["poolId"] = pool_id
+        r = await self._client.get("/v1/rl/rollouts/pool", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    async def sync_rl_policy_revision(self, revision_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+        """Sync a trained policy revision to the rollout pool (`POST /v1/rl/policy-revisions/{revision_id}/sync`)."""
+        safe_rev = _encode_rl_path_id(revision_id, field_name="revision_id")
+        r = await self._client.post(f"/v1/rl/policy-revisions/{safe_rev}/sync", json=dict(spec))
+        r.raise_for_status()
+        return r.json()
+
     async def create_cluster(
         self,
         spec: Mapping[str, Any],
@@ -5521,13 +5834,20 @@ class AsyncForwardClient:
         customer_reference: str,
         contract_reference: str | None = None,
         supersedes_run_id: str | None = None,
+        profile: str = "standard",
+        baseline_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"customer_reference": customer_reference}
+        payload: dict[str, Any] = {
+            "customer_reference": customer_reference,
+            "profile": profile,
+        }
         if contract_reference:
             payload["contract_reference"] = contract_reference
         if supersedes_run_id:
             payload["supersedes_run_id"] = supersedes_run_id
+        if baseline_id:
+            payload["baseline_id"] = baseline_id
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs", json=payload, headers=headers)
         r.raise_for_status()
@@ -5589,6 +5909,196 @@ class AsyncForwardClient:
 
     async def cancel_cluster_validation_run(self, cluster_id: str, run_id: str) -> dict[str, Any]:
         r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_validation_attestation(self, cluster_id: str, run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/attestation")
+        r.raise_for_status()
+        return r.json()
+
+    async def verify_cluster_validation_attestation(
+        self, cluster_id: str, run_id: str, envelope: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        r = await self._grid_client.post(
+            f"/v1/clusters/{cluster_id}/validation-runs/{run_id}/attestation/verify",
+            json=dict(envelope),
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_attestation(self, cluster_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/attestation")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_health_check_catalog(self, cluster_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks/catalog")
+        r.raise_for_status()
+        return r.json()
+
+    async def list_cluster_health_checks(
+        self,
+        cluster_id: str,
+        *,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    async def create_cluster_health_check(
+        self,
+        cluster_id: str,
+        *,
+        check_type: str,
+        profile: str = "standard",
+        node_aliases: Sequence[str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        force: bool = False,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "checkType": check_type,
+            "profile": profile,
+            "nodeAliases": list(node_aliases) if node_aliases else [],
+            "params": dict(params) if params else {},
+            "force": force,
+        }
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/health-checks", json=payload, headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_health_check(self, cluster_id: str, check_run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_cluster_health_check_node_output(
+        self, cluster_id: str, check_run_id: str, node_alias: str
+    ) -> dict[str, Any]:
+        r = await self._grid_client.get(
+            f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/nodes/{node_alias}/output"
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def cancel_cluster_health_check(self, cluster_id: str, check_run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/cancel")
+        r.raise_for_status()
+        return r.json()
+
+    async def export_cluster_health_check(
+        self, cluster_id: str, check_run_id: str, *, export_format: str = "json"
+    ) -> bytes:
+        r = await self._grid_client.get(
+            f"/v1/clusters/{cluster_id}/health-checks/{check_run_id}/export",
+            params={"format": export_format},
+        )
+        r.raise_for_status()
+        return bytes(r.content)
+
+    async def list_benchmark_baselines(self) -> dict[str, Any]:
+        r = await self._grid_client.get("/v1/benchmarks/baselines")
+        r.raise_for_status()
+        return r.json()
+
+    async def verify_benchmark_report(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post("/v1/benchmarks/verify", json=dict(payload))
+        r.raise_for_status()
+        return r.json()
+
+    async def create_benchmark_run(
+        self, payload: Mapping[str, Any], *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        r = await self._grid_client.post("/v1/benchmarks/runs", json=dict(payload), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    async def list_benchmark_runs(
+        self,
+        *,
+        cluster_id: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if cluster_id:
+            params["cluster_id"] = cluster_id
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = await self._grid_client.get("/v1/benchmarks/runs", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_benchmark_run(self, run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/benchmarks/runs/{run_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def get_benchmark_run_attestation(self, run_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/benchmarks/runs/{run_id}/attestation")
+        r.raise_for_status()
+        return r.json()
+
+    async def verify_benchmark_run_attestation(self, run_id: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._grid_client.post(f"/v1/benchmarks/runs/{run_id}/attestation/verify", json=dict(envelope))
+        r.raise_for_status()
+        return r.json()
+
+    async def list_reservations(
+        self,
+        *,
+        status: str | None = None,
+        region: str | None = None,
+        accelerator_type: str | None = None,
+        limit: int | None = None,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if status:
+            params["status"] = status
+        if region:
+            params["region"] = region
+        if accelerator_type:
+            params["accelerator_type"] = accelerator_type
+        if limit is not None:
+            params["limit"] = limit
+        if after:
+            params["after"] = after
+        r = await self._grid_client.get("/v1/reservations", params=params or None)
+        r.raise_for_status()
+        return r.json()
+
+    async def get_reservation(self, reservation_id: str) -> dict[str, Any]:
+        r = await self._grid_client.get(f"/v1/reservations/{reservation_id}")
+        r.raise_for_status()
+        return r.json()
+
+    async def check_reservation_capacity(
+        self,
+        reservation_id: str,
+        *,
+        gpu_count: int,
+        accelerator_type: str | None = None,
+        region: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"gpuCount": gpu_count}
+        if accelerator_type:
+            payload["acceleratorType"] = accelerator_type
+        if region:
+            payload["region"] = region
+        r = await self._grid_client.post(f"/v1/reservations/{reservation_id}/check", json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -6462,6 +6972,27 @@ class AsyncForwardClient:
             f"/v1/sandboxes/{sandbox_id}/tunnels",
             json=body,
         )
+        r.raise_for_status()
+        return r.json()
+
+    async def create_sandbox_ssh_token(
+        self,
+        sandbox_id: str,
+        *,
+        allowed_cidrs: Sequence[str] | None = None,
+        public_key: str | None = None,
+        ttl_seconds: int = 300,
+    ) -> dict[str, Any]:
+        """Mint a short-lived SSH certificate and endpoint (`POST /v1/sandboxes/{sandbox_id}/ssh-token`)."""
+        from fwdi.compute_pods import _build_ssh_token_payload, validate_pod_resource_id
+
+        sid = validate_pod_resource_id(sandbox_id, field_name="sandbox_id")
+        payload = _build_ssh_token_payload(
+            allowed_cidrs=allowed_cidrs,
+            public_key=public_key,
+            ttl_seconds=ttl_seconds,
+        )
+        r = await self._grid_client.post(f"/v1/sandboxes/{sid}/ssh-token", json=payload)
         r.raise_for_status()
         return r.json()
 
@@ -7940,3 +8471,7 @@ class AsyncForwardClient:
 
     async def __aexit__(self, *args: object) -> None:
         await self.aclose()
+
+
+FwdiClient = ForwardClient
+AsyncFwdiClient = AsyncForwardClient
