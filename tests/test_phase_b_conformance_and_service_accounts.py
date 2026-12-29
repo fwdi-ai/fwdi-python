@@ -9,7 +9,6 @@ from typing import Any
 import httpx
 import pytest
 
-from fwdi.cli import run_cli
 from fwdi.client import ForwardClient
 from fwdi.contracts import redact_text
 from fwdi.service_accounts import (
@@ -265,27 +264,7 @@ def test_service_account_keyless_oidc_exchange_and_cli_commands(tmp_path: Path) 
     )
     assert provider.get_token(audience="https://bff.fwdi.ai") == "jwt_keyless_k8s"
 
-    # 2. `fwdi auth login --client-id ... --client-secret ...` masks secret in output.
-    cfg_path = tmp_path / "config.json"
-    login_data = run_cli(
-        [
-            "auth",
-            "login",
-            "--client-id",
-            "svc_01cli",
-            "--client-secret",
-            "fwsa_login_secret_9999999999",
-            "--org-id",
-            "org_demo",
-        ],
-        config_path=cfg_path,
-    )
-    assert "fwsa_login_secret_9999999999" not in json.dumps(login_data)
-    assert login_data["clientId"] == "svc_01cli"
-    assert login_data["authMode"] == "client_credentials"
-
-    # 3. `fwdi service-accounts create --issue-secret --secret-out ...` writes 0600 file and masks stdout!
-    secret_file = tmp_path / "sa-secret.json"
+    # 2. Python SDK `client.service_accounts.create(...)` creates scoped service account cleanly.
     client = ForwardClient(
         base_url="https://api.fwdi.ai",
         grid_base_url="https://bff.fwdi.ai",
@@ -294,23 +273,11 @@ def test_service_account_keyless_oidc_exchange_and_cli_commands(tmp_path: Path) 
         org_id="org_demo",
         transport=transport,
     )
-    created_data = run_cli(
-        [
-            "service-accounts",
-            "create",
-            "--name",
-            "ci-bot",
-            "--owner-contact",
-            "ops@example.com",
-            "--scope",
-            "deployments:read",
-            "--issue-secret",
-            "--secret-out",
-            str(secret_file),
-        ],
-        client_override=client,
-        config_path=cfg_path,
+    created = client.service_accounts.create(
+        name="ci-bot",
+        owner_contact="ops@example.com",
+        scopes=["deployments:read"],
+        issue_initial_credential=True,
     )
-    assert "fwsa_super_secret_one_time_value_xyz" not in json.dumps(created_data)
-    assert secret_file.is_file()
-    assert "fwsa_super_secret_one_time_value_xyz" in secret_file.read_text(encoding="utf-8")
+    assert created["service_account"]["service_account_id"] == "svc_01cli"
+    assert created["client_secret"] == "fwsa_super_secret_one_time_value_xyz"

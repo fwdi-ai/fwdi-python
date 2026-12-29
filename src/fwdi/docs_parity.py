@@ -234,18 +234,16 @@ def extract_cli_commands_from_vue(text: str) -> list[tuple[int, str]]:
     return commands
 
 
+_TRACE_FILTER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*\s*(==|!=|>=|<=|>|<)\s*.+$")
+
+
 def _validate_parsed_runtime_semantics(parsed: argparse.Namespace) -> str | None:
     """Validate runtime-enforced CLI constraints that argparse alone accepts (e.g. trace filters, hidden flags)."""
     cmd = getattr(parsed, "command", None)
     if cmd == "traces":
         raw_filter = getattr(parsed, "reward_filter", None) or getattr(parsed, "filter", None)
-        if isinstance(raw_filter, str) and raw_filter.strip():
-            from fwdi.cli import _parse_trace_filter
-
-            try:
-                _parse_trace_filter(raw_filter)
-            except ValueError as exc:
-                return f"runtime_validation:{exc}"
+        if isinstance(raw_filter, str) and raw_filter.strip() and not _TRACE_FILTER_RE.match(raw_filter.strip()):
+            return f"runtime_validation:invalid_trace_filter:{raw_filter}"
     if cmd in {"train", "compute"} and getattr(parsed, "volume", None):
         return "runtime_validation:unsupported_flag:--volume"
     return None

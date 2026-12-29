@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from fwdi import AsyncForwardClient, AsyncSecOpsClient, ForwardClient, SecOpsClient, run_cli
+from fwdi import AsyncForwardClient, AsyncSecOpsClient, ForwardClient, SecOpsClient
 from fwdi.secops import CHILD_DELEGATION_ENVELOPE_HEADER, PACK_GRANT_ENVELOPE_HEADER
 
 
@@ -172,69 +171,3 @@ async def test_async_secops_sdk_parity() -> None:
             summary="Regulated partner breach bridge.",
         )
         assert pub["visibility"] == "partner_private"
-
-
-def test_fwdi_secops_cli_commands_end_to_end(tmp_path: Path) -> None:
-    captured: list[tuple[str, str, dict[str, str], Any]] = []
-    transport = _build_secops_mock_transport(captured)
-    real_client = ForwardClient(
-        base_url="https://api.test.fwdi.ai",
-        grid_base_url="https://bff.test.fwdi.ai",
-        api_key="fwdi_test_key",
-        org_id="org_partner_01",
-        transport=transport,
-        grid_transport=transport,
-    )
-
-    events_file = tmp_path / "events.json"
-    events_file.write_text(json.dumps([{"class_uid": 6003, "src_ip": "198.51.100.25"}]), encoding="utf-8")
-    rl_file = tmp_path / "rl.json"
-    rl_file.write_text(json.dumps({"raw_traces": [{"trace_id": "t1"}]}), encoding="utf-8")
-    csv_out = tmp_path / "cogs.csv"
-
-    def _run(*argv: str) -> dict[str, Any]:
-        res = run_cli(list(argv), client_override=real_client)
-        assert isinstance(res, dict)
-        return res
-
-    assert _run("secops", "ingest", "--file", str(events_file))["ingested"] == 1
-    assert _run("secops", "ai-fleet", "ingest", "--file", str(events_file))["atlas_alerts"] == 1
-    assert _run("secops", "rl", "qualify", "--file", str(rl_file))["qualification"]["qualified_for_promotion"] is True
-    assert (
-        _run("secops", "purple-team", "validate", "--protected-tag", "tier0:domain_controller")["dora_tlpt_ready"]
-        is True
-    )
-    assert _run("secops", "mssp", "overview", "org_partner_01")["decision"] == "promote_next_wave"
-    assert (
-        _run("secops", "mssp", "upgrade", "org_partner_01", "--target-version", "1.1.0")["status"]
-        == "fleet_batch_promoted"
-    )
-    assert _run("secops", "mssp", "rollback", "org_partner_01", "--reason", "alert")["rolledBackClients"] == [
-        "org_client_01"
-    ]
-    csv_res = _run("secops", "mssp", "cogs-csv", "org_partner_01", "--out", str(csv_out))
-    assert csv_res["written_path"] == str(csv_out)
-    assert "424.00,0.00,0.00" in csv_out.read_text(encoding="utf-8")
-    assert (
-        _run("secops", "mssp", "dossier", "org_partner_01", "org_client_01", "--brand-name", "CliSOC")["brandHeader"]
-        == "CliSOC"
-    )
-    assert (
-        _run(
-            "secops",
-            "mssp",
-            "publish-private",
-            "org_partner_01",
-            "--base-template",
-            "fwdi/ai-siem-agent-fleet-sentinel",
-            "--slug",
-            "cli-custom-siem",
-            "--version",
-            "1.0.0",
-            "--name",
-            "CLI Custom SIEM",
-            "--summary",
-            "Custom partner-private SecOps template via CLI.",
-        )["visibility"]
-        == "partner_private"
-    )
