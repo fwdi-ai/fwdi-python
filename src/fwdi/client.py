@@ -330,6 +330,12 @@ class ForwardClient:
         r.raise_for_status()
         return r.json()
 
+    def messages(self, **kwargs: Any) -> dict[str, Any]:
+        """Invoke Anthropic Messages API compatible Serverless Inference (`POST /v1/messages`)."""
+        r = self._client.post("/v1/messages", json=kwargs)
+        r.raise_for_status()
+        return r.json()
+
     def submit_sft_job(self, spec: dict[str, Any]) -> dict[str, Any]:
         r = self._grid_client.post("/v1/training/sft", json=spec)
         r.raise_for_status()
@@ -4506,6 +4512,12 @@ class AsyncForwardClient:
 
     async def chat_completions(self, **kwargs: Any) -> dict[str, Any]:
         r = await self._client.post("/v1/chat/completions", json=kwargs)
+        r.raise_for_status()
+        return r.json()
+
+    async def messages(self, **kwargs: Any) -> dict[str, Any]:
+        """Invoke Anthropic Messages API compatible Serverless Inference (`POST /v1/messages`)."""
+        r = await self._client.post("/v1/messages", json=kwargs)
         r.raise_for_status()
         return r.json()
 
