@@ -77,9 +77,11 @@ def run_pytorch_allreduce_probe(
     measure_iters: int = 10,
 ) -> PyTorchCollectivePoint:
     """Run an optional `torch.distributed` NCCL `all_reduce` sweep when PyTorch + CUDA are present."""
+    import importlib
+
     try:
-        import torch
-        import torch.distributed as dist
+        torch: Any = importlib.import_module("torch")
+        dist: Any = importlib.import_module("torch.distributed")
     except ImportError as exc:
         raise RuntimeError(
             "PyTorch harness requested but `torch` is not installed in this Python environment. "
