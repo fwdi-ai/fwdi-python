@@ -1,4 +1,4 @@
-"""Generated sync SDK operations (590 canonical actions) — DO NOT EDIT BY HAND."""
+"""Generated sync SDK operations (592 canonical actions) — DO NOT EDIT BY HAND."""
 
 from __future__ import annotations
 
@@ -951,6 +951,24 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_get_agent_permissions(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/permissions` — Get Agent Permissions"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/agents/permissions", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_get_agent_run(
         self,
         run_id: str,
@@ -1190,6 +1208,30 @@ class GeneratedSyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request(
             "GET", f"/v1/agents/apps/{_enc_slug}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_grid_hosted_app_run(
+        self,
+        slug: str,
+        run_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/apps/{slug}/runs/{run_id}` — Get Grid Hosted App Run"""
+        _enc_slug = quote(str(slug), safe="")
+        _enc_run_id = quote(str(run_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", f"/v1/agents/apps/{_enc_slug}/runs/{_enc_run_id}", params=params, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
