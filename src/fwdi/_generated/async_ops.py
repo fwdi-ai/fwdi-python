@@ -1,4 +1,4 @@
-"""Generated async SDK operations (568 canonical actions) — DO NOT EDIT BY HAND."""
+"""Generated async SDK operations (590 canonical actions) — DO NOT EDIT BY HAND."""
 
 from __future__ import annotations
 
@@ -2132,6 +2132,411 @@ class GeneratedAsyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = await self._grid_client.request(
             "POST", f"/v1/agents/traces/{_enc_trace_id}/correct", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_delete_private_pack(
+        self,
+        pack_name: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`DELETE /v1/agents/packs/private/{pack_name}` — Proxy Delete Private Pack"""
+        _enc_pack_name = quote(str(pack_name), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "DELETE", f"/v1/agents/packs/private/{_enc_pack_name}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_get_private_pack(
+        self,
+        pack_name: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/packs/private/{pack_name}` — Proxy Get Private Pack"""
+        _enc_pack_name = quote(str(pack_name), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/agents/packs/private/{_enc_pack_name}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_list_private_packs(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/packs/private` — Proxy List Private Packs"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", "/v1/agents/packs/private", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_publish_private_pack(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/packs/private` — Proxy Publish Private Pack"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", "/v1/agents/packs/private", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_resume_dual_ir_run_stream(
+        self,
+        run_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/workflows/runs/{run_id}/stream` — Proxy Resume Dual Ir Run Stream"""
+        _enc_run_id = quote(str(run_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/agents/workflows/runs/{_enc_run_id}/stream", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_a2a_task(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/runtime/a2a/tasks` — Proxy Runtime A2A Task"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", "/v1/agents/runtime/a2a/tasks", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_agent_card(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/runtime/.well-known/agent.json` — Proxy Runtime Agent Card"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", "/v1/agents/runtime/.well-known/agent.json", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_create_thread(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/runtime/threads` — Proxy Runtime Create Thread"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", "/v1/agents/runtime/threads", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_create_thread_run(
+        self,
+        thread_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/runtime/threads/{thread_id}/runs` — Proxy Runtime Create Thread Run"""
+        _enc_thread_id = quote(str(thread_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/agents/runtime/threads/{_enc_thread_id}/runs",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_get_thread(
+        self,
+        thread_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/runtime/threads/{thread_id}` — Proxy Runtime Get Thread"""
+        _enc_thread_id = quote(str(thread_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/agents/runtime/threads/{_enc_thread_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_list_assistants(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/runtime/assistants` — Proxy Runtime List Assistants"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", "/v1/agents/runtime/assistants", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_mcp_call(
+        self,
+        tool_name: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/runtime/mcp/tools/{tool_name}:call` — Proxy Runtime Mcp Call"""
+        _enc_tool_name = quote(str(tool_name), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/agents/runtime/mcp/tools/{_enc_tool_name}:call",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_mcp_tools(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/runtime/mcp/tools` — Proxy Runtime Mcp Tools"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", "/v1/agents/runtime/mcp/tools", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_responses(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/runtime/responses` — Proxy Runtime Responses"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", "/v1/agents/runtime/responses", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_resume_run_stream(
+        self,
+        run_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/agents/runtime/runs/{run_id}/events/stream` — Proxy Runtime Resume Run Stream"""
+        _enc_run_id = quote(str(run_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/agents/runtime/runs/{_enc_run_id}/events/stream", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_runtime_stream_thread_run(
+        self,
+        thread_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/runtime/threads/{thread_id}/runs/stream` — Proxy Runtime Stream Thread Run"""
+        _enc_thread_id = quote(str(thread_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/agents/runtime/threads/{_enc_thread_id}/runs/stream",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_stream_agent_bundle(
+        self,
+        agent_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/bundles/{agent_id}:stream` — Proxy Stream Agent Bundle"""
+        _enc_agent_id = quote(str(agent_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", f"/v1/agents/bundles/{_enc_agent_id}:stream", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_proxy_stream_workflow_graph(
+        self,
+        workflow_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/agents/workflows/{workflow_id}:stream` — Proxy Stream Workflow Graph"""
+        _enc_workflow_id = quote(str(workflow_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/agents/workflows/{_enc_workflow_id}:stream",
+            params=params,
+            json=body,
+            headers=req_headers or None,
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -6212,6 +6617,48 @@ class GeneratedAsyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = await self._grid_client.request(
             "GET", f"/v1/compute/pods/{_enc_pod_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_get_compute_pod_logs(
+        self,
+        pod_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/pods/{pod_id}/logs` — Get Compute Pod Logs"""
+        _enc_pod_id = quote(str(pod_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/compute/pods/{_enc_pod_id}/logs", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_get_omni_scheduler_runtime_status(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/scheduler/runtime-status` — Get Omni Scheduler Runtime Status"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", "/v1/scheduler/runtime-status", params=params, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -12059,6 +12506,24 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_create_anthropic_message(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/messages` — Anthropic Messages"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._client.request("POST", "/v1/messages", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_create_api_key(
         self,
         *,
@@ -12313,6 +12778,26 @@ class GeneratedAsyncOperationsMixin:
         if idempotency_key:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = await self._grid_client.request("GET", "/health", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_get_omni_router_runtime_status(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/router/runtime-status` — Get Omni Router Runtime Status"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._client.request(
+            "GET", "/v1/router/runtime-status", params=params, headers=req_headers or None
+        )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
             return {}

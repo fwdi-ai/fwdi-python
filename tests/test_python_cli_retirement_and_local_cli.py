@@ -14,12 +14,12 @@ from fwdi.cli import find_native_rust_fwdi_binary
 from fwdi.local_cli import main as local_cli_main
 
 
-def test_python_sdk_exports_all_568_generated_operations_after_cli_retirement() -> None:
+def test_python_sdk_exports_all_generated_operations_after_cli_retirement() -> None:
     assert __version__ == "0.11.0"
     sync_ops = [name for name in dir(ForwardClient) if name.startswith("op_")]
     async_ops = [name for name in dir(AsyncForwardClient) if name.startswith("op_")]
-    assert len(sync_ops) == 568
-    assert len(async_ops) == 568
+    assert len(sync_ops) == 590
+    assert len(async_ops) == 590
 
 
 def test_launcher_shim_version_and_missing_rust_binary_guidance(
