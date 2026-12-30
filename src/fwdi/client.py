@@ -197,12 +197,27 @@ class ForwardClient(GeneratedSyncOperationsMixin):
         auth_transport: httpx.BaseTransport | None = None,
         act_for_org: str | None = None,
         action_request_id: str | None = None,
+        home_region: str | None = None,
+        endpoint_region: str | None = None,
+        target_region: str | None = None,
+        placement_zone: str | None = None,
     ) -> None:
         from fwdi.service_accounts import ServiceAccountTokenProvider, default_auth_url
 
-        self.base_url = _connection.api_base(base_url)
-        self.grid_base_url = _connection.control_plane(self.base_url, grid_base_url)
+        self.base_url, self.grid_base_url, self._target_region = _connection.resolve_client_endpoints(
+            base_url=base_url,
+            grid_base_url=grid_base_url,
+            auth_url=auth_url,
+            home_region=home_region,
+            endpoint_region=endpoint_region,
+            target_region=target_region,
+            placement_zone=placement_zone,
+        )
         self.auth_url = (auth_url or default_auth_url(self.base_url)).rstrip("/")
+        self._last_residency_headers: dict[str, str | None] = {
+            "execution_region": None,
+            "residency_mode": None,
+        }
         api_key = _connection.api_credential(api_key)
         org_id = _connection.organization(org_id)
         resolved_client_id = (client_id if client_id is not None else _connection.env_value("FWDI_CLIENT_ID")) or ""
@@ -225,10 +240,18 @@ class ForwardClient(GeneratedSyncOperationsMixin):
             )
         self._token_provider = resolved_provider
         self._auth_transport = auth_transport or transport
-        headers = _connection.headers("" if resolved_provider is not None else api_key, org_id)
+        headers = _connection.headers(
+            "" if resolved_provider is not None else api_key,
+            org_id,
+            target_region=self._target_region,
+        )
         grid_credential = _connection.grid_credential(grid_token, api_key)
         self._grid_credential = grid_credential
-        grid_headers = _connection.headers("" if resolved_provider is not None else grid_credential, org_id)
+        grid_headers = _connection.headers(
+            "" if resolved_provider is not None else grid_credential,
+            org_id,
+            target_region=self._target_region,
+        )
         api_auth = (
             _AudienceBearerAuth(resolved_provider, audience=self.base_url) if resolved_provider is not None else None
         )
@@ -237,12 +260,23 @@ class ForwardClient(GeneratedSyncOperationsMixin):
             if resolved_provider is not None
             else None
         )
+
+        def _capture_residency(response: httpx.Response) -> None:
+            exec_reg = response.headers.get(_connection.EXECUTION_REGION_HEADER)
+            res_mode = response.headers.get(_connection.RESIDENCY_MODE_HEADER)
+            if exec_reg or res_mode:
+                self._last_residency_headers = {
+                    "execution_region": exec_reg,
+                    "residency_mode": res_mode,
+                }
+
         self._client = httpx.Client(
             base_url=self.base_url,
             headers=headers,
             auth=api_auth,
             timeout=timeout,
             transport=transport,
+            event_hooks={"response": [_capture_residency]},
         )
         self._api_key = api_key
         self._org_id = org_id
@@ -252,8 +286,19 @@ class ForwardClient(GeneratedSyncOperationsMixin):
             auth=grid_auth,
             timeout=timeout,
             transport=grid_transport if grid_transport is not None else transport,
+            event_hooks={"response": [_capture_residency]},
         )
         self.set_acting_for(act_for_org, action_request_id=action_request_id)
+
+    @property
+    def target_region(self) -> str | None:
+        """Explicit `X-Fwdi-Target-Region` override configured on this client (`ENG-11160`)."""
+        return self._target_region
+
+    @property
+    def last_residency_headers(self) -> dict[str, str | None]:
+        """Last observed `X-Fwdi-Execution-Region` and `X-Fwdi-Residency-Mode` response headers (`ENG-11160`)."""
+        return dict(self._last_residency_headers)
 
     def set_acting_for(
         self,
@@ -4374,12 +4419,27 @@ class AsyncForwardClient(GeneratedAsyncOperationsMixin):
         auth_transport: httpx.AsyncBaseTransport | None = None,
         act_for_org: str | None = None,
         action_request_id: str | None = None,
+        home_region: str | None = None,
+        endpoint_region: str | None = None,
+        target_region: str | None = None,
+        placement_zone: str | None = None,
     ) -> None:
         from fwdi.service_accounts import AsyncServiceAccountTokenProvider, default_auth_url
 
-        self.base_url = _connection.api_base(base_url)
-        self.grid_base_url = _connection.control_plane(self.base_url, grid_base_url)
+        self.base_url, self.grid_base_url, self._target_region = _connection.resolve_client_endpoints(
+            base_url=base_url,
+            grid_base_url=grid_base_url,
+            auth_url=auth_url,
+            home_region=home_region,
+            endpoint_region=endpoint_region,
+            target_region=target_region,
+            placement_zone=placement_zone,
+        )
         self.auth_url = (auth_url or default_auth_url(self.base_url)).rstrip("/")
+        self._last_residency_headers: dict[str, str | None] = {
+            "execution_region": None,
+            "residency_mode": None,
+        }
         api_key = _connection.api_credential(api_key)
         org_id = _connection.organization(org_id)
         resolved_client_id = (client_id if client_id is not None else _connection.env_value("FWDI_CLIENT_ID")) or ""
@@ -4402,10 +4462,18 @@ class AsyncForwardClient(GeneratedAsyncOperationsMixin):
             )
         self._token_provider = resolved_provider
         self._auth_transport = auth_transport or transport
-        headers = _connection.headers("" if resolved_provider is not None else api_key, org_id)
+        headers = _connection.headers(
+            "" if resolved_provider is not None else api_key,
+            org_id,
+            target_region=self._target_region,
+        )
         grid_credential = _connection.grid_credential(grid_token, api_key)
         self._grid_credential = grid_credential
-        grid_headers = _connection.headers("" if resolved_provider is not None else grid_credential, org_id)
+        grid_headers = _connection.headers(
+            "" if resolved_provider is not None else grid_credential,
+            org_id,
+            target_region=self._target_region,
+        )
         api_auth = (
             _AudienceBearerAuth(resolved_provider, audience=self.base_url) if resolved_provider is not None else None
         )
@@ -4416,12 +4484,23 @@ class AsyncForwardClient(GeneratedAsyncOperationsMixin):
         )
         self._api_key = api_key
         self._org_id = org_id
+
+        async def _capture_residency(response: httpx.Response) -> None:
+            exec_reg = response.headers.get(_connection.EXECUTION_REGION_HEADER)
+            res_mode = response.headers.get(_connection.RESIDENCY_MODE_HEADER)
+            if exec_reg or res_mode:
+                self._last_residency_headers = {
+                    "execution_region": exec_reg,
+                    "residency_mode": res_mode,
+                }
+
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             headers=headers,
             auth=api_auth,
             timeout=timeout,
             transport=transport,
+            event_hooks={"response": [_capture_residency]},
         )
         self._grid_client = httpx.AsyncClient(
             base_url=self.grid_base_url,
@@ -4429,8 +4508,19 @@ class AsyncForwardClient(GeneratedAsyncOperationsMixin):
             auth=grid_auth,
             timeout=timeout,
             transport=grid_transport if grid_transport is not None else transport,
+            event_hooks={"response": [_capture_residency]},
         )
         self._apply_acting_for(act_for_org, action_request_id=action_request_id)
+
+    @property
+    def target_region(self) -> str | None:
+        """Explicit `X-Fwdi-Target-Region` override configured on this async client (`ENG-11160`)."""
+        return self._target_region
+
+    @property
+    def last_residency_headers(self) -> dict[str, str | None]:
+        """Last observed `X-Fwdi-Execution-Region` and `X-Fwdi-Residency-Mode` response headers (`ENG-11160`)."""
+        return dict(self._last_residency_headers)
 
     def _apply_acting_for(
         self,
