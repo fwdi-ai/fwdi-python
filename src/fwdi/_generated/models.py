@@ -336,6 +336,30 @@ class AiFleetTelemetryIngestRequest(GeneratedModel):
     external_subscription_id: Any = None
 
 
+class AnthropicMessageContentBlock(GeneratedModel):
+    id: Any = None
+    input: Any = None
+    name: Any = None
+    text: Any = None
+    type: str | None = None
+
+
+class AnthropicMessageResponse(GeneratedModel):
+    content: list[Any] | None = None
+    id: str | None = None
+    model: str | None = None
+    role: str | None = None
+    stop_reason: Any = None
+    stop_sequence: Any = None
+    type: str | None = None
+    usage: Any = None
+
+
+class AnthropicMessageUsage(GeneratedModel):
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
 class ApprovalInboxDecideRequest(GeneratedModel):
     additional_acu: float | None = Field(default=None, alias="additionalAcu")
     decision: str | None = None
@@ -1501,6 +1525,15 @@ class ComputePodListResponse(GeneratedModel):
     pods: list[Any] | None = None
 
 
+class ComputePodLogsResponse(GeneratedModel):
+    container: str | None = None
+    fetched_at: str | None = Field(default=None, alias="fetchedAt")
+    logs: str | None = None
+    pod_id: str | None = Field(default=None, alias="podId")
+    tail_lines: int | None = Field(default=None, alias="tailLines")
+    truncated: bool | None = None
+
+
 class ComputePodPortEndpoint(GeneratedModel):
     allowed_cidrs: list[str] | None = Field(default=None, alias="allowedCidrs")
     container_port: int | None = Field(default=None, alias="containerPort")
@@ -1550,6 +1583,7 @@ class ComputePodRecord(GeneratedModel):
     image_pull_secrets: list[str] | None = Field(default=None, alias="imagePullSecrets")
     interruption_policy: str | None = Field(default=None, alias="interruptionPolicy")
     last_checkpoint_uri: Any = Field(default=None, alias="lastCheckpointUri")
+    last_metered_at: Any = Field(default=None, alias="lastMeteredAt")
     locked_hourly_rate_usd: Any = Field(default=None, alias="lockedHourlyRateUsd")
     marketplace_lease_id: Any = Field(default=None, alias="marketplaceLeaseId")
     max_requeues: int | None = Field(default=None, alias="maxRequeues")
@@ -1582,6 +1616,7 @@ class ComputePodRecord(GeneratedModel):
     ssh_host: Any = Field(default=None, alias="sshHost")
     ssh_port: Any = Field(default=None, alias="sshPort")
     status: str | None = None
+    stop_reason: Any = Field(default=None, alias="stopReason")
     tcp_routes: list[Any] | None = Field(default=None, alias="tcpRoutes")
     tenant_id: str | None = Field(default=None, alias="tenantId")
     tunnels: list[Any] | None = None
@@ -2586,6 +2621,11 @@ class DelegationSummary(GeneratedModel):
     packs: list[str] | None = None
     token_id: str | None = None
     tools: list[str] | None = None
+
+
+class DeletePrivatePackProxyResponse(GeneratedModel):
+    deleted: bool | None = None
+    pack_name: str | None = None
 
 
 class DeployCheckpointRequest(GeneratedModel):
@@ -4172,6 +4212,18 @@ class OcsfIngestBatchRequest(GeneratedModel):
     source_tier: str | None = None
 
 
+class OmniRuntimeStatusResponse(GeneratedModel):
+    cas_store_backend: Any = None
+    last_replicas_epoch_id: Any = None
+    live_supply_sources: Any = None
+    mode: str | None = None
+    offers_count: Any = None
+    shadow_decisions: Any = None
+    stuck_releasing_leases: Any = None
+    supply_epoch_id: Any = None
+    verified_snapshot_present: Any = None
+
+
 class OnDemandAllocationsListResponse(GeneratedModel):
     allocations: list[Any] | None = None
     has_more: bool | None = Field(default=None, alias="hasMore")
@@ -4816,6 +4868,34 @@ class PrimitiveTokenUsage(GeneratedModel):
     train_target_tokens: int | None = None
 
 
+class PrivatePackListProxyResponse(GeneratedModel):
+    packs: list[Any] | None = None
+
+
+class PrivatePackManifestModel(GeneratedModel):
+    dependencies: list[str] | None = None
+    description: str | None = None
+    name: str | None = None
+    signature: str | None = None
+    tools: list[Any] | None = None
+    version: str | None = None
+
+
+class PrivatePackProxyResponse(GeneratedModel):
+    created_at: str | None = None
+    manifest: Any = None
+    owner_tenant_id: str | None = None
+    published_by: str | None = None
+    visibility: str | None = None
+
+
+class PrivatePackToolRefModel(GeneratedModel):
+    name: str | None = None
+    scoped: bool | None = None
+    source: str | None = None
+    version: str | None = None
+
+
 class PromoteAdapterRequest(GeneratedModel):
     adapter_uri: str | None = Field(default=None, alias="adapterUri")
     artifact_id: str | None = Field(default=None, alias="artifactId")
@@ -4897,6 +4977,14 @@ class PublicKeyMetadata(GeneratedModel):
 class PublicStatusResponse(GeneratedModel):
     components: list[dict[str, Any]] | None = None
     status: str | None = None
+
+
+class PublishPrivatePackProxyRequest(GeneratedModel):
+    dependencies: list[str] | None = None
+    description: str | None = None
+    name: str | None = None
+    tools: list[Any] | None = None
+    version: str | None = None
 
 
 class PublishTemplateRequest(GeneratedModel):
@@ -5471,6 +5559,102 @@ class RunRecord(GeneratedModel):
     timings: dict[str, Any] | None = None
     updated_at: str | None = None
     verification: Any = None
+
+
+class RuntimeA2ATaskRequest(GeneratedModel):
+    agent_id: str | None = None
+    input: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class RuntimeA2ATaskResponse(GeneratedModel):
+    agent_id: str | None = None
+    output: str | None = None
+    status: str | None = None
+    task_id: str | None = None
+
+
+class RuntimeAgentCardResponse(GeneratedModel):
+    agents: list[str] | None = None
+    capabilities: dict[str, Any] | None = None
+    name: str | None = None
+    protocol_version: str | None = None
+
+
+class RuntimeAssistantItem(GeneratedModel):
+    assistant_id: str | None = None
+    metadata: dict[str, Any] | None = None
+    model: str | None = None
+    skills: list[str] | None = None
+    tool_categories: list[str] | None = None
+
+
+class RuntimeAssistantsResponse(GeneratedModel):
+    assistants: list[Any] | None = None
+
+
+class RuntimeCreateThreadRequest(GeneratedModel):
+    metadata: dict[str, Any] | None = None
+
+
+class RuntimeMcpCallRequest(GeneratedModel):
+    arguments: dict[str, Any] | None = None
+
+
+class RuntimeMcpCallResponse(GeneratedModel):
+    error: Any = None
+    ok: bool | None = None
+    output: Any = None
+
+
+class RuntimeMcpToolItem(GeneratedModel):
+    category: str | None = None
+    description: str | None = None
+    name: str | None = None
+    read_only: bool | None = None
+
+
+class RuntimeMcpToolsResponse(GeneratedModel):
+    tools: list[Any] | None = None
+
+
+class RuntimeResponsesRequest(GeneratedModel):
+    input: Any = None
+    metadata: dict[str, Any] | None = None
+    model: str | None = None
+    stream: bool | None = None
+
+
+class RuntimeResponsesResponse(GeneratedModel):
+    id: str | None = None
+    model: str | None = None
+    object: str | None = None
+    output_text: str | None = None
+    run_id: Any = None
+    status: str | None = None
+    thread_id: Any = None
+
+
+class RuntimeRunRequest(GeneratedModel):
+    assistant_id: str | None = None
+    input: Any = None
+    metadata: dict[str, Any] | None = None
+
+
+class RuntimeRunResponse(GeneratedModel):
+    assistant_id: str | None = None
+    checkpoint_id: Any = None
+    output: str | None = None
+    run_id: str | None = None
+    status: str | None = None
+    thread_id: str | None = None
+
+
+class RuntimeThreadResponse(GeneratedModel):
+    created_at: str | None = None
+    metadata: dict[str, Any] | None = None
+    tenant_id: str | None = None
+    thread_id: str | None = None
 
 
 class SampleRequest(GeneratedModel):
@@ -6065,6 +6249,20 @@ class StepAttribution(GeneratedModel):
     tokens_out: int | None = None
     tool_calls: list[Any] | None = None
     usd: float | None = None
+
+
+class StreamBundleProxyRequest(GeneratedModel):
+    goal: str | None = None
+    run_id: Any = None
+    thread_id: Any = None
+    user_id: Any = None
+
+
+class StreamWorkflowProxyRequest(GeneratedModel):
+    initiator_id: Any = None
+    input: dict[str, Any] | None = None
+    run_id: Any = None
+    thread_id: Any = None
 
 
 class StudioConnectorDisconnectResponse(GeneratedModel):
