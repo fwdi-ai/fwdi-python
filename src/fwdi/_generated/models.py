@@ -173,6 +173,11 @@ class AgentMcpServersListResponse(GeneratedModel):
     templates: list[dict[str, Any]] | None = None
 
 
+class AgentPermissionsResponse(GeneratedModel):
+    can_manage: bool | None = Field(default=None, alias="canManage")
+    members_may: list[str] | None = Field(default=None, alias="membersMay")
+
+
 class AgentRunListResponse(GeneratedModel):
     has_more: bool | None = Field(default=None, alias="hasMore")
     next_cursor: Any = Field(default=None, alias="nextCursor")
@@ -1299,6 +1304,7 @@ class ClusterQuoteRequest(GeneratedModel):
     reservation_lock_mode: Any = None
     reservation_name: Any = None
     shared_storage_group_id: Any = None
+    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
     storage_bucket_scope: Any = None
     storage_tier: Any = None
     subscription_at: Any = None
@@ -1391,6 +1397,7 @@ class ClusterStorageUpdateResponse(GeneratedModel):
     rapid_cache_enabled: Any = Field(default=None, alias="rapidCacheEnabled")
     status: Any = None
     storage_tier: Any = Field(default=None, alias="storageTier")
+    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
 
 
 class ClusterSwapGenerationResponse(GeneratedModel):
@@ -1602,6 +1609,7 @@ class ComputePodRecord(GeneratedModel):
     region: str | None = None
     requeue_count: int | None = Field(default=None, alias="requeueCount")
     residency: Any = None
+    restored_from_snapshot_id: Any = Field(default=None, alias="restoredFromSnapshotId")
     runtime_class: str | None = Field(default=None, alias="runtimeClass")
     runtime_pod_id: Any = Field(default=None, alias="runtimePodId")
     secret_bindings: list[Any] | None = Field(default=None, alias="secretBindings")
@@ -1611,6 +1619,7 @@ class ComputePodRecord(GeneratedModel):
     selected_zone: Any = Field(default=None, alias="selectedZone")
     settled_attempts: list[int] | None = Field(default=None, alias="settledAttempts")
     settlement_pending: bool | None = Field(default=None, alias="settlementPending")
+    snapshot_id: Any = Field(default=None, alias="snapshotId")
     ssh_allowed_cidrs: list[str] | None = Field(default=None, alias="sshAllowedCidrs")
     ssh_enabled: bool | None = Field(default=None, alias="sshEnabled")
     ssh_host: Any = Field(default=None, alias="sshHost")
@@ -1630,6 +1639,14 @@ class ComputePodSecretRef(GeneratedModel):
     env_name: str | None = Field(default=None, alias="envName")
     secret_key: str | None = Field(default=None, alias="secretKey")
     secret_name: str | None = Field(default=None, alias="secretName")
+
+
+class ComputePodSnapshotPolicy(GeneratedModel):
+    enable_cpu_startup_boost: bool | None = Field(default=None, alias="enableCpuStartupBoost")
+    enabled: bool | None = None
+    include_gpu_memory: bool | None = Field(default=None, alias="includeGpuMemory")
+    trigger_mode: str | None = Field(default=None, alias="triggerMode")
+    ttl_seconds: int | None = Field(default=None, alias="ttlSeconds")
 
 
 class ComputePodSshTokenRequest(GeneratedModel):
@@ -1671,6 +1688,7 @@ class ComputePodTunnelListResponse(GeneratedModel):
 
 class ComputePodTunnelRecord(GeneratedModel):
     created_at: str | None = Field(default=None, alias="createdAt")
+    global_vanity_alias: bool | None = Field(default=None, alias="globalVanityAlias")
     https_url: str | None = Field(default=None, alias="httpsUrl")
     id: str | None = None
     pod_id: str | None = Field(default=None, alias="podId")
@@ -1678,6 +1696,7 @@ class ComputePodTunnelRecord(GeneratedModel):
     status: str | None = None
     target_port: int | None = Field(default=None, alias="targetPort")
     tenant_id: str | None = Field(default=None, alias="tenantId")
+    vanity_https_url: Any = Field(default=None, alias="vanityHttpsUrl")
 
 
 class ComputePodVolumeMount(GeneratedModel):
@@ -2117,6 +2136,7 @@ class CreateClusterRequest(GeneratedModel):
     reservation_lock_mode: Any = None
     reservation_name: Any = None
     shared_storage_group_id: Any = None
+    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
     storage_bucket_scope: Any = None
     storage_tier: Any = None
     subscription_at: Any = None
@@ -2129,6 +2149,7 @@ class CreateClusterRequest(GeneratedModel):
 
 class CreateComputePodRequest(GeneratedModel):
     allow_external_marketplace_overflow: bool | None = Field(default=None, alias="allowExternalMarketplaceOverflow")
+    allow_runway_burst: bool | None = Field(default=None, alias="allowRunwayBurst")
     args: Any = None
     billing_mode: str | None = Field(default=None, alias="billingMode")
     checkpoint_sync_interval_seconds: Any = Field(default=None, alias="checkpointSyncIntervalSeconds")
@@ -2147,9 +2168,12 @@ class CreateComputePodRequest(GeneratedModel):
     placement_zone: str | None = Field(default=None, alias="placementZone")
     ports: list[Any] | None = None
     price_quote_token: Any = Field(default=None, alias="priceQuoteToken")
+    purchase_option: Any = Field(default=None, alias="purchaseOption")
     region: str | None = None
     residency: Any = None
+    restore_from_snapshot_id: Any = Field(default=None, alias="restoreFromSnapshotId")
     secret_refs: list[Any] | None = Field(default=None, alias="secretRefs")
+    snapshot_policy: Any = Field(default=None, alias="snapshotPolicy")
     ssh_allowed_cidrs: list[str] | None = Field(default=None, alias="sshAllowedCidrs")
     ssh_enabled: bool | None = Field(default=None, alias="sshEnabled")
     ssh_port: int | None = Field(default=None, alias="sshPort")
@@ -2157,9 +2181,11 @@ class CreateComputePodRequest(GeneratedModel):
     vcpus: int | None = None
     volume_mounts: list[Any] | None = Field(default=None, alias="volumeMounts")
     working_dir: Any = Field(default=None, alias="workingDir")
+    workload_regime: str | None = Field(default=None, alias="workloadRegime")
 
 
 class CreateComputePodTunnelRequest(GeneratedModel):
+    global_vanity_alias: bool | None = Field(default=None, alias="globalVanityAlias")
     require_auth: bool | None = Field(default=None, alias="requireAuth")
     target_port: int | None = Field(default=None, alias="targetPort")
 
@@ -2180,6 +2206,7 @@ class CreateDeploymentRequest(GeneratedModel):
     node_pool: Any = Field(default=None, alias="nodePool")
     pinned_version: Any = Field(default=None, alias="pinnedVersion")
     sla_class: str | None = Field(default=None, alias="slaClass")
+    storage: Any = None
     tensor_parallel_size: int | None = Field(default=None, alias="tensorParallelSize")
     tier: Any = None
 
@@ -2429,7 +2456,8 @@ class CreateVolumeRequest(GeneratedModel):
     name: str | None = None
     region: str | None = None
     size_gib: int | None = Field(default=None, alias="sizeGib")
-    storage_tier: str | None = Field(default=None, alias="storageTier")
+    storage_tier: Any = Field(default=None, alias="storageTier")
+    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
 
 
 class CredentialRevokeResponse(GeneratedModel):
@@ -2697,6 +2725,7 @@ class DeploymentRecord(GeneratedModel):
     pinned_version: Any = Field(default=None, alias="pinnedVersion")
     sla_class: str | None = Field(default=None, alias="slaClass")
     status: str | None = None
+    storage: Any = None
     tenant_id: str | None = Field(default=None, alias="tenantId")
     tensor_parallel_size: int | None = Field(default=None, alias="tensorParallelSize")
     tier: Any = None
@@ -2908,6 +2937,7 @@ class EnterpriseClusterRecord(GeneratedModel):
     region: Any = None
     requires_reimage_on_release: Any = Field(default=None, alias="requiresReimageOnRelease")
     status: str | None = None
+    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
     updated_at: Any = Field(default=None, alias="updatedAt")
     workload_mode: Any = Field(default=None, alias="workloadMode")
     xpu_count: Any = Field(default=None, alias="xpuCount")
@@ -4097,6 +4127,13 @@ class ModelInput(GeneratedModel):
     chunks: list[Any] | None = None
 
 
+class ModelStorageSpec(GeneratedModel):
+    cmek_key_uri: Any = Field(default=None, alias="cmekKeyUri")
+    kv_offload_tier: str | None = Field(default=None, alias="kvOffloadTier")
+    lora_adapter_ref: Any = Field(default=None, alias="loraAdapterRef")
+    weight_cache_tier: str | None = Field(default=None, alias="weightCacheTier")
+
+
 class MsspFleetRollbackRequest(GeneratedModel):
     child_org_ids: Any = None
     reason: str | None = None
@@ -4964,6 +5001,7 @@ class PublicCopyProfile(GeneratedModel):
 
 
 class PublicKeyMetadata(GeneratedModel):
+    can_manage: Any = Field(default=None, alias="canManage")
     created_at: str | None = Field(default=None, alias="createdAt")
     created_by_user_id: Any = Field(default=None, alias="createdByUserId")
     id: str | None = None
@@ -6783,7 +6821,8 @@ class TrainingVolumeRecord(GeneratedModel):
     region: str | None = None
     size_gib: int | None = Field(default=None, alias="sizeGib")
     status: str | None = None
-    storage_tier: str | None = Field(default=None, alias="storageTier")
+    storage_tier: Any = Field(default=None, alias="storageTier")
+    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
     tenant_id: str | None = Field(default=None, alias="tenantId")
     used_gib: float | None = Field(default=None, alias="usedGib")
 
@@ -6901,6 +6940,7 @@ class UpdateClusterStorageRequest(GeneratedModel):
     prefer_hyperdisk_ml_weights: Any = None
     rapid_cache_enabled: Any = None
     shared_storage_group_id: Any = None
+    storage_tier_group: Any = Field(default=None, alias="storageTierGroup")
     storage_bucket_scope: Any = None
     storage_tier: Any = None
     workload_mode: Any = None
@@ -6912,6 +6952,7 @@ class UpdateDeploymentRequest(GeneratedModel):
     max_model_len: Any = Field(default=None, alias="maxModelLen")
     max_replicas: Any = Field(default=None, alias="maxReplicas")
     min_replicas: Any = Field(default=None, alias="minReplicas")
+    storage: Any = None
     tensor_parallel_size: Any = Field(default=None, alias="tensorParallelSize")
 
 
