@@ -18,8 +18,8 @@ def test_python_sdk_exports_all_generated_operations_after_cli_retirement() -> N
     assert __version__ == "0.12.1"
     sync_ops = [name for name in dir(ForwardClient) if name.startswith("op_")]
     async_ops = [name for name in dir(AsyncForwardClient) if name.startswith("op_")]
-    assert len(sync_ops) == 592
-    assert len(async_ops) == 592
+    assert len(sync_ops) == 596
+    assert len(async_ops) == 596
 
 
 def test_launcher_shim_version_and_missing_rust_binary_guidance(
