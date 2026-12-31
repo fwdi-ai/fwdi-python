@@ -65,9 +65,37 @@ DEFAULT_OIKOS_OIDC_ISSUER = "https://auth.fwdi.ai"
 DEFAULT_OIKOS_OIDC_TEST_ISSUER = "https://auth.test.fwdi.ai"
 DEFAULT_OIKOS_OIDC_CLIENT_ID = "fwdi-cli"
 DEFAULT_OIKOS_OIDC_SCOPES: tuple[str, ...] = ("openid", "email", "profile", "cluster:kubectl")
-OIKOS_CLUSTER_RESOURCE_PREFIX = "urn:forlex:cluster:"
+OIKOS_CLUSTER_RESOURCE_PREFIX = "urn:fwdi:cluster:"
+LEGACY_OIKOS_CLUSTER_RESOURCE_PREFIX = "urn:forlex:cluster:"
+OIKOS_CLUSTER_RESOURCE_PREFIXES: tuple[str, ...] = (
+    OIKOS_CLUSTER_RESOURCE_PREFIX,
+    LEGACY_OIKOS_CLUSTER_RESOURCE_PREFIX,
+)
 DEFAULT_TOKEN_EXPIRY_WARN_HOURS = 48.0
 DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS = 300.0
+
+
+def build_oikos_cluster_resource(cluster_id: str) -> str:
+    """Build the canonical RFC 8707 Oikos cluster resource URI (``urn:fwdi:cluster:<id>``)."""
+    cleaned = cluster_id.strip()
+    if not cleaned:
+        raise ValueError("cluster_id must be non-empty")
+    return f"{OIKOS_CLUSTER_RESOURCE_PREFIX}{cleaned}"
+
+
+def parse_oikos_cluster_resource(resource: str) -> str | None:
+    """Extract the cluster ID from a canonical (``urn:fwdi:cluster:``) or legacy (``urn:forlex:cluster:``) URN."""
+    cleaned = resource.strip()
+    for prefix in OIKOS_CLUSTER_RESOURCE_PREFIXES:
+        if cleaned.startswith(prefix):
+            cluster_id = cleaned[len(prefix) :].strip()
+            return cluster_id or None
+    return None
+
+
+def is_oikos_cluster_resource(resource: str) -> bool:
+    """Return True when ``resource`` matches the canonical or legacy Oikos cluster URN prefix."""
+    return parse_oikos_cluster_resource(resource) is not None
 
 
 def is_oikos_oidc_issuer(issuer: str) -> bool:
@@ -527,7 +555,7 @@ def run_oidc_pkce_login(
     effective_resource = (
         resource.strip()
         if resource and resource.strip()
-        else (f"{OIKOS_CLUSTER_RESOURCE_PREFIX}{cluster_id}" if oikos_mode else None)
+        else (build_oikos_cluster_resource(cluster_id) if oikos_mode else None)
     )
     effective_auth_mode = auth_mode or ("oikos_oidc" if oikos_mode else "google_oidc")
     try:

@@ -66,7 +66,8 @@ forward qualify docs-parity
 - Inference & Agent API: `https://api.fwdi.ai` (`FWDI_BASE_URL`)
 - Control Plane API: `https://bff.fwdi.ai` (`FWDI_GRID_URL`)
 - Machine Identity / OAuth 2.1: `https://auth.fwdi.ai` (`FWDI_AUTH_URL`)
-- Credentials: `FWDI_API_KEY` (or scoped service accounts via `FWDI_CLIENT_ID` / `FWDI_CLIENT_SECRET` / keyless OIDC). Legacy `FORWARD_*` and `FORLEX_API_KEY` aliases remain supported.
+- Dedicated Cluster OIDC Resource URN: `urn:fwdi:cluster:<id>`
+- Credentials: `FWDI_API_KEY` (or scoped service accounts via `FWDI_CLIENT_ID` / `FWDI_CLIENT_SECRET` / keyless OIDC). Legacy `FORWARD_*` aliases remain supported.
 
 ## Documentation
 

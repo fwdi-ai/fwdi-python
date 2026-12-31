@@ -30,6 +30,9 @@ Install the native Rust `fwdi` binary via any of:
   GitHub Releases:           https://github.com/fwdi-ai/fwdi-rs/releases/latest
   Container (GHCR):          docker run --rm ghcr.io/fwdi-ai/fwdi:latest --version
 
+Authenticate with `FWDI_API_KEY` (or `fwdi auth login`) and cluster OIDC resource URIs
+using `urn:fwdi:cluster:<id>`.
+
 Python SDK users (`import fwdi`) are unaffected. Offline `fwdi local ...` commands
 continue to run automatically through `python3 -m fwdi.local_cli`.
 """
