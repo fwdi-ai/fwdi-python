@@ -15,7 +15,7 @@ from fwdi.local_cli import main as local_cli_main
 
 
 def test_python_sdk_exports_all_generated_operations_after_cli_retirement() -> None:
-    assert __version__ == "0.12.0"
+    assert __version__ == "0.12.1"
     sync_ops = [name for name in dir(ForwardClient) if name.startswith("op_")]
     async_ops = [name for name in dir(AsyncForwardClient) if name.startswith("op_")]
     assert len(sync_ops) == 592
@@ -31,7 +31,7 @@ def test_launcher_shim_version_and_missing_rust_binary_guidance(
     assert find_native_rust_fwdi_binary() is None
     assert cli_main(["--version"]) == int(CLIExitCode.OK)
     out = capsys.readouterr().out
-    assert "0.12.0" in out
+    assert "0.12.1" in out
 
     rc = cli_main(["models", "list"])
     assert rc == int(CLIExitCode.USAGE)
