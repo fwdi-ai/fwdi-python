@@ -14,7 +14,7 @@ TARGET_REGION_ENV = ("FWDI_TARGET_REGION", "FWDI_PLACEMENT_ZONE")
 TARGET_REGION_HEADER = "X-Fwdi-Target-Region"
 EXECUTION_REGION_HEADER = "X-Fwdi-Execution-Region"
 RESIDENCY_MODE_HEADER = "X-Fwdi-Residency-Mode"
-SDK_VERSION = "0.12.1"
+SDK_VERSION = "0.12.2"
 SDK_USER_AGENT = f"fwdi-sdk-python/{SDK_VERSION}"
 
 _REGIONAL_ENDPOINT_MAP: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
