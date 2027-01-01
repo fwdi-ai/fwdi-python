@@ -19,7 +19,7 @@ from fwdi.contracts import CLIExitCode
 from fwdi.local_cli import build_local_parser, run_local_cli
 from fwdi.local_cli import main as local_cli_main
 
-__version__ = "0.12.1"
+__version__ = "0.12.2"
 
 _INSTALL_GUIDANCE = """\
 The Python CLI has been retired in favor of the official native Rust `fwdi` CLI.
