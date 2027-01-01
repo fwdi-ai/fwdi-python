@@ -141,9 +141,9 @@ def _build_mock_handler(
     return _handler
 
 
-def test_catalog_and_client_exposure_for_596_operations_and_mode1b_methods() -> None:
-    assert len(OPERATIONS) == 596
-    assert CONTRACT_SHA256.startswith("a220a65b3b25aede")
+def test_catalog_and_client_exposure_for_626_operations_and_mode1b_methods() -> None:
+    assert len(OPERATIONS) == 626
+    assert CONTRACT_SHA256.startswith("54752c23aab50d7c")
 
     for snake_id, (expected_method, expected_path) in _MODE1B_AND_KILL_SWITCH_OPS.items():
         op = OPERATIONS_BY_SNAKE_ID[snake_id]

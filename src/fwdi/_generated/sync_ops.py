@@ -1,4 +1,4 @@
-"""Generated sync SDK operations (596 canonical actions) — DO NOT EDIT BY HAND."""
+"""Generated sync SDK operations (626 canonical actions) — DO NOT EDIT BY HAND."""
 
 from __future__ import annotations
 
@@ -6471,6 +6471,49 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_cancel_fast_image_build(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/builds/{build_id}/cancel` — Cancel Fast Image Build"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", f"/v1/compute/images/builds/{_enc_build_id}/cancel", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_convert_fast_image(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/convert` — Convert Fast Image"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", "/v1/compute/images/convert", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_create_compute_pod(
         self,
         *,
@@ -6485,6 +6528,29 @@ class GeneratedSyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request(
             "POST", "/v1/compute/pods", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_create_compute_pod_snapshot(
+        self,
+        pod_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/pods/{pod_id}/snapshots` — Create Compute Pod Snapshot"""
+        _enc_pod_id = quote(str(pod_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", f"/v1/compute/pods/{_enc_pod_id}/snapshots", params=params, json=body, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -6538,6 +6604,27 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_create_fast_image_build(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/builds` — Create Fast Image Build"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", "/v1/compute/images/builds", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_delete_compute_pod(
         self,
         pod_id: str,
@@ -6553,6 +6640,28 @@ class GeneratedSyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request(
             "DELETE", f"/v1/compute/pods/{_enc_pod_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_delete_fast_image(
+        self,
+        image_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`DELETE /v1/compute/images/{image_id}` — Delete Fast Image"""
+        _enc_image_id = quote(str(image_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "DELETE", f"/v1/compute/images/{_enc_image_id}", params=params, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -6672,6 +6781,50 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_get_fast_image(
+        self,
+        image_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/{image_id}` — Get Fast Image"""
+        _enc_image_id = quote(str(image_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", f"/v1/compute/images/{_enc_image_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_fast_image_build(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/builds/{build_id}` — Get Fast Image Build"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", f"/v1/compute/images/builds/{_enc_build_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_get_omni_scheduler_runtime_status(
         self,
         *,
@@ -6775,6 +6928,42 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_list_curated_base_images(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/bases` — List Curated Base Images"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/compute/images/bases", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_list_fast_images(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images` — List Fast Images"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/compute/images", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_list_on_demand_allocations(
         self,
         *,
@@ -6827,6 +7016,82 @@ class GeneratedSyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request(
             "POST", "/v1/scheduler/quote", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_replicate_fast_image(
+        self,
+        image_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/{image_id}/replicate` — Replicate Fast Image"""
+        _enc_image_id = quote(str(image_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST",
+            f"/v1/compute/images/{_enc_image_id}/replicate",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_start_fast_image_build(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/builds/{build_id}/start` — Start Fast Image Build"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST",
+            f"/v1/compute/images/builds/{_enc_build_id}/start",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_stream_fast_image_build_logs(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/builds/{build_id}/logs` — Stream Fast Image Build Logs"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", f"/v1/compute/images/builds/{_enc_build_id}/logs", params=params, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -7845,6 +8110,24 @@ class GeneratedSyncOperationsMixin:
         if idempotency_key:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._client.request("POST", "/v1/embeddings", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_hugging_face_model_metadata(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/models/hf-metadata` — Get Hf Model Metadata"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/models/hf-metadata", params=params, headers=req_headers or None)
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
             return {}
@@ -12542,6 +12825,26 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_activate_model_factory(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/billing/model-factory/activate` — Activate Model Factory"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", "/v1/billing/model-factory/activate", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_check_usage_authorization(
         self,
         *,
@@ -12642,6 +12945,68 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_create_organization(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/organization` — Create Organization"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", "/v1/organization", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_create_organization_service_account(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/organization/service-accounts` — Create Organization Service Account"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", "/v1/organization/service-accounts", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_create_prepaid_top_up(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/billing/top-ups` — Create Prepaid Top Up"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", "/v1/billing/top-ups", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_create_support_request(
         self,
         *,
@@ -12700,6 +13065,28 @@ class GeneratedSyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request(
             "DELETE", f"/v1/audit/sinks/{_enc_sink_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_delete_organization_service_account_resource(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`DELETE /v1/organization/service-accounts/{path}` — Delete Organization Service Account Resource"""
+        _enc_path = quote(str(path), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "DELETE", f"/v1/organization/service-accounts/{_enc_path}", params=params, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -12776,6 +13163,44 @@ class GeneratedSyncOperationsMixin:
         if idempotency_key:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request("POST", "/v1/audit/sinks/flush", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_billing_tier_and_credits(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/billing/tier-and-credits` — Get Billing Tier And Credits"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", "/v1/billing/tier-and-credits", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_bootstrap(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/bootstrap` — Get Bootstrap"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/bootstrap", params=params, headers=req_headers or None)
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
             return {}
@@ -12910,6 +13335,68 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_get_organization_enrollment_policy(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/organization/enrollment-policy` — Get Organization Enrollment Policy"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", "/v1/organization/enrollment-policy", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_organization_residency_policy(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/organization/residency-policy` — Get Organization Residency Policy"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", "/v1/organization/residency-policy", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_organization_service_account_resource(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/organization/service-accounts/{path}` — Get Organization Service Account Resource"""
+        _enc_path = quote(str(path), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", f"/v1/organization/service-accounts/{_enc_path}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_get_organization_settings(
         self,
         *,
@@ -12922,6 +13409,24 @@ class GeneratedSyncOperationsMixin:
         if idempotency_key:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request("GET", "/v1/settings/organization", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_get_prepaid_billing(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/billing/prepaid` — Get Prepaid Billing"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/billing/prepaid", params=params, headers=req_headers or None)
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
             return {}
@@ -13155,6 +13660,26 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_list_organization_service_accounts(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/organization/service-accounts` — List Organization Service Accounts"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "GET", "/v1/organization/service-accounts", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_list_support_requests(
         self,
         *,
@@ -13212,6 +13737,68 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_patch_organization_service_account_resource(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`PATCH /v1/organization/service-accounts/{path}` — Patch Organization Service Account Resource"""
+        _enc_path = quote(str(path), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "PATCH", f"/v1/organization/service-accounts/{_enc_path}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_post_organization_service_account_resource(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/organization/service-accounts/{path}` — Post Organization Service Account Resource"""
+        _enc_path = quote(str(path), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "POST", f"/v1/organization/service-accounts/{_enc_path}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_public_status_banner(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/status/banner` — Public Status Banner"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/status/banner", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_query_org_audit_log_events(
         self,
         *,
@@ -13230,7 +13817,7 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
-    def op_ready(
+    def op_ready2(
         self,
         *,
         params: dict[str, Any] | None = None,
@@ -13374,6 +13961,24 @@ class GeneratedSyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    def op_stream_control_plane_events(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/events/stream` — Stream Control Plane Events"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request("GET", "/v1/events/stream", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     def op_submit_hostd_physical_challenge(
         self,
         challenge_id: str,
@@ -13454,6 +14059,27 @@ class GeneratedSyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = self._grid_client.request(
             "PUT", "/v1/audit/config", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    def op_update_organization_residency_policy(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`PUT /v1/organization/residency-policy` — Update Organization Residency Policy"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = self._grid_client.request(
+            "PUT", "/v1/organization/residency-policy", params=params, json=body, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
