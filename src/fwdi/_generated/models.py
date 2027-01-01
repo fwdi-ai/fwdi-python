@@ -793,10 +793,22 @@ class BenchmarkVerifyResponse(GeneratedModel):
     verified: bool | None = None
 
 
+class BootProfileSpec(GeneratedModel):
+    command: list[str] | None = None
+    enabled: bool | None = None
+    extra_prefetch_paths: list[str] | None = Field(default=None, alias="extraPrefetchPaths")
+    timeout_seconds: Any = Field(default=None, alias="timeoutSeconds")
+
+
 class Budget(GeneratedModel):
     max_acu: Any = None
     max_credits: Any = None
     max_wall_clock_s: Any = None
+
+
+class BuildSecretSpec(GeneratedModel):
+    id: str | None = None
+    value: str | None = None
 
 
 class CPTJobRequest(GeneratedModel):
@@ -1648,6 +1660,21 @@ class ComputePodSnapshotPolicy(GeneratedModel):
     ttl_seconds: int | None = Field(default=None, alias="ttlSeconds")
 
 
+class ComputePodSnapshotResponse(GeneratedModel):
+    artifact_handles: list[dict[str, Any]] | None = Field(default=None, alias="artifactHandles")
+    bound_content_name: Any = Field(default=None, alias="boundContentName")
+    capture_duration_seconds: Any = Field(default=None, alias="captureDurationSeconds")
+    namespace: Any = None
+    pod_id: str | None = Field(default=None, alias="podId")
+    pod_name: Any = Field(default=None, alias="podName")
+    provider_kind: Any = Field(default=None, alias="providerKind")
+    snapshot_id: str | None = Field(default=None, alias="snapshotId")
+    snapshot_store_name: Any = Field(default=None, alias="snapshotStoreName")
+    status: str | None = None
+    storage_uri: Any = Field(default=None, alias="storageUri")
+    trigger_name: Any = Field(default=None, alias="triggerName")
+
+
 class ComputePodSshTokenRequest(GeneratedModel):
     public_key: Any = Field(default=None, alias="publicKey")
     ttl_seconds: int | None = Field(default=None, alias="ttlSeconds")
@@ -1871,6 +1898,31 @@ class ControlGenerationRun(GeneratedModel):
 class ConvergeClusterGpuNodesRequest(GeneratedModel):
     disruption_mode: str | None = None
     soak_duration_seconds: int | None = None
+
+
+class ConvertFastImageRequest(GeneratedModel):
+    chunk_size_bytes: Any = Field(default=None, alias="chunkSizeBytes")
+    cloud: Any = None
+    compression_profile: str | None = Field(default=None, alias="compressionProfile")
+    image_pull_secret_ref: Any = Field(default=None, alias="imagePullSecretRef")
+    name: Any = None
+    oci_ref: str | None = Field(default=None, alias="ociRef")
+    prewarm: Any = None
+    profile_boot: bool | None = Field(default=None, alias="profileBoot")
+    residency: Any = None
+    tag: Any = None
+    target_region: Any = Field(default=None, alias="targetRegion")
+
+
+class ConvertFastImageResponse(GeneratedModel):
+    build_id: Any = Field(default=None, alias="buildId")
+    cache_hit: bool | None = Field(default=None, alias="cacheHit")
+    cloud: Any = None
+    image: Any = None
+    image_id: Any = Field(default=None, alias="imageId")
+    image_ref: Any = Field(default=None, alias="imageRef")
+    region: Any = None
+    status: str | None = None
 
 
 class CopyAuditSummary(GeneratedModel):
@@ -2155,6 +2207,7 @@ class CreateComputePodRequest(GeneratedModel):
     command: Any = None
     disk_gib: int | None = Field(default=None, alias="diskGib")
     env: dict[str, Any] | None = None
+    fast_image_policy: str | None = Field(default=None, alias="fastImagePolicy")
     gpu_count: int | None = Field(default=None, alias="gpuCount")
     gpu_type: str | None = Field(default=None, alias="gpuType")
     image: str | None = None
@@ -2216,6 +2269,46 @@ class CreateEvalBody(GeneratedModel):
     notes: str | None = None
     passed: bool | None = None
     score: float | None = None
+
+
+class CreateFastImageBuildRequest(GeneratedModel):
+    base_cache_hint: Any = Field(default=None, alias="baseCacheHint")
+    boot_profile: Any = Field(default=None, alias="bootProfile")
+    build_args: dict[str, Any] | None = Field(default=None, alias="buildArgs")
+    chunk_size_bytes: Any = Field(default=None, alias="chunkSizeBytes")
+    cloud: Any = None
+    compression_profile: str | None = Field(default=None, alias="compressionProfile")
+    context_content_type: Any = Field(default=None, alias="contextContentType")
+    context_sha256: str | None = Field(default=None, alias="contextSha256")
+    context_size_bytes: Any = Field(default=None, alias="contextSizeBytes")
+    dockerfile: str | None = None
+    dockerfile_sha256: str | None = Field(default=None, alias="dockerfileSha256")
+    name: Any = None
+    platform: Any = None
+    prewarm: Any = None
+    residency: Any = None
+    secrets: list[Any] | None = None
+    tag: Any = None
+    target_region: Any = Field(default=None, alias="targetRegion")
+    weights: list[Any] | None = None
+
+
+class CreateFastImageBuildResponse(GeneratedModel):
+    build_id: str | None = Field(default=None, alias="buildId")
+    cache_hit: bool | None = Field(default=None, alias="cacheHit")
+    cloud: Any = None
+    context_sha256: Any = Field(default=None, alias="contextSha256")
+    image: Any = None
+    image_id: Any = Field(default=None, alias="imageId")
+    image_ref: Any = Field(default=None, alias="imageRef")
+    region: Any = None
+    residency_mode: Any = Field(default=None, alias="residencyMode")
+    status: str | None = None
+    target_region: Any = Field(default=None, alias="targetRegion")
+    upload_expires_at: Any = Field(default=None, alias="uploadExpiresAt")
+    upload_headers: dict[str, Any] | None = Field(default=None, alias="uploadHeaders")
+    upload_method: Any = Field(default=None, alias="uploadMethod")
+    upload_url: Any = Field(default=None, alias="uploadUrl")
 
 
 class CreateFederationRuleRequest(GeneratedModel):
@@ -2479,6 +2572,23 @@ class CredentialRevokeResponse(GeneratedModel):
     revoked: bool | None = None
 
 
+class CuratedBaseImage(GeneratedModel):
+    compression_profile: Any = Field(default=None, alias="compressionProfile")
+    description: Any = None
+    digest_sha256: Any = Field(default=None, alias="digestSha256")
+    image_ref: str | None = Field(default=None, alias="imageRef")
+    name: str | None = None
+    partition_a_seeded: bool | None = Field(default=None, alias="partitionASeeded")
+    platform: Any = None
+    regions: list[str] | None = None
+    size_bytes: Any = Field(default=None, alias="sizeBytes")
+    tag: Any = None
+
+
+class CuratedBaseListResponse(GeneratedModel):
+    bases: list[Any] | None = None
+
+
 class CustomModelRequest(GeneratedModel):
     display_name: Any = Field(default=None, alias="displayName")
     hf_token: Any = Field(default=None, alias="hfToken")
@@ -2663,6 +2773,12 @@ class DelegationSummary(GeneratedModel):
     packs: list[str] | None = None
     token_id: str | None = None
     tools: list[str] | None = None
+
+
+class DeleteFastImageResponse(GeneratedModel):
+    deleted: bool | None = None
+    image_id: str | None = Field(default=None, alias="imageId")
+    status: Any = None
 
 
 class DeletePrivatePackProxyResponse(GeneratedModel):
@@ -3215,10 +3331,69 @@ class ExposureChange(GeneratedModel):
     public_grafana: bool | None = Field(default=None, alias="publicGrafana")
 
 
+class ExternalWeightModelSpec(GeneratedModel):
+    id: str | None = None
+    mount_path: str | None = Field(default=None, alias="mountPath")
+    preload_mode: str | None = Field(default=None, alias="preloadMode")
+    source: str | None = None
+
+
 class ExtractionReview(GeneratedModel):
     accept_rejections: bool | None = None
     accepted_row_ids: list[str] | None = None
     note: str | None = None
+
+
+class FastImageBuildRecord(GeneratedModel):
+    build_id: str | None = Field(default=None, alias="buildId")
+    cache_hit: bool | None = Field(default=None, alias="cacheHit")
+    cloud: Any = None
+    completed_at: Any = Field(default=None, alias="completedAt")
+    created_at: Any = Field(default=None, alias="createdAt")
+    duration_seconds: Any = Field(default=None, alias="durationSeconds")
+    error_code: Any = Field(default=None, alias="errorCode")
+    error_message: Any = Field(default=None, alias="errorMessage")
+    image: Any = None
+    image_id: Any = Field(default=None, alias="imageId")
+    image_ref: Any = Field(default=None, alias="imageRef")
+    oci_ref: Any = Field(default=None, alias="ociRef")
+    phase: Any = None
+    region: Any = None
+    residency_mode: Any = Field(default=None, alias="residencyMode")
+    status: str | None = None
+    updated_at: Any = Field(default=None, alias="updatedAt")
+
+
+class FastImageListResponse(GeneratedModel):
+    has_more: bool | None = Field(default=None, alias="hasMore")
+    images: list[Any] | None = None
+    next_cursor: Any = Field(default=None, alias="nextCursor")
+
+
+class FastImageRecord(GeneratedModel):
+    base_inheritance_ratio: Any = Field(default=None, alias="baseInheritanceRatio")
+    base_public_digest_sha256: Any = Field(default=None, alias="basePublicDigestSha256")
+    bootstrap_sha256: Any = Field(default=None, alias="bootstrapSha256")
+    chunk_dedup_ratio: Any = Field(default=None, alias="chunkDedupRatio")
+    chunk_merkle_root: Any = Field(default=None, alias="chunkMerkleRoot")
+    chunk_size_bytes: Any = Field(default=None, alias="chunkSizeBytes")
+    compression_profile: Any = Field(default=None, alias="compressionProfile")
+    created_at: Any = Field(default=None, alias="createdAt")
+    fwdi_ref: Any = Field(default=None, alias="fwdiRef")
+    image_id: str | None = Field(default=None, alias="imageId")
+    name: str | None = None
+    oci_ref: Any = Field(default=None, alias="ociRef")
+    prefetch_bytes: Any = Field(default=None, alias="prefetchBytes")
+    prefetch_ratio: Any = Field(default=None, alias="prefetchRatio")
+    prewarm_snapshots: list[Any] | None = Field(default=None, alias="prewarmSnapshots")
+    regional_rafs_status: list[Any] | None = Field(default=None, alias="regionalRafsStatus")
+    source_digest_sha256: Any = Field(default=None, alias="sourceDigestSha256")
+    status: str | None = None
+    tag: Any = None
+    total_bytes: Any = Field(default=None, alias="totalBytes")
+    unique_tenant_bytes: Any = Field(default=None, alias="uniqueTenantBytes")
+    updated_at: Any = Field(default=None, alias="updatedAt")
+    weights: list[Any] | None = None
 
 
 class FdeConnectorRegisterStagingResponse(GeneratedModel):
@@ -4800,6 +4975,28 @@ class PretrainJobRequest(GeneratedModel):
     tas_required_topology: Any = Field(default=None, alias="tasRequiredTopology")
 
 
+class PrewarmReadinessProbeSpec(GeneratedModel):
+    http_get: str | None = Field(default=None, alias="httpGet")
+    port: int | None = None
+    timeout_seconds: Any = Field(default=None, alias="timeoutSeconds")
+
+
+class PrewarmSnapshotStatus(GeneratedModel):
+    cloud: Any = None
+    created_at: Any = Field(default=None, alias="createdAt")
+    driver_major: Any = Field(default=None, alias="driverMajor")
+    region: Any = None
+    sku: str | None = None
+    snapshot_id: Any = Field(default=None, alias="snapshotId")
+    status: str | None = None
+
+
+class PrewarmSpec(GeneratedModel):
+    enabled: bool | None = None
+    readiness_probe: Any = Field(default=None, alias="readinessProbe")
+    target_skus: list[str] | None = Field(default=None, alias="targetSkus")
+
+
 class PrimitiveAdamParams(GeneratedModel):
     beta1: float | None = None
     beta2: float | None = None
@@ -5046,6 +5243,16 @@ class PublicKeyMetadata(GeneratedModel):
     tenant_id: Any = Field(default=None, alias="tenantId")
 
 
+class PublicStatusBannerResponse(GeneratedModel):
+    enabled: bool | None = None
+    link_label: Any = Field(default=None, alias="linkLabel")
+    link_url: Any = Field(default=None, alias="linkUrl")
+    message: str | None = None
+    severity: str | None = None
+    title: str | None = None
+    updated_at: Any = Field(default=None, alias="updatedAt")
+
+
 class PublicStatusResponse(GeneratedModel):
     components: list[dict[str, Any]] | None = None
     status: str | None = None
@@ -5135,6 +5342,17 @@ class RegionStorageAvailabilityItem(GeneratedModel):
     region: str | None = None
 
 
+class RegionalRafsStatus(GeneratedModel):
+    block_image_uri: Any = Field(default=None, alias="blockImageUri")
+    bootstrap_uri: Any = Field(default=None, alias="bootstrapUri")
+    cloud: str | None = None
+    dsse_verified: Any = Field(default=None, alias="dsseVerified")
+    kms_key_version: Any = Field(default=None, alias="kmsKeyVersion")
+    region: str | None = None
+    status: str | None = None
+    updated_at: Any = Field(default=None, alias="updatedAt")
+
+
 class RegisterEnvironmentRequest(GeneratedModel):
     axiom_dataset_policy_hash: Any = Field(default=None, alias="axiomDatasetPolicyHash")
     compatibility: list[str] | None = None
@@ -5196,6 +5414,16 @@ class RenderedDatasetSampleItem(GeneratedModel):
     line: int | None = None
     text_preview: str | None = Field(default=None, alias="textPreview")
     token_estimate: int | None = Field(default=None, alias="tokenEstimate")
+
+
+class ReplicateFastImageRequest(GeneratedModel):
+    regions: list[str] | None = None
+
+
+class ReplicateFastImageResponse(GeneratedModel):
+    image_id: str | None = Field(default=None, alias="imageId")
+    regions: list[Any] | None = None
+    status: str | None = None
 
 
 class RerankResponse(GeneratedModel):
@@ -6331,6 +6559,12 @@ class SpotPriceQuoteEnvelope(GeneratedModel):
     supply_tier: Any = Field(default=None, alias="supplyTier")
 
 
+class StartFastImageBuildRequest(GeneratedModel):
+    content_encoding: Any = Field(default=None, alias="contentEncoding")
+    context_archive_sha256: Any = Field(default=None, alias="contextArchiveSha256")
+    context_size_bytes: Any = Field(default=None, alias="contextSizeBytes")
+
+
 class StepAttribution(GeneratedModel):
     acu: float | None = None
     agent: str | None = None
@@ -6900,6 +7134,12 @@ class TranscribeAgentVoiceBody(GeneratedModel):
 class TrialControl(GeneratedModel):
     action: str | None = None
     expected_version: str | None = None
+
+
+class TriggerComputePodSnapshotRequest(GeneratedModel):
+    snapshot_id: Any = Field(default=None, alias="snapshotId")
+    timeout_seconds: float | None = Field(default=None, alias="timeoutSeconds")
+    wait_ready: bool | None = Field(default=None, alias="waitReady")
 
 
 class TriggerSelfHealRequest(GeneratedModel):
