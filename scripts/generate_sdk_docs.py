@@ -35,7 +35,7 @@ def _first_paragraph(obj: Any) -> str:
 
 def _format_signature(name: str, obj: Any) -> str:
     try:
-        sig = str(inspect.signature(obj))
+        sig = re.sub(r" at 0x[0-9a-fA-F]+>", ">", str(inspect.signature(obj)))
     except (TypeError, ValueError):
         sig = "(...)"
     prefix = "async def " if inspect.iscoroutinefunction(obj) else "def "

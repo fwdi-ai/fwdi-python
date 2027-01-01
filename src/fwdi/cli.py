@@ -2,7 +2,7 @@
 
 The official Forward Intelligence CLI (`fwdi`) is distributed as a native single-binary
 Rust program (`fwdi-ai/fwdi-rs`). The `fwdi` Python package provides the official Python
-SDK (`ForwardClient`, `AsyncForwardClient`, 568 generated operations) plus the 17 offline
+SDK (`ForwardClient`, `AsyncForwardClient`, 596 generated operations) plus the 17 offline
 `fwdi local` commands (`fwdi.local_cli`) that execute customer Python files.
 """
 
