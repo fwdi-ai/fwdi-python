@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 from fwdi import _connection
 from fwdi._generated import GeneratedAsyncOperationsMixin, GeneratedSyncOperationsMixin
+from fwdi._generated.models import CreateScheduledIdleWindowRequest, UpdateElasticYieldPolicyRequest
 from fwdi._reimaginer_ops import (
     build_dual_sod_sign_off_payload,
     build_shadow_calibration_payload,
@@ -1012,17 +1013,99 @@ class ForwardClient(GeneratedSyncOperationsMixin):
         return r.json()
 
     def get_elastic_yield_policy(self, cluster_id: str) -> dict[str, Any]:
-        r = self._grid_client.get(f"/v1/exchange/elastic-yield/clusters/{cluster_id}")
+        encoded_cluster = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}")
         r.raise_for_status()
         return r.json()
 
-    def update_elastic_yield_policy(self, cluster_id: str, spec: dict[str, Any]) -> dict[str, Any]:
-        r = self._grid_client.put(f"/v1/exchange/elastic-yield/clusters/{cluster_id}", json=spec)
+    def update_elastic_yield_policy(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any] | UpdateElasticYieldPolicyRequest,
+    ) -> dict[str, Any]:
+        encoded_cluster = validate_cluster_id(cluster_id)
+        payload = (
+            spec.model_dump(by_alias=True, exclude_none=True)
+            if isinstance(spec, UpdateElasticYieldPolicyRequest)
+            else dict(spec)
+        )
+        r = self._grid_client.put(f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}", json=payload)
         r.raise_for_status()
         return r.json()
 
-    def reclaim_elastic_yield_cluster(self, cluster_id: str) -> dict[str, Any]:
-        r = self._grid_client.post(f"/v1/exchange/elastic-yield/clusters/{cluster_id}/reclaim")
+    def reclaim_elastic_yield_cluster(
+        self,
+        cluster_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        encoded_cluster = validate_cluster_id(cluster_id)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/reclaim", headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+    def list_elastic_yield_scheduled_windows(self, cluster_id: str) -> dict[str, Any]:
+        """List Mode 1B scheduled idle lending windows for a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        r = self._grid_client.get(f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/windows")
+        r.raise_for_status()
+        return r.json()
+
+    def create_elastic_yield_scheduled_window(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any] | CreateScheduledIdleWindowRequest,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Schedule a Mode 1B fixed idle lending window on a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        payload = (
+            spec.model_dump(by_alias=True, exclude_none=True)
+            if isinstance(spec, CreateScheduledIdleWindowRequest)
+            else dict(spec)
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/windows",
+            json=payload,
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def cancel_elastic_yield_scheduled_window(
+        self,
+        cluster_id: str,
+        window_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Cancel a Mode 1B scheduled idle lending window on a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        encoded_window = validate_cluster_resource_id(window_id, field_name="window_id")
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.delete(
+            f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/windows/{encoded_window}",
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def trigger_elastic_yield_cluster_kill_switch(
+        self,
+        cluster_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Trigger the one-click Elastic Yield kill switch for a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = self._grid_client.post(
+            f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/kill-switch",
+            headers=headers,
+        )
         r.raise_for_status()
         return r.json()
 
@@ -7145,17 +7228,102 @@ class AsyncForwardClient(GeneratedAsyncOperationsMixin):
         return r.json()
 
     async def get_elastic_yield_policy(self, cluster_id: str) -> dict[str, Any]:
-        r = await self._grid_client.get(f"/v1/exchange/elastic-yield/clusters/{cluster_id}")
+        encoded_cluster = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}")
         r.raise_for_status()
         return r.json()
 
-    async def update_elastic_yield_policy(self, cluster_id: str, spec: dict[str, Any]) -> dict[str, Any]:
-        r = await self._grid_client.put(f"/v1/exchange/elastic-yield/clusters/{cluster_id}", json=spec)
+    async def update_elastic_yield_policy(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any] | UpdateElasticYieldPolicyRequest,
+    ) -> dict[str, Any]:
+        encoded_cluster = validate_cluster_id(cluster_id)
+        payload = (
+            spec.model_dump(by_alias=True, exclude_none=True)
+            if isinstance(spec, UpdateElasticYieldPolicyRequest)
+            else dict(spec)
+        )
+        r = await self._grid_client.put(f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}", json=payload)
         r.raise_for_status()
         return r.json()
 
-    async def reclaim_elastic_yield_cluster(self, cluster_id: str) -> dict[str, Any]:
-        r = await self._grid_client.post(f"/v1/exchange/elastic-yield/clusters/{cluster_id}/reclaim")
+    async def reclaim_elastic_yield_cluster(
+        self,
+        cluster_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        encoded_cluster = validate_cluster_id(cluster_id)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/reclaim",
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def list_elastic_yield_scheduled_windows(self, cluster_id: str) -> dict[str, Any]:
+        """List Mode 1B scheduled idle lending windows for a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        r = await self._grid_client.get(f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/windows")
+        r.raise_for_status()
+        return r.json()
+
+    async def create_elastic_yield_scheduled_window(
+        self,
+        cluster_id: str,
+        spec: Mapping[str, Any] | CreateScheduledIdleWindowRequest,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Schedule a Mode 1B fixed idle lending window on a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        payload = (
+            spec.model_dump(by_alias=True, exclude_none=True)
+            if isinstance(spec, CreateScheduledIdleWindowRequest)
+            else dict(spec)
+        )
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/windows",
+            json=payload,
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def cancel_elastic_yield_scheduled_window(
+        self,
+        cluster_id: str,
+        window_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Cancel a Mode 1B scheduled idle lending window on a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        encoded_window = validate_cluster_resource_id(window_id, field_name="window_id")
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.delete(
+            f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/windows/{encoded_window}",
+            headers=headers,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def trigger_elastic_yield_cluster_kill_switch(
+        self,
+        cluster_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Trigger the one-click Elastic Yield kill switch for a Dedicated AI Cluster."""
+        encoded_cluster = validate_cluster_id(cluster_id)
+        headers = {"Idempotency-Key": idempotency_key.strip()} if idempotency_key and idempotency_key.strip() else None
+        r = await self._grid_client.post(
+            f"/v1/exchange/elastic-yield/clusters/{encoded_cluster}/kill-switch",
+            headers=headers,
+        )
         r.raise_for_status()
         return r.json()
 
