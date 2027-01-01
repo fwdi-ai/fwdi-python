@@ -1,4 +1,4 @@
-"""Generated async SDK operations (596 canonical actions) — DO NOT EDIT BY HAND."""
+"""Generated async SDK operations (609 canonical actions) — DO NOT EDIT BY HAND."""
 
 from __future__ import annotations
 
@@ -6487,6 +6487,49 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_cancel_fast_image_build(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/builds/{build_id}/cancel` — Cancel Fast Image Build"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", f"/v1/compute/images/builds/{_enc_build_id}/cancel", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_convert_fast_image(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/convert` — Convert Fast Image"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", "/v1/compute/images/convert", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_create_compute_pod(
         self,
         *,
@@ -6501,6 +6544,29 @@ class GeneratedAsyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = await self._grid_client.request(
             "POST", "/v1/compute/pods", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_create_compute_pod_snapshot(
+        self,
+        pod_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/pods/{pod_id}/snapshots` — Create Compute Pod Snapshot"""
+        _enc_pod_id = quote(str(pod_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", f"/v1/compute/pods/{_enc_pod_id}/snapshots", params=params, json=body, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -6554,6 +6620,27 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_create_fast_image_build(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/builds` — Create Fast Image Build"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST", "/v1/compute/images/builds", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_delete_compute_pod(
         self,
         pod_id: str,
@@ -6569,6 +6656,28 @@ class GeneratedAsyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = await self._grid_client.request(
             "DELETE", f"/v1/compute/pods/{_enc_pod_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_delete_fast_image(
+        self,
+        image_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`DELETE /v1/compute/images/{image_id}` — Delete Fast Image"""
+        _enc_image_id = quote(str(image_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "DELETE", f"/v1/compute/images/{_enc_image_id}", params=params, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -6690,6 +6799,50 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_get_fast_image(
+        self,
+        image_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/{image_id}` — Get Fast Image"""
+        _enc_image_id = quote(str(image_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/compute/images/{_enc_image_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_get_fast_image_build(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/builds/{build_id}` — Get Fast Image Build"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/compute/images/builds/{_enc_build_id}", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_get_omni_scheduler_runtime_status(
         self,
         *,
@@ -6793,6 +6946,44 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_list_curated_base_images(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/bases` — List Curated Base Images"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", "/v1/compute/images/bases", params=params, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_list_fast_images(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images` — List Fast Images"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request("GET", "/v1/compute/images", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_list_on_demand_allocations(
         self,
         *,
@@ -6847,6 +7038,82 @@ class GeneratedAsyncOperationsMixin:
             req_headers["Idempotency-Key"] = idempotency_key
         resp = await self._grid_client.request(
             "POST", "/v1/scheduler/quote", params=params, json=body, headers=req_headers or None
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_replicate_fast_image(
+        self,
+        image_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/{image_id}/replicate` — Replicate Fast Image"""
+        _enc_image_id = quote(str(image_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/compute/images/{_enc_image_id}/replicate",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_start_fast_image_build(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/compute/images/builds/{build_id}/start` — Start Fast Image Build"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/compute/images/builds/{_enc_build_id}/start",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_stream_fast_image_build_logs(
+        self,
+        build_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/compute/images/builds/{build_id}/logs` — Stream Fast Image Build Logs"""
+        _enc_build_id = quote(str(build_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET", f"/v1/compute/images/builds/{_enc_build_id}/logs", params=params, headers=req_headers or None
         )
         resp.raise_for_status()
         if not resp.content or resp.status_code == 204:
@@ -13300,6 +13567,24 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_public_status_banner(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/status/banner` — Public Status Banner"""
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request("GET", "/v1/status/banner", params=params, headers=req_headers or None)
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_query_org_audit_log_events(
         self,
         *,
@@ -13318,7 +13603,7 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
-    async def op_ready(
+    async def op_ready2(
         self,
         *,
         params: dict[str, Any] | None = None,
