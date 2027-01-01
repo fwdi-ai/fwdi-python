@@ -800,6 +800,62 @@ class BootProfileSpec(GeneratedModel):
     timeout_seconds: Any = Field(default=None, alias="timeoutSeconds")
 
 
+class BootstrapEntitlementsSummary(GeneratedModel):
+    granted_keys: list[str] | None = Field(default=None, alias="grantedKeys")
+    organization_id: str | None = Field(default=None, alias="organizationId")
+
+
+class BootstrapMaintenanceBanner(GeneratedModel):
+    enabled: bool | None = None
+    link_label: Any = Field(default=None, alias="linkLabel")
+    link_url: Any = Field(default=None, alias="linkUrl")
+    message: str | None = None
+    severity: str | None = None
+    title: str | None = None
+    updated_at: Any = Field(default=None, alias="updatedAt")
+
+
+class BootstrapOnboardingStatus(GeneratedModel):
+    completed: bool | None = None
+    has_api_key: bool | None = Field(default=None, alias="hasApiKey")
+    invite_only: bool | None = Field(default=None, alias="inviteOnly")
+
+
+class BootstrapQuotaAlert(GeneratedModel):
+    breached: bool | None = None
+    credits_per_acu: Any = Field(default=None, alias="creditsPerAcu")
+    current: Any = None
+    current_credits: Any = Field(default=None, alias="currentCredits")
+    id: str | None = None
+    limit: Any = None
+    limit_credits: Any = Field(default=None, alias="limitCredits")
+    message: Any = None
+    metric: str | None = None
+    severity: str | None = None
+    source: Any = None
+    source_status: Any = Field(default=None, alias="sourceStatus")
+    usage_source_connected: Any = Field(default=None, alias="usageSourceConnected")
+
+
+class BootstrapSnapshotResponse(GeneratedModel):
+    active_quota_alert: Any = Field(default=None, alias="activeQuotaAlert")
+    alerts: Any = None
+    entitlements_summary: Any = Field(default=None, alias="entitlementsSummary")
+    generated_at: str | None = Field(default=None, alias="generatedAt")
+    maintenance_banner: Any = Field(default=None, alias="maintenanceBanner")
+    onboarding_status: Any = Field(default=None, alias="onboardingStatus")
+    tenant: Any = None
+
+
+class BootstrapTenantContext(GeneratedModel):
+    email: str | None = None
+    organization_id: str | None = Field(default=None, alias="organizationId")
+    region_anchor: str | None = Field(default=None, alias="regionAnchor")
+    region_anchor_url: str | None = Field(default=None, alias="regionAnchorUrl")
+    tenant_id: str | None = Field(default=None, alias="tenantId")
+    user_id: str | None = Field(default=None, alias="userId")
+
+
 class Budget(GeneratedModel):
     max_acu: Any = None
     max_credits: Any = None
@@ -2383,6 +2439,21 @@ class CreateOrgAuditSinkPayload(GeneratedModel):
     wif_service_account_email: Any = Field(default=None, alias="wifServiceAccountEmail")
 
 
+class CreateOrganizationRequest(GeneratedModel):
+    account_residency_mode: Any = Field(default=None, alias="accountResidencyMode")
+    country: str | None = None
+    data_residency_region: str | None = Field(default=None, alias="dataResidencyRegion")
+    idempotency_key: Any = Field(default=None, alias="idempotencyKey")
+    legal_consent_accepted: bool | None = Field(default=None, alias="legalConsentAccepted")
+    name: str | None = None
+    privacy_policy_version: str | None = Field(default=None, alias="privacyPolicyVersion")
+    terms_version: str | None = Field(default=None, alias="termsVersion")
+
+
+class CreatePrepaidTopUpRequest(GeneratedModel):
+    amount_cents: Any = Field(default=None, alias="amountCents")
+
+
 class CreatePrivateLinkRequest(GeneratedModel):
     allowed_principals: list[str] | None = None
     connectivity_type: str | None = None
@@ -2565,6 +2636,14 @@ class CreateVolumeRequest(GeneratedModel):
     size_gib: int | None = Field(default=None, alias="sizeGib")
     storage_tier: str | None = Field(default=None, alias="storageTier")
     storage_tier_group: Any = Field(default=None, alias="storageTierGroup")
+
+
+class CreatedOrganizationReceipt(GeneratedModel):
+    account_residency_mode: Any = Field(default=None, alias="accountResidencyMode")
+    data_residency_region: str | None = Field(default=None, alias="dataResidencyRegion")
+    external_org_id: str | None = Field(default=None, alias="externalOrgId")
+    home_cell: str | None = Field(default=None, alias="homeCell")
+    organization_id: str | None = Field(default=None, alias="organizationId")
 
 
 class CredentialRevokeResponse(GeneratedModel):
@@ -3057,6 +3136,18 @@ class EnrollPartnerNodeRequest(GeneratedModel):
     provider_name: str | None = Field(default=None, alias="providerName")
     region: str | None = None
     vcluster_private_node_id: str | None = Field(default=None, alias="vclusterPrivateNodeId")
+
+
+class EnrollmentZoneOption(GeneratedModel):
+    compute_region: str | None = Field(default=None, alias="computeRegion")
+    display_name: str | None = Field(default=None, alias="displayName")
+    gdpr_eu_resident: bool | None = Field(default=None, alias="gdprEuResident")
+    home_cell: str | None = Field(default=None, alias="homeCell")
+    is_default: bool | None = Field(default=None, alias="isDefault")
+    region: str | None = None
+    regional_api_domain: Any = Field(default=None, alias="regionalApiDomain")
+    regional_bff_domain: Any = Field(default=None, alias="regionalBffDomain")
+    short_code: str | None = Field(default=None, alias="shortCode")
 
 
 class EnterpriseClusterListResponse(GeneratedModel):
@@ -3707,6 +3798,28 @@ class GridUpsertChannelBody(GeneratedModel):
     enabled: bool | None = None
 
 
+class GtcEnrollmentSummary(GeneratedModel):
+    attribution_source: str | None = None
+    campaign_code: str | None = None
+    current_tranche: int | None = None
+    enrollment_id: str | None = None
+    lago_promo_wallet_id: Any = None
+    program_track: str | None = None
+    promo_expires_at: Any = None
+    status: str | None = None
+    total_granted_cents: int | None = None
+    tranches: list[Any] | None = None
+
+
+class GtcTrancheItem(GeneratedModel):
+    amount_cents: int | None = None
+    granted: bool | None = None
+    requirement: str | None = None
+    title: str | None = None
+    tranche_number: int | None = None
+    validity_days: int | None = None
+
+
 class HTTPValidationError(GeneratedModel):
     detail: list[Any] | None = None
 
@@ -3815,6 +3928,13 @@ class HealthCheckRunResponse(GeneratedModel):
 class HealthResponse(GeneratedModel):
     service: str | None = None
     status: str | None = None
+
+
+class HfModelMetadataResponse(GeneratedModel):
+    context_window: Any = Field(default=None, alias="contextWindow")
+    description: Any = None
+    license: Any = None
+    parameters: Any = None
 
 
 class HostdCertRecoverBody(GeneratedModel):
@@ -4206,6 +4326,13 @@ class KeyListResponse(GeneratedModel):
     has_more: bool | None = Field(default=None, alias="hasMore")
     keys: list[Any] | None = None
     next_cursor: Any = Field(default=None, alias="nextCursor")
+
+
+class LegalConsentPolicy(GeneratedModel):
+    privacy_policy_url: str | None = Field(default=None, alias="privacyPolicyUrl")
+    privacy_policy_version: str | None = Field(default=None, alias="privacyPolicyVersion")
+    terms_url: str | None = Field(default=None, alias="termsUrl")
+    terms_version: str | None = Field(default=None, alias="termsVersion")
 
 
 class ListScheduledIdleWindowsResponse(GeneratedModel):
@@ -4657,6 +4784,34 @@ class OrgAuditLogSinksResponse(GeneratedModel):
     tenant_id: str | None = Field(default=None, alias="tenantId")
 
 
+class OrganizationEnrollmentDisclosures(GeneratedModel):
+    gdpr: Any = None
+    lgpd: Any = None
+
+
+class OrganizationEnrollmentPolicy(GeneratedModel):
+    allowed_countries: Any = Field(default=None, alias="allowedCountries")
+    default_region: str | None = Field(default=None, alias="defaultRegion")
+    default_residency_mode: str | None = Field(default=None, alias="defaultResidencyMode")
+    disclosures: Any = None
+    existing_external_org_id: Any = Field(default=None, alias="existingExternalOrgId")
+    existing_organization_id: Any = Field(default=None, alias="existingOrganizationId")
+    has_organization: bool | None = Field(default=None, alias="hasOrganization")
+    legal_consent: Any = Field(default=None, alias="legalConsent")
+    recommended_eu_countries: list[str] | None = Field(default=None, alias="recommendedEuCountries")
+    zones: list[Any] | None = None
+
+
+class OrganizationResidencyPolicy(GeneratedModel):
+    account_residency_mode: str | None = Field(default=None, alias="accountResidencyMode")
+    data_residency_region: str | None = Field(default=None, alias="dataResidencyRegion")
+    explicit_cross_region_allowed: bool | None = Field(default=None, alias="explicitCrossRegionAllowed")
+    home_cell: str | None = Field(default=None, alias="homeCell")
+    home_compute_region: str | None = Field(default=None, alias="homeComputeRegion")
+    locked_by_compliance_policy: bool | None = Field(default=None, alias="lockedByCompliancePolicy")
+    organization_id: str | None = Field(default=None, alias="organizationId")
+
+
 class OrganizationSettingsResponse(GeneratedModel):
     id: Any = None
     name: Any = None
@@ -4939,6 +5094,24 @@ class PrepReceipt(GeneratedModel):
     reason: str | None = None
     status: Any = None
     step: str | None = None
+
+
+class PrepaidBalanceSnapshot(GeneratedModel):
+    activated: bool | None = None
+    balance_cents: Any = None
+    can_manage_billing: bool | None = None
+    currency: str | None = None
+    maximum_top_up_cents: Any = None
+    minimum_top_up_cents: Any = None
+    top_ups: list[Any] | None = None
+
+
+class PrepaidTopUpRecord(GeneratedModel):
+    amount_cents: int | None = None
+    created_at: str | None = None
+    id: str | None = None
+    payment_url: Any = None
+    status: str | None = None
 
 
 class PresignVaultUploadBody(GeneratedModel):
@@ -5565,6 +5738,14 @@ class ResellerUsageResponse(GeneratedModel):
     parent_reseller_org_id: str | None = Field(default=None, alias="parentResellerOrgId")
     status: str | None = None
     suppress_end_customer_retail_invoice: Any = Field(default=None, alias="suppressEndCustomerRetailInvoice")
+
+
+class ResidencyDisclosure(GeneratedModel):
+    country: Any = None
+    framework: str | None = None
+    recommended_region: Any = Field(default=None, alias="recommendedRegion")
+    region: Any = None
+    summary: str | None = None
 
 
 class ResumeRequest(GeneratedModel):
@@ -6429,16 +6610,26 @@ class ServiceAccountListResponse(GeneratedModel):
 
 
 class ServiceAccountRecord(GeneratedModel):
-    active: bool | None = None
-    created_at: str | None = None
-    credentials: list[Any] | None = None
-    description: str | None = None
-    federation_rules: list[Any] | None = None
-    name: str | None = None
-    organization_id: str | None = None
+    created_at: Any = None
+    description: Any = None
+    disabled: Any = None
+    name: Any = None
+    organization_id: Any = None
     scopes: list[str] | None = None
-    service_account_id: str | None = None
-    updated_at: str | None = None
+    service_account_id: Any = None
+    status: Any = None
+    updated_at: Any = None
+
+
+class ServiceAccountResourceResponse(GeneratedModel):
+    credential_id: Any = None
+    deleted: Any = None
+    federation_rules: Any = None
+    organization_id: Any = None
+    rule_id: Any = None
+    service_account_id: Any = None
+    service_accounts: Any = None
+    status: Any = None
 
 
 class ServiceAccountScopeListResponse(GeneratedModel):
@@ -6851,6 +7042,33 @@ class TemplatesListResponse(GeneratedModel):
 class TextTokensChunk(GeneratedModel):
     kind: str | None = None
     tokens: list[int] | None = None
+
+
+class TierAndCreditsSnapshot(GeneratedModel):
+    cash_balance_cents: int | None = None
+    cumulative_paid_deposit_cents: int | None = None
+    currency: str | None = None
+    daily_spend_cap_cents: int | None = None
+    effective_top_up_max_cents: int | None = None
+    effective_top_up_min_cents: int | None = None
+    first_top_up_min_cents: int | None = None
+    gtc_enrollment: Any = None
+    max_concurrent_sandboxes: int | None = None
+    max_xpus: int | None = None
+    next_tier: Any = None
+    next_tier_remaining_cents: int | None = None
+    next_tier_threshold_cents: Any = None
+    organization_id: str | None = None
+    override_tier: Any = None
+    promo_balance_cents: int | None = None
+    promo_expires_at: Any = None
+    promo_wallet_lago_id: Any = None
+    promo_zero_burn_only: bool | None = None
+    rpm_limit: int | None = None
+    spend_tier: str | None = None
+    subsequent_top_up_min_cents: int | None = None
+    tier_label: str | None = None
+    tpm_limit: int | None = None
 
 
 class TinkerSamplingParams(GeneratedModel):
@@ -7306,6 +7524,10 @@ class UpdateOrgAuditConfigPayload(GeneratedModel):
     include_categories: Any = Field(default=None, alias="includeCategories")
     retention_days: Any = Field(default=None, alias="retentionDays")
     streaming_enabled: Any = Field(default=None, alias="streamingEnabled")
+
+
+class UpdateOrganizationResidencyPolicyRequest(GeneratedModel):
+    account_residency_mode: str | None = Field(default=None, alias="accountResidencyMode")
 
 
 class UpdateServiceAccountRequest(GeneratedModel):
