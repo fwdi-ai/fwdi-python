@@ -1,4 +1,4 @@
-"""Generated async SDK operations (592 canonical actions) — DO NOT EDIT BY HAND."""
+"""Generated async SDK operations (596 canonical actions) — DO NOT EDIT BY HAND."""
 
 from __future__ import annotations
 
@@ -8093,6 +8093,33 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_cancel_elastic_yield_scheduled_window(
+        self,
+        cluster_id: str,
+        window_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`DELETE /v1/exchange/elastic-yield/clusters/{cluster_id}/windows/{window_id}` — Cancel Elastic Yield Scheduled Window"""
+        _enc_cluster_id = quote(str(cluster_id), safe="")
+        _enc_window_id = quote(str(window_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "DELETE",
+            f"/v1/exchange/elastic-yield/clusters/{_enc_cluster_id}/windows/{_enc_window_id}",
+            params=params,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_certify_partner_node(
         self,
         node_id: str,
@@ -8110,6 +8137,33 @@ class GeneratedAsyncOperationsMixin:
         resp = await self._grid_client.request(
             "POST",
             f"/v1/exchange/partner-nodes/{_enc_node_id}/certify",
+            params=params,
+            json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_create_elastic_yield_scheduled_window(
+        self,
+        cluster_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/exchange/elastic-yield/clusters/{cluster_id}/windows` — Create Elastic Yield Scheduled Window"""
+        _enc_cluster_id = quote(str(cluster_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/exchange/elastic-yield/clusters/{_enc_cluster_id}/windows",
             params=params,
             json=body,
             headers=req_headers or None,
@@ -8453,6 +8507,31 @@ class GeneratedAsyncOperationsMixin:
         ctype = resp.headers.get("content-type", "")
         return resp.json() if "json" in ctype else resp.text
 
+    async def op_list_elastic_yield_scheduled_windows(
+        self,
+        cluster_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`GET /v1/exchange/elastic-yield/clusters/{cluster_id}/windows` — List Elastic Yield Scheduled Windows"""
+        _enc_cluster_id = quote(str(cluster_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "GET",
+            f"/v1/exchange/elastic-yield/clusters/{_enc_cluster_id}/windows",
+            params=params,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
     async def op_list_listings(
         self,
         *,
@@ -8704,6 +8783,31 @@ class GeneratedAsyncOperationsMixin:
             f"/v1/reseller/sub-organizations/{_enc_child_org_id}/suspend",
             params=params,
             json=body,
+            headers=req_headers or None,
+        )
+        resp.raise_for_status()
+        if not resp.content or resp.status_code == 204:
+            return {}
+        ctype = resp.headers.get("content-type", "")
+        return resp.json() if "json" in ctype else resp.text
+
+    async def op_trigger_elastic_yield_cluster_kill_switch(
+        self,
+        cluster_id: str,
+        *,
+        params: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """`POST /v1/exchange/elastic-yield/clusters/{cluster_id}/kill-switch` — Trigger Elastic Yield Cluster Kill Switch"""
+        _enc_cluster_id = quote(str(cluster_id), safe="")
+        req_headers = dict(headers) if headers else {}
+        if idempotency_key:
+            req_headers["Idempotency-Key"] = idempotency_key
+        resp = await self._grid_client.request(
+            "POST",
+            f"/v1/exchange/elastic-yield/clusters/{_enc_cluster_id}/kill-switch",
+            params=params,
             headers=req_headers or None,
         )
         resp.raise_for_status()

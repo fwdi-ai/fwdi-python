@@ -41,7 +41,7 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]
 _COOKIE_HEADER_RE = re.compile(
     r'(?i)((?:set-)?cookie\s*:\s*)[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s;\r\n"\']*)(?:\s*;\s*[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s;\r\n"\']*))*'
 )
-_SESSION_COOKIE_RE = re.compile(r"(?i)(forlex_session=)[^\s;\"']+")
+_SESSION_COOKIE_RE = re.compile(r"(?i)((?:fwdi|forlex)_session=)[^\s;\"']+")
 
 _FORBIDDEN_DELEGATION_ROLES: frozenset[str] = frozenset(
     {

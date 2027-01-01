@@ -2,7 +2,7 @@
 
 The official Forward Intelligence CLI (`fwdi`) is distributed as a native single-binary
 Rust program (`fwdi-ai/fwdi-rs`). The `fwdi` Python package provides the official Python
-SDK (`ForwardClient`, `AsyncForwardClient`, 568 generated operations) plus the 17 offline
+SDK (`ForwardClient`, `AsyncForwardClient`, 596 generated operations) plus the 17 offline
 `fwdi local` commands (`fwdi.local_cli`) that execute customer Python files.
 """
 
@@ -29,6 +29,9 @@ Install the native Rust `fwdi` binary via any of:
   Cargo (crates.io):         cargo install fwdi-cli
   GitHub Releases:           https://github.com/fwdi-ai/fwdi-rs/releases/latest
   Container (GHCR):          docker run --rm ghcr.io/fwdi-ai/fwdi:latest --version
+
+Authenticate with `FWDI_API_KEY` (or `fwdi auth login`) and cluster OIDC resource URIs
+using `urn:fwdi:cluster:<id>`.
 
 Python SDK users (`import fwdi`) are unaffected. Offline `fwdi local ...` commands
 continue to run automatically through `python3 -m fwdi.local_cli`.

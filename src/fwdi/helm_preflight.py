@@ -2,7 +2,7 @@
 
 Evaluates rendered Kubernetes manifests (JSON or multi-document YAML from ``helm template``)
 against Plane 2B semi-managed tenant boundaries without requiring cluster access or privileged
-Helm plugins. Mirrors ``forlex.infra.kubernetes.helm_preflight``.
+Helm plugins. Mirrors ``fwdi_infra.kubernetes.helm_preflight``.
 """
 
 from __future__ import annotations
@@ -121,6 +121,7 @@ _WEBHOOK_RESERVED_CORE_API_GROUPS: frozenset[str] = frozenset(
         "flowcontrol.apiserver.k8s.io",
         "forlex.ai",
         "forward.ai",
+        "fwdi.ai",
         "metrics.k8s.io",
         "networking.k8s.io",
         "node.k8s.io",
@@ -142,6 +143,7 @@ _WEBHOOK_CONTROL_PLANE_API_GROUPS: frozenset[str] = frozenset(
         "flowcontrol.apiserver.k8s.io",
         "forlex.ai",
         "forward.ai",
+        "fwdi.ai",
         "rbac.authorization.k8s.io",
         "scheduling.k8s.io",
         "storage.k8s.io",
@@ -429,6 +431,7 @@ def _webhook_is_allowed(webhook: Mapping[str, Any], protected_set: set[str]) -> 
             and g not in reserved_core
             and (not g.endswith(".k8s.io") or g.endswith(".x-k8s.io"))
             and not g.endswith(".kubernetes.io")
+            and not g.endswith(".fwdi.ai")
             and not g.endswith(".forward.ai")
             and not g.endswith(".forlex.ai")
             for g in api_groups
@@ -496,7 +499,10 @@ def _webhook_is_allowed(webhook: Mapping[str, Any], protected_set: set[str]) -> 
         api_groups = [str(g) for g in (rule.get("apiGroups") or ())]
         resources = [str(r) for r in (rule.get("resources") or ())]
         if (
-            any(g in control_plane or g.endswith(".forward.ai") or g.endswith(".forlex.ai") for g in api_groups)
+            any(
+                g in control_plane or g.endswith(".fwdi.ai") or g.endswith(".forward.ai") or g.endswith(".forlex.ai")
+                for g in api_groups
+            )
             or not resources
         ):
             return False, f"Workload webhook intercepts restricted control-plane apiGroups {api_groups}."
@@ -584,7 +590,7 @@ def analyze_rendered_helm_manifests(
             crd_count += 1
             if (
                 not name_lower
-                or name_lower.endswith((".forward.ai", ".forlex.ai", ".kubernetes.io"))
+                or name_lower.endswith((".fwdi.ai", ".forward.ai", ".forlex.ai", ".kubernetes.io"))
                 or (name_lower.endswith(".k8s.io") and not name_lower.endswith(".x-k8s.io"))
                 or name_lower.endswith((".apps", ".autoscaling", ".batch", ".policy"))
             ):

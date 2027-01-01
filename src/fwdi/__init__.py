@@ -1,6 +1,15 @@
 """Official Python SDK and unified CLI (`fwdi` / `forward`) for Forward Intelligence."""
 
 from fwdi._generated import CONTRACT_SHA256, CONTRACT_VERSION, OPERATIONS
+from fwdi._generated.models import (
+    CreateScheduledIdleWindowRequest,
+    ElasticYieldClusterPolicy,
+    ElasticYieldKillSwitchReceipt,
+    ElasticYieldReclaimReceipt,
+    ListScheduledIdleWindowsResponse,
+    ScheduledIdleWindow,
+    UpdateElasticYieldPolicyRequest,
+)
 from fwdi.cli import __version__, run_cli
 from fwdi.cli import main as cli_main
 from fwdi.client import AsyncForwardClient, AsyncFwdiClient, ForwardClient, FwdiClient
@@ -152,6 +161,13 @@ __all__ = [
     "ComputePodVolumeMount",
     "ComputePodsClient",
     "CreateComputePodRequest",
+    "CreateScheduledIdleWindowRequest",
+    "ElasticYieldClusterPolicy",
+    "ElasticYieldKillSwitchReceipt",
+    "ElasticYieldReclaimReceipt",
+    "ListScheduledIdleWindowsResponse",
+    "ScheduledIdleWindow",
+    "UpdateElasticYieldPolicyRequest",
     "async_paginate_cursor",
     "async_request_with_contract_retry",
     "async_wait_for_lifecycle",

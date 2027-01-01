@@ -1304,9 +1304,9 @@ class ClusterQuoteRequest(GeneratedModel):
     reservation_lock_mode: Any = None
     reservation_name: Any = None
     shared_storage_group_id: Any = None
-    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
     storage_bucket_scope: Any = None
     storage_tier: Any = None
+    storage_tier_group: Any = None
     subscription_at: Any = None
     term_months: int | None = None
     tier1_networking_enabled: bool | None = None
@@ -1397,7 +1397,6 @@ class ClusterStorageUpdateResponse(GeneratedModel):
     rapid_cache_enabled: Any = Field(default=None, alias="rapidCacheEnabled")
     status: Any = None
     storage_tier: Any = Field(default=None, alias="storageTier")
-    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
 
 
 class ClusterSwapGenerationResponse(GeneratedModel):
@@ -2136,9 +2135,9 @@ class CreateClusterRequest(GeneratedModel):
     reservation_lock_mode: Any = None
     reservation_name: Any = None
     shared_storage_group_id: Any = None
-    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
     storage_bucket_scope: Any = None
     storage_tier: Any = None
+    storage_tier_group: Any = None
     subscription_at: Any = None
     term_months: int | None = None
     tier1_networking_enabled: bool | None = None
@@ -2368,6 +2367,20 @@ class CreateSandboxTunnelRequest(GeneratedModel):
     target_port: int | None = Field(default=None, alias="targetPort")
 
 
+class CreateScheduledIdleWindowRequest(GeneratedModel):
+    aws_account_id: Any = Field(default=None, alias="awsAccountId")
+    cluster_tier: str | None = Field(default=None, alias="clusterTier")
+    end_at: str | None = Field(default=None, alias="endAt")
+    explicit_contractual_opt_in: bool | None = Field(default=None, alias="explicitContractualOptIn")
+    gpu_count: int | None = Field(default=None, alias="gpuCount")
+    node_ids: list[str] | None = Field(default=None, alias="nodeIds")
+    notes: Any = None
+    pre_return_buffer_seconds: int | None = Field(default=None, alias="preReturnBufferSeconds")
+    provider_reservation_id: Any = Field(default=None, alias="providerReservationId")
+    sku_id: str | None = Field(default=None, alias="skuId")
+    start_at: str | None = Field(default=None, alias="startAt")
+
+
 class CreateServerMarketplaceCollectionLeaseRequest(GeneratedModel):
     buyer_organization_id: Any = None
     child_delegation_envelope: Any = None
@@ -2453,11 +2466,12 @@ class CreateValidationRequest(GeneratedModel):
 
 
 class CreateVolumeRequest(GeneratedModel):
+    gpu_family: Any = Field(default=None, alias="gpuFamily")
     name: str | None = None
     region: str | None = None
     size_gib: int | None = Field(default=None, alias="sizeGib")
-    storage_tier: Any = Field(default=None, alias="storageTier")
-    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
+    storage_tier: str | None = Field(default=None, alias="storageTier")
+    storage_tier_group: Any = Field(default=None, alias="storageTierGroup")
 
 
 class CredentialRevokeResponse(GeneratedModel):
@@ -2866,24 +2880,41 @@ class ElasticYieldClusterPolicy(GeneratedModel):
     accrued_rebate_credit_usd: float | None = Field(default=None, alias="accruedRebateCreditUsd")
     cluster_id: str | None = Field(default=None, alias="clusterId")
     cluster_tier: str | None = Field(default=None, alias="clusterTier")
+    default_lending_mode: str | None = Field(default=None, alias="defaultLendingMode")
     elastic_yield_enabled: bool | None = Field(default=None, alias="elasticYieldEnabled")
     floor_rate_usd_per_gpu_hour: float | None = Field(default=None, alias="floorRateUsdPerGpuHour")
+    kill_switch_active: bool | None = Field(default=None, alias="killSwitchActive")
     kueue_cohort: str | None = Field(default=None, alias="kueueCohort")
     lago_rebate_metric_code: str | None = Field(default=None, alias="lagoRebateMetricCode")
     lending_limit: int | None = Field(default=None, alias="lendingLimit")
     lent_gpu_hours_mtd: float | None = Field(default=None, alias="lentGpuHoursMtd")
+    min_owner_cooldown_seconds: int | None = Field(default=None, alias="minOwnerCooldownSeconds")
     owner_revenue_share: float | None = Field(default=None, alias="ownerRevenueShare")
     reclaim_sla_seconds: int | None = Field(default=None, alias="reclaimSlaSeconds")
     tenant_id: str | None = Field(default=None, alias="tenantId")
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
+class ElasticYieldKillSwitchReceipt(GeneratedModel):
+    cancelled_window_ids: list[str] | None = Field(default=None, alias="cancelledWindowIds")
+    cluster_id: str | None = Field(default=None, alias="clusterId")
+    cooldown_applied_nodes: list[str] | None = Field(default=None, alias="cooldownAppliedNodes")
+    elastic_yield_disabled: bool | None = Field(default=None, alias="elasticYieldDisabled")
+    kill_switch_activated_at: str | None = Field(default=None, alias="killSwitchActivatedAt")
+    lending_limit_set_to: int | None = Field(default=None, alias="lendingLimitSetTo")
+    reclaim_receipt: Any = Field(default=None, alias="reclaimReceipt")
+    tenant_id: str | None = Field(default=None, alias="tenantId")
+
+
 class ElasticYieldReclaimReceipt(GeneratedModel):
     cluster_id: str | None = Field(default=None, alias="clusterId")
     completed_at: str | None = Field(default=None, alias="completedAt")
+    cooldown_applied_nodes: list[str] | None = Field(default=None, alias="cooldownAppliedNodes")
     evicted_p3_pods: int | None = Field(default=None, alias="evictedP3Pods")
     hbm_zeroed: bool | None = Field(default=None, alias="hbmZeroed")
+    lending_mode: str | None = Field(default=None, alias="lendingMode")
     local_nvme_scrubbed: bool | None = Field(default=None, alias="localNvmeScrubbed")
+    min_owner_cooldown_seconds: int | None = Field(default=None, alias="minOwnerCooldownSeconds")
     reclaim_duration_ms: int | None = Field(default=None, alias="reclaimDurationMs")
     reclaim_id: str | None = Field(default=None, alias="reclaimId")
     sla_met: bool | None = Field(default=None, alias="slaMet")
@@ -2937,7 +2968,6 @@ class EnterpriseClusterRecord(GeneratedModel):
     region: Any = None
     requires_reimage_on_release: Any = Field(default=None, alias="requiresReimageOnRelease")
     status: str | None = None
-    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
     updated_at: Any = Field(default=None, alias="updatedAt")
     workload_mode: Any = Field(default=None, alias="workloadMode")
     xpu_count: Any = Field(default=None, alias="xpuCount")
@@ -4001,6 +4031,10 @@ class KeyListResponse(GeneratedModel):
     has_more: bool | None = Field(default=None, alias="hasMore")
     keys: list[Any] | None = None
     next_cursor: Any = Field(default=None, alias="nextCursor")
+
+
+class ListScheduledIdleWindowsResponse(GeneratedModel):
+    windows: list[Any] | None = None
 
 
 class LlmReceipt(GeneratedModel):
@@ -5837,11 +5871,40 @@ class SaveWeightsForSamplerRequest(GeneratedModel):
     promote: bool | None = None
 
 
+class ScheduledIdleWindow(GeneratedModel):
+    admitted_workload_ids: list[str] | None = Field(default=None, alias="admittedWorkloadIds")
+    clearing_rate_multiplier: float | None = Field(default=None, alias="clearingRateMultiplier")
+    cluster_id: str | None = Field(default=None, alias="clusterId")
+    cluster_tier: str | None = Field(default=None, alias="clusterTier")
+    created_at: str | None = Field(default=None, alias="createdAt")
+    end_at: str | None = Field(default=None, alias="endAt")
+    gpu_count: int | None = Field(default=None, alias="gpuCount")
+    lending_mode: str | None = Field(default=None, alias="lendingMode")
+    node_ids: list[str] | None = Field(default=None, alias="nodeIds")
+    notes: Any = None
+    pre_return_buffer_seconds: int | None = Field(default=None, alias="preReturnBufferSeconds")
+    pre_return_drain_at: str | None = Field(default=None, alias="preReturnDrainAt")
+    pre_return_workflow_id: Any = Field(default=None, alias="preReturnWorkflowId")
+    returned_clean_at: Any = Field(default=None, alias="returnedCleanAt")
+    scrub_attested: bool | None = Field(default=None, alias="scrubAttested")
+    sku_id: str | None = Field(default=None, alias="skuId")
+    start_at: str | None = Field(default=None, alias="startAt")
+    status: str | None = None
+    tenant_id: str | None = Field(default=None, alias="tenantId")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+    window_id: str | None = Field(default=None, alias="windowId")
+
+
 class SchedulerQuoteRequestPayload(GeneratedModel):
     allow_external_marketplace_overflow: bool | None = None
     allow_spot: bool | None = None
+    artifact_gb_by_source: dict[str, Any] | None = None
+    artifact_neutral_origin: bool | None = None
+    artifact_via_interconnect: bool | None = None
+    artifact_via_nat: bool | None = None
     checkpoint_interval_hours: float | None = None
     checkpoint_reload_hours: float | None = None
+    checkpoint_size_gb: Any = None
     cold_start_hours: float | None = None
     completion_deadline_hours: float | None = None
     compute_kind: Any = None
@@ -6821,8 +6884,8 @@ class TrainingVolumeRecord(GeneratedModel):
     region: str | None = None
     size_gib: int | None = Field(default=None, alias="sizeGib")
     status: str | None = None
-    storage_tier: Any = Field(default=None, alias="storageTier")
-    storage_tier_group: str | None = Field(default=None, alias="storageTierGroup")
+    storage_tier: str | None = Field(default=None, alias="storageTier")
+    storage_tier_group: Any = Field(default=None, alias="storageTierGroup")
     tenant_id: str | None = Field(default=None, alias="tenantId")
     used_gib: float | None = Field(default=None, alias="usedGib")
 
@@ -6940,9 +7003,9 @@ class UpdateClusterStorageRequest(GeneratedModel):
     prefer_hyperdisk_ml_weights: Any = None
     rapid_cache_enabled: Any = None
     shared_storage_group_id: Any = None
-    storage_tier_group: Any = Field(default=None, alias="storageTierGroup")
     storage_bucket_scope: Any = None
     storage_tier: Any = None
+    storage_tier_group: Any = None
     workload_mode: Any = None
 
 
@@ -6963,6 +7026,7 @@ class UpdateElasticYieldPolicyRequest(GeneratedModel):
     explicit_contractual_opt_in: bool | None = Field(default=None, alias="explicitContractualOptIn")
     floor_rate_usd_per_gpu_hour: float | None = Field(default=None, alias="floorRateUsdPerGpuHour")
     lending_limit: int | None = Field(default=None, alias="lendingLimit")
+    min_owner_cooldown_seconds: int | None = Field(default=None, alias="minOwnerCooldownSeconds")
 
 
 class UpdateKubectlFirewallRequest(GeneratedModel):

@@ -27,12 +27,12 @@ Authenticate with a scoped organization API key, or export credentials directly 
 
 ```bash
 # Save a scoped local token to ~/.forward/config.json (0600 permissions)
-fwdi auth login --key "$FORLEX_API_KEY"
+fwdi auth login --key "$FWDI_API_KEY"
 forward auth status
 forward doctor
 
-# Non-interactive CI / automation credentials (FORWARD_API_KEY or FORLEX_API_KEY)
-export FORLEX_API_KEY="replace-with-your-key"
+# Non-interactive CI / automation credentials (FWDI_API_KEY)
+export FWDI_API_KEY="replace-with-your-key"
 export FORWARD_API_BASE="https://api.fwdi.ai/v1"
 
 # Inspect enabled scopes and workspace usage
@@ -365,7 +365,7 @@ forward local promote "$LOCAL_RUN_ID" --target test
 
 | Variable | Purpose |
 | --- | --- |
-| `FORLEX_API_KEY` | Scoped bearer API key for `https://api.fwdi.ai/v1` |
+| `FWDI_API_KEY` | Scoped bearer API key for `https://api.fwdi.ai/v1` |
 | `GRID_MODEL_ID` | Pinned enabled model ID returned by `GET /v1/models` or `forward models list` |
 | `FORWARD_API_BASE` | Override API base URL (defaults to `https://api.fwdi.ai/v1`) |
 | `FORWARD_ORG_ID` | Explicit organization context when a user belongs to multiple workspaces |

@@ -7,7 +7,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
-    { name = "Forward Intelligence, LLC", email = "engineering@forwardintelligence.ai" },
+    { name = "Forward Intelligence, LLC", email = "engineering@fwdi.ai" },
 ]
 keywords = ["ai", "cli", "fwdi", "forward-intelligence", "kubernetes", "helm"]
 classifiers = [
