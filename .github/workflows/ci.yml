@@ -130,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           ARCHIVE="$RUNNER_TEMP/trufflehog.tar.gz"
-          curl -fsSL https://github.com/trufflesecurity/trufflehog/releases/download/v3.99.2/trufflehog_3.99.2_linux_amd64.tar.gz -o "$ARCHIVE"
-          echo "3c7b0d1dc4278294269bfdd7594bca8bb28c78da0a4a06ad202ded37b48deca4  $ARCHIVE" | sha256sum -c -
+          curl -fsSL https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_linux_amd64.tar.gz -o "$ARCHIVE"
+          echo "6e23e5a51c4be627243c31300c3b00f0aa8582d8de691c6be1d0a0b4e4108b67  $ARCHIVE" | sha256sum -c -
           tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP" trufflehog
           "$RUNNER_TEMP/trufflehog" git file://. --results=verified --fail
